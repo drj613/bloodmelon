@@ -1,0 +1,11 @@
+# Never commit ROMs, saves, savestates, captures or anything extracted from a game.
+/private/
+/.work/
+.blood/
+*.nds
+*.sav
+*.mln
+*.mln.gz
+*.dsv
+*.pyc
+__pycache__/
