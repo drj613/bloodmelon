@@ -1,0 +1,40 @@
+One pixel of the 3D engine output is wrong for one rendered frame.
+
+--- a/src/GPU3D_Soft.cpp
++++ b/src/GPU3D_Soft.cpp
+@@ -1450,6 +1450,17 @@
+     return density;
+ }
+ 
++void SoftRenderer3D::FaultPixel(s32 y)
++{
++    const u32 addr = FirstPixelOffset + (y*ScanlineWidth) + 128;
++    static u32 n = 0;
++    if (y == 96 && (ColorBuffer[addr] >> 24) && ++n == 20)
++    {
++        ColorBuffer[addr] ^= 0x20;
++        fprintf(stderr, "planted-fault fired: 3d x=128 y=96 color=%08X\n", ColorBuffer[addr]);
++    }
++}
++
+ void SoftRenderer3D::ScanlineFinalPass(s32 y)
+ {
+     // to consider:
+@@ -1724,6 +1735,7 @@
+     {
+         RenderScanline(y, j);
+         ScanlineFinalPass(y-1);
++        FaultPixel(y-1);
+ 
+         if (threaded)
+             // Notify the main thread that we're done with a scanline.
+--- a/src/GPU3D_Soft.h
++++ b/src/GPU3D_Soft.h
+@@ -455,6 +455,7 @@
+     void RenderPolygonScanline(RendererPolygon* rp, s32 y);
+     void RenderScanline(s32 y, int npolys);
+     u32 CalculateFogDensity(u32 pixeladdr) const;
++    void FaultPixel(s32 y);
+     void ScanlineFinalPass(s32 y);
+     void ClearBuffers();
+     void RenderPolygons(bool threaded, Polygon** polygons, int npolys);

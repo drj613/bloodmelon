@@ -1,0 +1,19 @@
+The ARM7 receives the previous IPC FIFO word again once.
+
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -3829,6 +3829,14 @@
+ 
+                 if (IPCFIFO9.IsEmpty() && (IPCFIFOCnt9 & 0x0004))
+                     SetIRQ(0, IRQ_IPCSendDone);
++                static u32 previous = 0, n = 0;
++                const u32 fresh = ret;
++                if (fresh != previous && ++n == 40)
++                {
++                    ret = previous;
++                    fprintf(stderr, "planted-fault fired: ipc cpu=7 pc=%08X got=%08X wanted=%08X\n", ARM7.R[15], ret, fresh);
++                }
++                previous = fresh;
+             }
+             return ret;
+         }

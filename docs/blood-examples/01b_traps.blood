@@ -1,0 +1,12 @@
+// Each arg picks one trap. Release builds keep these checks.
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let which: str = std.os.args()[0]
+    let a: u32 = 0xFFFF_FFFFu32.black_box()
+    let n: u32 = 32u32.black_box()
+    let z: u32 = 0u32.black_box()
+    if which == "add" { std.sys.Stdio.write_out("${a + 1u32}\n")? }
+    if which == "shl" { std.sys.Stdio.write_out("${1u32 << n}\n")? }
+    if which == "shlbits" { std.sys.Stdio.write_out("${a << 4u32}\n")? }
+    if which == "div0" { std.sys.Stdio.write_out("${a / z}\n")? }
+    if which == "idx" { let v: [u32; 4] = [1, 2, 3, 4]; std.sys.Stdio.write_out("${v[n.to_u64()]}\n")? }
+}

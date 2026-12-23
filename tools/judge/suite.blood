@@ -1,0 +1,154 @@
+/// `judge suite`: one `judge compare` process per state, so one crash or hang
+/// cannot take the others with it.
+namespace judge;
+
+@derive(std.Json)
+pub struct SuiteRow {
+    pub state: str,
+    pub verdict: str,
+    pub frames_matched: u64,
+    pub difference_frame: Option<u64>,
+    pub columns: Vec<str>,
+    pub detail: str,
+    pub milliseconds: u64,
+}
+
+@derive(std.Json)
+pub struct SuiteReport {
+    pub tool: str,
+    pub protocol: u64,
+    pub verdict: str,
+    pub states: u64,
+    pub matched: u64,
+    pub differed: u64,
+    pub failed: u64,
+    pub groups_not_compared: Vec<str>,
+    pub rows: Vec<SuiteRow>,
+    pub milliseconds: u64,
+    pub next: str,
+}
+
+fn failed_row(state: str, detail: str, milliseconds: u64) -> SuiteRow {
+    SuiteRow {
+        state: state.clone(),
+        verdict: "failure",
+        frames_matched: 0u64,
+        difference_frame: .None,
+        columns: [],
+        detail: detail.clone(),
+        milliseconds,
+    }
+}
+
+/// A child's answer is trusted only when its report parses and its exit status
+/// says the same thing.
+fn row_of(state: str, out: std.sys.Output) -> SuiteRow {
+    if out.timed_out { return failed_row(state, "compare hit its time limit", out.elapsed_ms) }
+    let code: u64 = if out.status is .Code { code } { code.to_u64() } else { 99u64 }
+    let parsed: std.Result<CompareReport, std.json.Bad> = try { std.json.decode<CompareReport>(out.stdout)? }
+    match move parsed {
+        .Err(_) => failed_row(state, "compare gave no report (${out.status}) ${out.stderr.trim()}", out.elapsed_ms),
+        .Ok(r) => {
+            let expected: u64 = match r.verdict {
+                "match" => 0u64,
+                "difference" => 1u64,
+                _ => 3u64,
+            }
+            if code != expected {
+                return failed_row(state, "compare said ${r.verdict} but ended with ${out.status}", out.elapsed_ms)
+            }
+            if r.verdict == "match" && r.frames_matched != r.frames_requested {
+                return failed_row(state, "compare said match without all frames", out.elapsed_ms)
+            }
+            let row: SuiteRow = SuiteRow {
+                state: state.clone(),
+                verdict: r.verdict.clone(),
+                frames_matched: r.frames_matched,
+                difference_frame: .None,
+                columns: [],
+                detail: "",
+                milliseconds: r.milliseconds,
+            }
+            if r.first_difference is .Some(d) {
+                row.difference_frame = .Some(d.frame)
+                for c in d.columns { row.columns.push(c.name.clone()) }
+            }
+            if r.failure is .Some(f) { row.detail = "side ${f.side}: ${f.kind}: ${f.detail}" }
+            row
+        }
+    }
+}
+
+pub fn suite_run(cmds: Vec<std.sys.Command>, states: Vec<str>, jobs: u64, groups: Vec<str>) -> SuiteReport
+    needs { std.sys.Process }
+{
+    let outs: Vec<std.sys.Output> = []
+    let progress: std.sys.BatchProgress = std.sys.batch_progress()
+    let broke: Option<std.sys.IoError> = std.sys.run_batch_each(cmds, jobs, mut outs, mut progress,
+        { (p: std.sys.BatchProgress, o: std.sys.Output) -> bool => true })
+    let rows: Vec<SuiteRow> = []
+    for i in 0u64..states.len() {
+        if i < outs.len() {
+            rows.push(row_of(states[i], outs[i]))
+        } else {
+            rows.push(failed_row(states[i], "compare did not run", 0u64))
+        }
+    }
+    let matched: u64 = 0u64
+    let differed: u64 = 0u64
+    let failed: u64 = 0u64
+    for r in rows {
+        if r.verdict == "match" {
+            matched += 1u64
+        } else if r.verdict == "difference" {
+            differed += 1u64
+        } else {
+            failed += 1u64
+        }
+    }
+    if broke.is_some() && failed == 0u64 {
+        failed = 1u64
+    }
+    let verdict: str = if failed > 0u64 { "failure" } else if differed > 0u64 { "difference" } else { "match" }
+    let next: str = if verdict == "match" {
+        "nothing to do"
+    } else {
+        "run `judge bisect --state <state>` with the same arguments on the first row that is not a match"
+    }
+    SuiteReport {
+        tool: "judge suite",
+        protocol: PROTOCOL,
+        verdict,
+        states: states.len(),
+        matched,
+        differed,
+        failed,
+        groups_not_compared: groups_missing(groups),
+        rows,
+        milliseconds: 0u64,
+        next,
+    }
+}
+
+pub fn suite_table(r: SuiteReport) -> str {
+    let out: str = "verdict     frames  first_diff  ms      state  detail\n"
+    for row in r.rows {
+        let at: str = if row.difference_frame is .Some(f) { "$f" } else { "-" }
+        let name: str = base_name(row.state)
+        let detail: str = if row.columns.len() > 0u64 { std.text.join(row.columns, " ") } else { row.detail.clone() }
+        out.push("${pad(row.verdict, 11u64)} ${pad("${row.frames_matched}", 7u64)} ${pad(at, 11u64)} ${pad("${row.milliseconds}", 7u64)} $name  $detail\n")
+    }
+    out.push("${r.matched} matched, ${r.differed} differed, ${r.failed} failed of ${r.states}\n")
+    out
+}
+
+fn pad(s: str, width: u64) -> str {
+    let out: str = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+fn base_name(path: str) -> str {
+    let parts: Vec<str> = path.split("/")
+    parts[parts.len() - 1u64].clone()
+}

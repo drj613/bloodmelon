@@ -1,0 +1,25 @@
+// Scoped threads, atomics, and channels. PoolTasks runs forks on OS threads.
+
+fn spin(counter: std.sync.Atomic<u64>, n: u64) -> u64 {
+    for _ in 0..n { let _ = counter.fetch_add(1u64, std.sync.Ordering.Relaxed) }
+    n
+}
+
+fn run(width_probe: u64) -> u64 needs { std.tasks.Tasks } {
+    let counter: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    scope {
+        let a = fork { spin(counter, 100000u64) }
+        let b = fork { spin(counter, 100000u64) }
+        let _ = a.join_ok()
+        let _ = b.join_ok()
+    }
+    counter.load(std.sync.Ordering.SeqCst)
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks } {
+        std.sys.Stdio.write_out("total=${run(0u64)} width=${std.tasks.Tasks.width()}\n")?
+        let squares: Vec<u64> = std.tasks.par_map([1u64, 2u64, 3u64, 4u64], { x => x * x })
+        std.sys.Stdio.write_out("par_map=${squares[0]},${squares[3]}\n")?
+    }
+}

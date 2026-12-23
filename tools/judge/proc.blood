@@ -1,0 +1,161 @@
+/// Running emulator programs: command lines, and reading their pipes without
+/// holding more than a few lines or one trace window in memory.
+namespace judge;
+
+pub struct Side {
+    pub name: str,
+    pub program: str,
+    pub args: Vec<str>,
+    pub env: Vec<str>,
+}
+
+pub struct Job {
+    pub a: Side,
+    pub b: Side,
+    pub rom: str,
+    pub save: str,
+    pub state: str,
+    pub input: str,
+    pub frames: u64,
+    pub groups: Vec<str>,
+    pub emu_args: Vec<str>,
+    pub timeout_ns: u64,
+    pub stall_ns: u64,
+}
+
+pub fn command_for(job: Job, side: Side, verb: str, extra: Vec<str>) -> std.sys.Command {
+    let words: Vec<str> = []
+    if side.env.len() > 0u64 {
+        words.push("env")
+        for e in side.env { words.push(e.clone()) }
+    }
+    words.push(side.program.clone())
+    words.push(verb.clone())
+    words.push("--rom")
+    words.push(job.rom.clone())
+    if !job.save.is_empty() { words.push("--save"); words.push(job.save.clone()) }
+    if !job.state.is_empty() { words.push("--state"); words.push(job.state.clone()) }
+    if !job.input.is_empty() { words.push("--input"); words.push(job.input.clone()) }
+    for x in extra { words.push(x.clone()) }
+    for x in job.emu_args { words.push(x.clone()) }
+    for x in side.args { words.push(x.clone()) }
+    let cmd: std.sys.Command = std.sys.command(words[0])
+    for i in 1u64..words.len() { std.sys.arg(mut cmd, words[i]) }
+    cmd.timeout_ns = job.timeout_ns
+    cmd
+}
+
+/// The judge's side of one child's stdout and stderr.
+pub struct Pipe {
+    pub side: str,
+    pub buf: std.bytes.Bytes,
+    pub pos: u64,
+    pub eof: bool,
+    pub err: std.bytes.Bytes,
+}
+
+pub fn Pipe.new(side: str) -> Pipe {
+    Pipe { side: side.clone(), buf: std.bytes.Bytes.new(), pos: 0u64, eof: false, err: std.bytes.Bytes.new() }
+}
+
+pub fn Pipe.available(p: Pipe) -> u64 { p.buf.len() - p.pos }
+
+/// Reads once. Consumed bytes are dropped first, so the buffer stays small.
+pub fn fill(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) fails { Failure } {
+    if p.eof { return }
+    if p.pos > 0u64 {
+        p.buf.consume(p.pos)
+        p.pos = 0u64
+    }
+    try {
+        let n: u64 = c.read_stdout_within(mut p.buf, stall_ns)?
+        if n == 0u64 { p.eof = true }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let what: str = if kind is .TimedOut { "stall" } else { "io" }
+            let detail: str = if kind is .TimedOut {
+                "no output within the stall or process time limit"
+            } else {
+                "reading its output failed"
+            }
+            fail Failure { kind: what, side: p.side.clone(), detail, stderr_tail: "" }
+        }
+    }
+}
+
+/// The next `\n`-terminated line, or none at end of output.
+pub fn read_line(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) -> Option<str> fails { Failure } {
+    loop {
+        let len: u64 = p.buf.len()
+        let at: u64 = std.bytes.find_byte(p.buf.view_of(), p.pos, len, '\n')
+        if at < len {
+            let line: str = std.text.from_utf8_lossy(p.buf.view_of()[p.pos..at])
+            p.pos = at + 1u64
+            return .Some(line)
+        }
+        if p.eof {
+            if p.available() > 0u64 {
+                fail Failure { kind: "protocol", side: p.side.clone(), detail: "output ends inside a line", stderr_tail: "" }
+            }
+            return .None
+        }
+        if p.available() > 1_000_000u64 {
+            fail Failure { kind: "protocol", side: p.side.clone(), detail: "line longer than 1 MB", stderr_tail: "" }
+        }
+        fill(mut c, mut p, stall_ns)?
+    }
+}
+
+/// Keeps the last few KB of stderr, so a chatty program costs no memory.
+pub fn drain_stderr(mut c: std.sys.IoChild, mut p: Pipe) {
+    try {
+        let _ = c.read_stderr_within(mut p.err, 0u64)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+    if p.err.len() > 8192u64 { p.err.consume(p.err.len() - 4096u64) }
+}
+
+/// The exit status once the child has finished, or none while it still runs.
+pub fn wait_exit(mut c: std.sys.IoChild, limit_ns: u64) -> Option<std.sys.Exit> {
+    try { c.wait_within(limit_ns)? } catch { std.sys.IoError { .. } => .None }
+}
+
+pub fn exit_ok(e: std.sys.Exit) -> bool {
+    if e is .Code { code } { code == 0u8 } else { false }
+}
+
+/// Adds what the failed side said and how it ended.
+pub fn explain(mut c: std.sys.IoChild, mut p: Pipe, mut f: Failure) {
+    loop {
+        try {
+            let n: u64 = c.read_stderr_within(mut p.err, 500_000_000u64)?
+            if n == 0u64 { break }
+        } catch {
+            std.sys.IoError { .. } => { break }
+        }
+        if p.err.len() > 8192u64 { p.err.consume(p.err.len() - 4096u64) }
+    }
+    f.stderr_tail = std.text.from_utf8_lossy(p.err.view_of())
+    if f.kind == "early_exit" || f.kind == "stall" {
+        if wait_exit(mut c, 1_000_000_000u64) is .Some(e) {
+            f.detail.push("; ended with $e")
+        } else {
+            f.detail.push("; still running")
+        }
+    }
+}
+
+pub fn spawn(cmd: std.sys.Command, side: str) -> std.sys.IoChild
+    needs { std.sys.Process }
+    fails { Failure }
+{
+    try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why: str = if kind is .NotFound { "program not found" } else { "could not start the program" }
+            fail Failure { kind: "spawn", side: side.clone(), detail: "$why: ${cmd.program}", stderr_tail: "" }
+        }
+    }
+}

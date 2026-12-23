@@ -1,0 +1,17 @@
+One mixer output sample is wrong.
+
+--- a/src/SPU.cpp
++++ b/src/SPU.cpp
+@@ -1001,6 +1001,12 @@
+         output[1] &= 0xFFC0;
+     }
+ 
++    static u32 n = 0;
++    if (++n == 20000)
++    {
++        output[0] ^= 0x0400;
++        fprintf(stderr, "planted-fault fired: audio mixer sample=%u left=%d nds_frame=%u\n", n - 1, output[0], NDS.NumFrames);
++    }
+     BlipTimer += spucycles;
+     REFCORE_AUDIO(output[0], output[1]);
+ 

@@ -1,0 +1,17 @@
+One pixel of the composited 2D output is wrong for one frame.
+
+--- a/src/GPU_Soft.cpp
++++ b/src/GPU_Soft.cpp
+@@ -145,6 +145,12 @@
+         // expand the color from 6-bit to 8-bit
+         ExpandColor(dstA);
+         ExpandColor(dstB);
++        static u32 n = 0;
++        if (line == 100 && ++n == 40)
++        {
++            dstA[37] ^= 0x00040000;
++            fprintf(stderr, "planted-fault fired: x=37 y=100 screen=%s nds_frame=%u\n", GPU.ScreenSwap ? "top" : "bottom", GPU.NDS.NumFrames);
++        }
+     }
+     else
+     {

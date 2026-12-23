@@ -1,0 +1,9 @@
+# armwrestler: menu item 3, then 0 page(s) on
+60 0xF7F  # Down
+64 0xFFF
+72 0xF7F  # Down
+76 0xFFF
+84 0xF7F  # Down
+88 0xFFF
+96 0xFF7  # Start
+100 0xFFF

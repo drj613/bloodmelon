@@ -1,0 +1,5 @@
+# rockwrestler: CONDITION CODES
+60 0xFFE  # A
+64 0xFFF
+76 0xFFE  # A
+80 0xFFF

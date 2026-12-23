@@ -1,0 +1,202 @@
+/// `judge compare|bisect|suite`. JSON on stdout, a short summary on stderr.
+/// Exit status: 0 match, 1 difference, 2 usage, 3 an emulator failed.
+namespace judge;
+
+const USAGE: str = r#"usage: judge <compare|bisect|suite> --a PROGRAM --b PROGRAM --rom FILE [options] [STATE...]
+
+  --frames N          frames to compare (default 60)
+  --state FILE        savestate (compare, bisect); suite takes states as arguments
+  --save FILE         cart save
+  --input FILE        input script
+  --columns LIST      column groups, comma separated (default all); see PROTOCOL.md
+  --emu-arg WORD      appended to both programs' arguments (repeatable)
+  --a-arg WORD        appended to side A only, likewise --b-arg
+  --a-env K=V         environment for side A only, likewise --b-env
+  --timeout-s N       limit per emulator process (default 900)
+  --stall-s N         limit without any output (default 120)
+  --work DIR          bisect: where dumps and event logs go (default ./judge-work)
+  --jobs N            suite: comparisons at once, two processes each (default 1)
+
+exit status: 0 no difference, 1 difference, 2 usage error, 3 an emulator failed
+"#
+
+struct Args {
+    verb: str,
+    job: Job,
+    states: Vec<str>,
+    work: str,
+    jobs: u64,
+    pass: Vec<str>,
+}
+
+fn count(flag: str, text: str) -> u64 fails { Usage } {
+    let n: u64 = try {
+        std.text.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => { fail Usage { message: "$flag needs a number, got '$text'" } }
+    }
+    if n == 0u64 || n > 1_000_000_000u64 { fail Usage { message: "$flag must be between 1 and 1000000000" } }
+    n
+}
+
+fn parse(words: Vec<str>) -> Args fails { Usage } {
+    if words.len() == 0u64 { fail Usage { message: "no command" } }
+    let verb: str = words[0].clone()
+    if verb != "compare" && verb != "bisect" && verb != "suite" { fail Usage { message: "unknown command '$verb'" } }
+    let out: Args = Args {
+        verb: verb.clone(),
+        job: Job {
+            a: Side { name: "a", program: "", args: [], env: [] },
+            b: Side { name: "b", program: "", args: [], env: [] },
+            rom: "",
+            save: "",
+            state: "",
+            input: "",
+            frames: 60u64,
+            groups: groups_all(),
+            emu_args: [],
+            timeout_ns: 900_000_000_000u64,
+            stall_ns: 120_000_000_000u64,
+        },
+        states: [],
+        work: "judge-work",
+        jobs: 1u64,
+        pass: [],
+    }
+    let i: u64 = 1u64
+    while i < words.len() {
+        let w: str = words[i].clone()
+        if !w.starts_with("--") {
+            if verb != "suite" { fail Usage { message: "unexpected argument '$w'" } }
+            out.states.push(w)
+            i += 1u64
+            continue
+        }
+        if i + 1u64 >= words.len() { fail Usage { message: "$w needs a value" } }
+        let v: str = words[i + 1u64].clone()
+        i += 2u64
+        if w == "--jobs" && verb == "suite" {
+            out.jobs = count(w, v)?
+            continue
+        }
+        if w == "--work" && verb == "bisect" {
+            out.work = v
+            continue
+        }
+        if w == "--state" && verb != "suite" {
+            out.job.state = v
+            continue
+        }
+        // Everything else is shared, and suite hands it to each compare.
+        out.pass.push(w.clone())
+        out.pass.push(v.clone())
+        match w {
+            "--a" => { out.job.a.program = v }
+            "--b" => { out.job.b.program = v }
+            "--rom" => { out.job.rom = v }
+            "--save" => { out.job.save = v }
+            "--input" => { out.job.input = v }
+            "--frames" => { out.job.frames = count(w, v)? }
+            "--columns" => { out.job.groups = parse_groups(v)? }
+            "--emu-arg" => { out.job.emu_args.push(v) }
+            "--a-arg" => { out.job.a.args.push(v) }
+            "--b-arg" => { out.job.b.args.push(v) }
+            "--a-env" => { out.job.a.env.push(v) }
+            "--b-env" => { out.job.b.env.push(v) }
+            "--timeout-s" => { out.job.timeout_ns = count(w, v)? * 1_000_000_000u64 }
+            "--stall-s" => { out.job.stall_ns = count(w, v)? * 1_000_000_000u64 }
+            _ => fail Usage { message: "unknown option '$w' for $verb" },
+        }
+    }
+    if out.job.a.program.is_empty() || out.job.b.program.is_empty() { fail Usage { message: "--a and --b are required" } }
+    if out.job.rom.is_empty() { fail Usage { message: "--rom is required" } }
+    if verb == "suite" && out.states.len() == 0u64 { fail Usage { message: "suite needs at least one STATE" } }
+    out
+}
+
+fn since_ms(start: u64) -> u64 { (std.perf.now_ns() - start) / 1_000_000u64 }
+
+fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pretty: str = std.json.format_pretty(text) ?? text.clone()
+    std.sys.Stdio.write_out("$pretty\n")?
+}
+
+fn do_compare(args: Args) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let start: u64 = std.perf.now_ns()
+    let res: CompareResult = compare_run(args.job)
+    let report: CompareReport = compare_report(args.job, res, since_ms(start))
+    print(std.json.encode(report))?
+    let n: u64 = report.frames_matched
+    if res.failure is .Some(f) {
+        std.sys.Stdio.eprintln("judge: FAILURE side ${f.side}: ${f.kind}: ${f.detail} ($n frames matched before it)")
+        return 3u8
+    }
+    if res.diff is .Some(d) {
+        let names: Vec<str> = []
+        for c in d.columns { names.push(c.name.clone()) }
+        std.sys.Stdio.eprintln("judge: DIFFERENCE at frame ${d.frame}: ${std.text.join(names, " ")}")
+        return 1u8
+    }
+    std.sys.Stdio.eprintln("judge: no difference in $n frames")
+    0u8
+}
+
+fn do_bisect(args: Args) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let start: u64 = std.perf.now_ns()
+    std.sys.Fs.make_dir_all(args.work)?
+    let report: BisectReport = bisect_run(args.job, args.work)
+    report.milliseconds = since_ms(start)
+    print(std.json.encode(report))?
+    std.sys.Stdio.eprintln("judge: ${report.verdict}: ${report.summary}")
+    if report.verdict == "failure" { return 3u8 }
+    if report.verdict == "no_difference" { return 0u8 }
+    1u8
+}
+
+fn do_suite(args: Args) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let start: u64 = std.perf.now_ns()
+    let me: str = std.sys.Process.self_path()?
+    let cmds: Vec<std.sys.Command> = []
+    for state in args.states {
+        let cmd: std.sys.Command = std.sys.command(me)
+        std.sys.arg(mut cmd, "compare")
+        for w in args.pass { std.sys.arg(mut cmd, w) }
+        std.sys.arg(mut cmd, "--state")
+        std.sys.arg(mut cmd, state)
+        // A backstop above the per-emulator limit.
+        cmd.timeout_ns = args.job.timeout_ns + 60_000_000_000u64
+        cmds.push(cmd)
+    }
+    let report: SuiteReport = suite_run(cmds, args.states, args.jobs, args.job.groups)
+    report.milliseconds = since_ms(start)
+    print(std.json.encode(report))?
+    std.sys.Stdio.eprintln(suite_table(report))
+    if report.verdict == "match" { return 0u8 }
+    if report.verdict == "difference" { return 1u8 }
+    3u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args: Args = try {
+                parse(std.os.args())?
+            } catch {
+                Usage { message } => {
+                    std.sys.Stdio.eprintln("judge: $message\n$USAGE")
+                    return 2u8
+                }
+            }
+            match args.verb {
+                "compare" => do_compare(args)?,
+                "bisect" => do_bisect(args)?,
+                _ => do_suite(args)?,
+            }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("judge: I/O error on '$path'")
+                3u8
+            }
+        }
+    }
+}

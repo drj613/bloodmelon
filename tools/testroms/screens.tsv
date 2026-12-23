@@ -1,0 +1,35 @@
+# rom	screen	menu_frame	result_frame	menu_entry
+rockwrestler	armv4-conditions	72	268	CONDITION CODES
+rockwrestler	armv5-clz	84	280	CLZ
+rockwrestler	armv5-qadd-qsub	96	292	QADD, QSUB
+rockwrestler	armv5-qdadd-qdsub	108	304	QDADD, QDSUB
+rockwrestler	armv5-smulxy	120	316	SMULxy
+rockwrestler	armv5-smlaxy	132	328	SMLAxy
+rockwrestler	armv5-smulwy	144	340	SMULWy
+rockwrestler	armv5-smlawy	156	352	SMLAWy
+rockwrestler	armv5-smlalxy	168	364	SMLALxy
+rockwrestler	armv5-blx	180	376	BLX
+rockwrestler	armv5-ldr-pop-r15	192	388	LDR r15, POP {r15}, LDM {r15}
+rockwrestler	armv5-ldm-stm	204	400	LDM / STM
+rockwrestler	ipc-ipcsync	96	292	IPCSYNC
+rockwrestler	ipc-ipcfifo	108	304	IPCFIFO
+rockwrestler	ipc-ipcfifo-irq	120	316	IPCFIFO IRQ
+rockwrestler	math-sqrt32	108	304	SQRT 32
+rockwrestler	math-sqrt64	120	316	SQRT 64
+rockwrestler	math-div32-32	132	328	DIV 32/32
+rockwrestler	math-div64-32	144	340	DIV 64/32
+rockwrestler	math-div64-64	156	352	DIV 64/64
+rockwrestler	mem-wramcnt	120	316	WRAM CNT
+rockwrestler	mem-vramcnt	132	328	VRAM CNT
+rockwrestler	mem-tcm	144	340	TCM
+rockwrestler	init-ipc-irq-cpsr	132	328	IPC/IRQ/CPSR
+rockwrestler	init-cp15	144	340	CP15
+armwrestler	arm-alu-1	-	162	-
+armwrestler	arm-alu-2	-	192	-
+armwrestler	arm-ldr-1	-	222	-
+armwrestler	arm-ldr-2	-	252	-
+armwrestler	arm-ldm-stm	-	282	-
+armwrestler	arm-v5te	-	234	-
+armwrestler	thumb-alu	-	198	-
+armwrestler	thumb-ldr	-	210	-
+armwrestler	thumb-ldm-stm	-	222	-

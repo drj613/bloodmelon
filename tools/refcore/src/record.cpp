@@ -25,14 +25,16 @@ enum HashGroup : u32
     H_CPU = 1 << 0, H_MAINRAM = 1 << 1, H_SWRAM = 1 << 2, H_WRAM7 = 1 << 3,
     H_ITCM = 1 << 4, H_DTCM = 1 << 5, H_VRAM = 1 << 6, H_PALETTE = 1 << 7,
     H_OAM = 1 << 8, H_IO = 1 << 9, H_FB = 1 << 10, H_AUDIO = 1 << 11,
-    H_AUDIORAW = 1 << 12, H_STATE = 1 << 13,
+    H_AUDIORAW = 1 << 12, H_STATE = 1 << 13, H_UNSAVED = 1 << 14,
+    H_EVENTS = 1 << 15, H_INSNS = 1 << 16,
 };
 
 static const struct { const char* name; u32 bit; } kGroups[] = {
     {"cpu", H_CPU}, {"mainram", H_MAINRAM}, {"swram", H_SWRAM}, {"wram7", H_WRAM7},
     {"itcm", H_ITCM}, {"dtcm", H_DTCM}, {"vram", H_VRAM}, {"palette", H_PALETTE},
     {"oam", H_OAM}, {"io", H_IO}, {"fb", H_FB}, {"audio", H_AUDIO},
-    {"audioraw", H_AUDIORAW}, {"state", H_STATE},
+    {"audioraw", H_AUDIORAW}, {"state", H_STATE}, {"unsaved", H_UNSAVED},
+    {"events", H_EVENTS}, {"insns", H_INSNS},
 };
 
 FILE* OpenOutput(const std::string& path)
@@ -52,7 +54,7 @@ std::string HexHash(u64 h)
 
 static u64 Hash(const void* p, size_t n) { return XXH64(p, n, 0); }
 
-// "all" is everything except the full savestate hash (see README).
+// "all" is everything except state, events and insns, which cost time (see README).
 static bool ParseGroups(const std::string& list, u32& mask)
 {
     mask = 0;
@@ -66,7 +68,7 @@ static bool ParseGroups(const std::string& list, u32& mask)
         if (item == "none") continue;
         if (item == "all")
         {
-            mask |= H_STATE - 1;
+            mask |= (H_STATE - 1) | H_UNSAVED;
 #ifndef REFCORE_HOOKS
             mask &= ~H_AUDIORAW;
 #endif
@@ -78,7 +80,11 @@ static bool ParseGroups(const std::string& list, u32& mask)
         if (!found) { fprintf(stderr, "refcore: unknown hash group '%s'\n", item.c_str()); return false; }
     }
 #ifndef REFCORE_HOOKS
-    if (mask & H_AUDIORAW) { fprintf(stderr, "refcore: audioraw needs a REFCORE_HOOKS=ON build\n"); return false; }
+    if (mask & (H_AUDIORAW | H_EVENTS | H_INSNS))
+    {
+        fprintf(stderr, "refcore: audioraw, events and insns need a REFCORE_HOOKS=ON build\n");
+        return false;
+    }
 #endif
     return true;
 }
@@ -202,6 +208,21 @@ static u64 HashRegions(const std::vector<Region>& r)
     return h;
 }
 
+// State that savestates do not carry but that a later frame can read: the
+// divider and square-root registers, the key register, the specular
+// reciprocal table and the firmware image.
+static u64 HashUnsaved(NDS& nds)
+{
+    XXH64_state_t* st = XXH64_createState();
+    XXH64_reset(st, 0);
+    NdsPeek::HashMathRegisters(nds, st);
+    const Firmware& fw = nds.GetFirmware();
+    XXH64_update(st, fw.Buffer(), fw.Length());
+    u64 h = XXH64_digest(st);
+    XXH64_freeState(st);
+    return h;
+}
+
 static void CpuRegs(const ARM& c, u64& regs, u64& bank)
 {
     u32 r[17];
@@ -272,8 +293,9 @@ int CmdRun(const Options& o)
     static char iobuf[1 << 20];
     setvbuf(out, iobuf, _IOFBF, sizeof(iobuf));
     if (mask & H_AUDIORAW) EnableRawAudio();
+    if (mask & (H_EVENTS | H_INSNS)) EnableFrameHashes(m.Nds(), mask & H_EVENTS, mask & H_INSNS);
 
-    fprintf(out, "# refcore-run v1\n# firmware_sha256 %s\n# start %s\n",
+    fprintf(out, "# judge-run v1\n# firmware_sha256 %s\n# start %s\n",
             m.FirmwareSha256.c_str(), m.UnsavedAtStart.c_str());
     fputs("frame\tnds_frame\tlag\tlines\tarm9_ts\tarm7_ts\tsys_ts", out);
     if (mask & H_CPU) fputs("\tarm9_r15\tarm9_cpsr\tarm9_regs\tarm9_bank\tarm7_r15\tarm7_cpsr\tarm7_regs\tarm7_bank", out);
@@ -283,6 +305,8 @@ int CmdRun(const Options& o)
         if (g.bit == H_FB) fputs("\tfb_top\tfb_bottom", out);
         else if (g.bit == H_AUDIO) fputs("\taudio_n\taudio", out);
         else if (g.bit == H_AUDIORAW) fputs("\taudioraw_n\taudioraw", out);
+        else if (g.bit == H_EVENTS) fputs("\tevents_n\tevents", out);
+        else if (g.bit == H_INSNS) fputs("\tarm9_insns_n\tarm9_insns\tarm7_insns_n\tarm7_insns", out);
         else fprintf(out, "\t%s", g.name);
     }
     fputc('\n', out);
@@ -293,7 +317,9 @@ int CmdRun(const Options& o)
     for (u64 i = 0; i < o.frames && !StopRequested; i++)
     {
         RawAudio.clear();
+        ResetFrameHashes();
         u32 lines = m.RunFrame();
+        FrameHashes fh = TakeFrameHashes();
         fprintf(out, "%" PRIu64 "\t%u\t%d\t%u\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
                 i, nds.NumFrames, (int)nds.LagFrameFlag, lines,
                 nds.ARM9Timestamp, nds.ARM7Timestamp, m.SysTimestamp());
@@ -312,6 +338,16 @@ int CmdRun(const Options& o)
             switch (g.bit)
             {
             case H_CPU: break;
+            case H_UNSAVED:
+                fprintf(out, "\t%016" PRIx64, HashUnsaved(nds));
+                break;
+            case H_EVENTS:
+                fprintf(out, "\t%" PRIu64 "\t%016" PRIx64, fh.events, fh.eventHash);
+                break;
+            case H_INSNS:
+                for (int c = 0; c < 2; c++)
+                    fprintf(out, "\t%" PRIu64 "\t%016" PRIx64, fh.insns[c], fh.insnHash[c]);
+                break;
             case H_IO:
                 CollectIO(nds, io, nullptr);
                 fprintf(out, "\t%016" PRIx64, Hash(io.data(), io.size() * 4));
@@ -342,6 +378,8 @@ int CmdRun(const Options& o)
             }
         }
         fputc('\n', out);
+        // One frame per write, so a reader sees each record as it is made.
+        if (fflush(out)) break;
     }
     if (o.finalStateHash || !o.finalState.empty())
     {
@@ -388,12 +426,16 @@ int CmdDumpState(const Options& o)
             ok &= WriteFile(d + r.name + ".bin", r.data, r.size);
     ok &= WriteFile(d + "firmware.bin", m.FirmwareImage.data(), m.FirmwareImage.size());
     ok &= WriteFile(d + "audio.bin", m.Audio.data(), m.Audio.size() * 2);
-    if (!RawAudio.empty()) ok &= WriteFile(d + "audioraw.bin", RawAudio.data(), RawAudio.size() * 2);
+#ifdef REFCORE_HOOKS
+    ok &= WriteFile(d + "audioraw.bin", RawAudio.data(), RawAudio.size() * 2);
+#endif
 
     FILE* f = OpenOutput(d + "regs.txt");
     if (!f) return 1;
     fprintf(f, "firmware_sha256 %s\nstart %s\nframe %" PRIu64 "\nsys_ts %" PRIu64 "\narm9_ts %" PRIu64 "\narm7_ts %" PRIu64 "\n",
             m.FirmwareSha256.c_str(), m.UnsavedAtStart.c_str(), m.Frame, m.SysTimestamp(), nds.ARM9Timestamp, nds.ARM7Timestamp);
+    fprintf(f, "unsaved %s\nfirmware_now_xxh64 %016" PRIx64 "\n", NdsPeek::Unsaved(nds).c_str(),
+            Hash(nds.GetFirmware().Buffer(), nds.GetFirmware().Length()));
     int num = 9;
     for (ARM* c : {(ARM*)&nds.ARM9, (ARM*)&nds.ARM7})
     {

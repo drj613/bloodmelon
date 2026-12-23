@@ -8,6 +8,7 @@
 #include "NDS.h"
 #include "RefcoreHooks.h"
 #include "peek.h"
+#include "xxhash/xxhash.h"
 
 using namespace melonDS;
 
@@ -27,6 +28,9 @@ std::vector<s16> RawAudio;
 #ifndef REFCORE_HOOKS
 
 void EnableRawAudio() {}
+void EnableFrameHashes(NDS&, bool, bool) {}
+void ResetFrameHashes() {}
+FrameHashes TakeFrameHashes() { return {}; }
 
 int CmdTrace(const Options&)
 {
@@ -64,7 +68,8 @@ struct Tracer
     FILE* out;
     FILE* events;
     u64 from, to;
-    bool cycles, text;
+    bool cycles, frames, text;
+    bool frameOpen = false;
     int cpuMask;
     u64 count[2] {};
     u64 base[2] {};
@@ -74,6 +79,7 @@ struct Tracer
 
 void UpdateOpen()
 {
+    if (T.frames) { T.open = T.frameOpen; return; }
     bool anyStarted = false, allDone = true;
     for (int i = 0; i < 2; i++)
     {
@@ -85,17 +91,8 @@ void UpdateOpen()
     T.open = anyStarted && !allDone;
 }
 
-void OnInsn(ARM* c)
+TraceRecord MakeRecord(ARM* c, u64 index, u64 ts)
 {
-    int i = c->Num;
-    u64 index = T.count[i]++;
-    if (!(T.cpuMask & (1 << i)) || T.done[i]) return;
-    u64 ts = i ? T.nds->ARM7Timestamp : T.nds->ARM9Timestamp;
-    u64 pos = T.cycles ? ts - T.base[i] : index;
-    if (pos >= T.to) { T.done[i] = true; UpdateOpen(); return; }
-    if (pos < T.from) return;
-    T.open = true;
-
     bool thumb = c->CPSR & 0x20;
     TraceRecord rec {};
     rec.index = index;
@@ -104,13 +101,67 @@ void OnInsn(ARM* c)
     rec.opcode = thumb ? (c->CurInstr & 0xFFFF) : c->CurInstr;
     memcpy(rec.r, c->R, sizeof(rec.r));
     rec.cpsr = c->CPSR;
-    rec.cpu = i ? 7 : 9;
+    rec.cpu = c->Num ? 7 : 9;
     rec.thumb = thumb;
+    return rec;
+}
+
+void OnInsn(ARM* c)
+{
+    int i = c->Num;
+    u64 index = T.count[i]++;
+    if (!(T.cpuMask & (1 << i)) || T.done[i]) return;
+    u64 ts = i ? T.nds->ARM7Timestamp : T.nds->ARM9Timestamp;
+    if (T.frames)
+    {
+        if (!T.frameOpen) return;
+    }
+    else
+    {
+        u64 pos = T.cycles ? ts - T.base[i] : index;
+        if (pos >= T.to) { T.done[i] = true; UpdateOpen(); return; }
+        if (pos < T.from) return;
+        T.open = true;
+    }
+
+    TraceRecord rec = MakeRecord(c, index, ts);
+    bool thumb = rec.thumb;
     if (!T.text) { fwrite(&rec, sizeof(rec), 1, T.out); return; }
     fprintf(T.out, "%" PRIu64 " %u %" PRIu64 " %08X %0*X", rec.index, rec.cpu, rec.timestamp, rec.pc,
             thumb ? 4 : 8, rec.opcode);
     for (u32 r : rec.r) fprintf(T.out, " %08X", r);
     fprintf(T.out, " %08X\n", rec.cpsr);
+}
+
+// Per-frame hashing for `run`. Records are buffered so that hashing does not
+// cost a streaming update per instruction.
+struct Hashing
+{
+    NDS* nds;
+    XXH64_state_t* state[3];         // ARM9, ARM7, events
+    TraceRecord buf[2][1024];
+    u32 used[2] {};
+    u64 index[2] {};
+    FrameHashes frame;
+} H;
+
+void HashInsn(ARM* c)
+{
+    int i = c->Num;
+    H.buf[i][H.used[i]++] = MakeRecord(c, H.index[i]++, i ? H.nds->ARM7Timestamp : H.nds->ARM9Timestamp);
+    H.frame.insns[i]++;
+    if (H.used[i] == 1024)
+    {
+        XXH64_update(H.state[i], H.buf[i], sizeof(H.buf[i]));
+        H.used[i] = 0;
+    }
+}
+
+void HashEvent(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    struct { u64 ts; u32 v[5]; u32 pad; } e { PeekSysTimestamp(*H.nds), {kind, a, b, c, d}, 0 };
+    XXH64_update(H.state[2], &e, sizeof(e));
+    H.frame.events++;
 }
 
 void OnEvent(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
@@ -120,6 +171,35 @@ void OnEvent(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
     fprintf(T.events, "%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%s\t%08X\t%08X\t%08X\t%08X\n",
             T.count[0], T.count[1], PeekSysTimestamp(*T.nds), names[kind], a, b, c, d);
 }
+}
+
+void EnableFrameHashes(NDS& nds, bool events, bool insns)
+{
+    H.nds = &nds;
+    for (auto& s : H.state) s = XXH64_createState();
+    ResetFrameHashes();
+    if (insns) refcore_hooks::Insn = HashInsn;
+    if (events) refcore_hooks::Event = HashEvent;
+}
+
+void ResetFrameHashes()
+{
+    H.frame = {};
+    for (auto& s : H.state) if (s) XXH64_reset(s, 0);
+    H.used[0] = H.used[1] = 0;
+}
+
+FrameHashes TakeFrameHashes()
+{
+    if (!H.state[0]) return {};
+    for (int i = 0; i < 2; i++)
+    {
+        XXH64_update(H.state[i], H.buf[i], H.used[i] * sizeof(TraceRecord));
+        H.used[i] = 0;
+        H.frame.insnHash[i] = XXH64_digest(H.state[i]);
+    }
+    H.frame.eventHash = XXH64_digest(H.state[2]);
+    return H.frame;
 }
 
 int CmdTrace(const Options& o)
@@ -133,6 +213,7 @@ int CmdTrace(const Options& o)
     T.from = o.from;
     T.to = o.to;
     T.cycles = o.unitCycles;
+    T.frames = o.unitFrames;
     T.text = o.traceText;
     T.cpuMask = o.cpuMask;
     T.base[0] = T.nds->ARM9Timestamp;
@@ -160,7 +241,13 @@ int CmdTrace(const Options& o)
 
     for (u64 i = 0; i < o.frames && !StopRequested; i++)
     {
+        if (T.frames)
+        {
+            T.frameOpen = i >= T.from;
+            UpdateOpen();
+        }
         m.RunFrame();
+        if (T.frames && i + 1 >= T.to) T.done[0] = T.done[1] = true;
         UpdateOpen();
         bool allDone = true;
         for (int c = 0; c < 2; c++)

@@ -1,0 +1,17 @@
+Thumb ADD Rd,Rn,Rm gives a wrong sum once, on the ARM7 only.
+
+--- a/src/ARMInterpreter_ALU.cpp
++++ b/src/ARMInterpreter_ALU.cpp
+@@ -1203,6 +1203,12 @@
+     u32 a = cpu->R[(cpu->CurInstr >> 3) & 0x7];
+     u32 b = cpu->R[(cpu->CurInstr >> 6) & 0x7];
+     u32 res = a + b;
++    static u32 n = 0;
++    if (cpu->Num == 1 && ++n == 3000)
++    {
++        res ^= 1;
++        fprintf(stderr, "planted-fault fired: cpu=7 pc=%08X instr=%04X\n", cpu->R[15] - 4, cpu->CurInstr & 0xFFFF);
++    }
+     cpu->R[cpu->CurInstr & 0x7] = res;
+     cpu->SetNZCV(res & 0x80000000,
+                  !res,

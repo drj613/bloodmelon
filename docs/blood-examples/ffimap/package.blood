@@ -1,0 +1,5 @@
+Package {
+    name: "ffimap"
+    entry: "ffimap.main"
+    ffi: Ffi { symbols: ["mmap", "munmap", "memfd_create", "ftruncate", "close"] }
+}

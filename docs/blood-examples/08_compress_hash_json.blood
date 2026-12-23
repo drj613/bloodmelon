@@ -1,0 +1,36 @@
+// gzip, zlib, zstd round trips, CRC32/FNV/wyhash/BLAKE3, and derived JSON.
+@derive(std.Json)
+struct Rec { frame: u64, keys: u32, name: str }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data: Vec<u8> = []
+    for i in 0..100000u64 { data.push((i % 251u64).to_u8()) }
+    let gz: Vec<u8> = std.compress.gzip.compress(data)
+    let zl: Vec<u8> = std.compress.deflate.deflate_zlib(data)
+    let zs: Vec<u8> = std.compress.zstd.compress(data)
+    std.sys.Stdio.write_out("raw=${data.len()} gz=${gz.len()} zlib=${zl.len()} zstd=${zs.len()}\n")?
+    try {
+        let back: Vec<u8> = std.compress.deflate.inflate_zlib(zl, std.compress.deflate.Options { max_out: 200000u64 })?
+        std.sys.Stdio.write_out("zlib back=${back.len()}\n")?
+    } catch {
+        _ => std.sys.Stdio.write_out("zlib failed\n")?,
+    }
+    let crc: u32 = std.hash.crc32(data)
+    let f: u64 = std.hash.fnv1a(data)
+    let w: u64 = std.hash.wyhash(data, 0u64)
+    std.sys.Stdio.write_out("crc32=$crc fnv1a=$f wyhash=$w\n")?
+    let b: std.hash.Blake3 = std.hash.Blake3.new()
+    b.update(data)
+    let d: [u8; 32] = b.finish()
+    std.sys.Stdio.write_out("blake3[0]=${d[0]}\n")?
+    let r: Rec = Rec { frame: 7u64, keys: 1023u32, name: "boot" }
+    let text: str = std.json.encode(r)
+    std.sys.Stdio.write_out("json=$text\n")?
+    try {
+        let again: Rec = std.json.decode<Rec>(text)?
+        std.sys.Stdio.write_out("decoded frame=${again.frame}\n")?
+    } catch {
+        std.json.Bad { .. } => std.sys.Stdio.write_out("bad json\n")?,
+        _ => ?,
+    }
+}

@@ -1,0 +1,36 @@
+// Subprocess to completion (capture, exit code, timeout) and a signal watcher.
+fn procs() needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let c: std.sys.Command = std.sys.command("sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, "echo out; echo err >&2; exit 3")
+    let o: std.sys.Output = std.sys.Process.run_status(c)?
+    let code: u8 = match o.status { .Code { code } => code, _ => 255u8 }
+    std.sys.Stdio.write_out("code=$code stdout=${o.stdout.trim()} stderr=${o.stderr.trim()}\n")?
+    let t: std.sys.Command = std.sys.command("sleep")
+    std.sys.arg(mut t, "5")
+    t.timeout_ns = 200000000u64
+    // A timeout is a failure (kind TimedOut), not an Output with timed_out set.
+    try {
+        let o2: std.sys.Output = std.sys.Process.run_status(t)?
+        std.sys.Stdio.write_out("finished code_ok=${o2.status is .Code { .. }}\n")?
+    } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.write_out("timeout=${kind is .TimedOut}\n")?,
+    }
+}
+
+fn signals() needs { std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let w: std.sys.SignalWatcher = std.sys.Signals.open([std.sys.Signal.Usr1])?
+    defer std.sys.Signals.close(move w)?
+    try {
+        std.sys.Process.kill(std.sys.Process.pid().to_u64(), 10i32)?
+    } catch {
+        std.os.Errno { .. } => std.sys.Stdio.write_out("kill failed\n")?,
+    }
+    let got: Option<std.sys.Signal> = std.sys.Signals.wait(w, .Some(2000000000u64))?
+    std.sys.Stdio.write_out("got usr1=${got.is_some()}\n")?
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    procs()?
+    provide { std.sys.Signals.Live } { signals()? }
+}

@@ -1,0 +1,20 @@
+namespace app
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, image.Error } {
+    let w: u32 = 256
+    let h: u32 = 192
+    let px: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            px.push(x.to_u8())
+            px.push(y.to_u8())
+            px.push(0u8)
+            px.push(255u8)
+        }
+    }
+    let img: image.Image = image.Image { w, h, pixels: move px }
+    let bytes: Vec<u8> = image.png_encode(img)?
+    std.sys.Fs.write("shot.png", bytes)?
+    let back: image.Image = image.png_decode(bytes, image.Caps {}, image.PngConversion.Libpng)?
+    std.sys.Stdio.write_out("png=${bytes.len()} back=${back.w}x${back.h} px=${back.pixels.len()}\n")?
+}

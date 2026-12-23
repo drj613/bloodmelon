@@ -1,0 +1,17 @@
+VRAM bank F mapped as texture palette goes to the wrong slot once.
+
+--- a/src/GPU.cpp
++++ b/src/GPU.cpp
+@@ -822,6 +822,12 @@
+     u8 oldofs = (oldcnt >> 3) & 0x7;
+     u8 ofs = (cnt >> 3) & 0x7;
+     u32 bankmask = 1 << bank;
++    static u32 n = 0;
++    if ((cnt & 0x87) == 0x83 && ++n == 10)
++    {
++        ofs ^= 1;
++        fprintf(stderr, "planted-fault fired: vramcnt bank=%u cnt=%02X nds_frame=%u\n", bank, cnt, NDS.NumFrames);
++    }
+ 
+     if (oldcnt & (1<<7))
+     {

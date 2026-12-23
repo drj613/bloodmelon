@@ -1,0 +1,37 @@
+// Dispatch: fn-pointer table (const and in a struct) versus a dense match.
+struct Cpu { r: [u32; 4] }
+fn op_add(mut c: Cpu, x: u32) { c.r[0] = c.r[0].wrapping_add(x) }
+fn op_xor(mut c: Cpu, x: u32) { c.r[0] = c.r[0] ^ x }
+fn op_ror(mut c: Cpu, x: u32) { c.r[0] = c.r[0].rotate_right(x) }
+fn op_nop(mut c: Cpu, x: u32) {}
+
+// A `const` array of fn pointers is rejected on 0.0.20, so build the table at run time.
+fn ops_table() -> [fn(mut Cpu, u32); 4] { [op_add, op_xor, op_ror, op_nop] }
+
+struct Core { cpu: Cpu, ops: [fn(mut Cpu, u32); 4] }
+
+fn via_match(mut c: Cpu, op: u32, x: u32) {
+    match op & 3u32 {
+        0u32 => op_add(mut c, x),
+        1u32 => op_xor(mut c, x),
+        2u32 => op_ror(mut c, x),
+        _ => op_nop(mut c, x),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let OPS_RT: [fn(mut Cpu, u32); 4] = ops_table()
+    let a: Cpu = Cpu { r: [0u32; 4] }
+    let b: Cpu = Cpu { r: [0u32; 4] }
+    let core: Core = Core { cpu: Cpu { r: [0u32; 4] }, ops: ops_table() }
+    core.ops[3] = op_add
+    for i in 0..1000u32 {
+        let op: u32 = i.wrapping_mul(0x9E37_79B9u32) >> 30u32
+        let f = OPS_RT[op.to_u64()]
+        f(mut a, i)
+        via_match(mut b, op, i)
+        let g = core.ops[op.to_u64()]
+        g(mut core.cpu, i)
+    }
+    std.sys.Stdio.write_out("table=${a.r[0]} match=${b.r[0]} struct=${core.cpu.r[0]}\n")?
+}

@@ -1,0 +1,52 @@
+/// Close relatives of the positive forms whose writes all land, or that copy on purpose.
+/// `blood-check` must report nothing.
+struct S { n: u64, v: Vec<u64> }
+struct H { s: S, o: Option<S> }
+
+fn fill(mut into: Vec<u64>) { into.push(1) }
+fn bump(mut s: S) { s.n += 1 }
+fn mks() -> S { S { n: 0, v: [] } }
+
+@derive(Copy)
+struct P { n: u64 }
+
+fn scalar_copy(h: H) -> u64 {
+    let n = h.s.n
+    n += 1
+    n
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let left: bool = true
+    let a: Vec<u64> = []
+    let b: Vec<u64> = []
+    let rows: Vec<S> = [mks()]
+    let h: H = H { s: mks(), o: .Some(mks()) }
+
+    fill(mut { a })
+    fill(mut (b))
+    bump(mut rows[0])
+    bump(mut h.s)
+    if left {
+        rows[0].v.push(1)
+    }
+
+    let pick = if left { 1u64 } else { 2u64 }           // literal branches copy nothing
+    let made = if left { mks() } else { mks() }         // nor do fresh values
+    made.n += pick
+
+    let r = rows[0]                                     // only read
+    let seen: u64 = r.n
+
+    let ps: [P; 1] = [P { n: 0 }]
+    let p = ps[0]                                       // written and stored back
+    p.n += 1
+    ps[0] = p
+
+    let note: str = "mut if left { } let x = v[0]"      // strings and comments: mut if x
+    let k = rows[0]                                     // blood-check: ok
+    k.n = 100
+
+    let count: u64 = scalar_copy(h)
+    std.sys.Stdio.write_out("${a.len()} ${b.len()} ${rows[0].n} ${h.s.n} ${made.n} $seen $count ${note.is_empty()} ${ps[0].n}\n")?
+}

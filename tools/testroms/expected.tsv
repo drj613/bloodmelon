@@ -1,0 +1,117 @@
+# Recorded results of reference melonDS on the test ROMs, read by run.sh.
+# melonDS commit 94f9bf534cdd1e8f89232607241aef6ca9f23882, refcore direct boot, FreeBIOS,
+# generated firmware, software renderer, RTC 2000-01-01 00:00:00. Measured 2026-12-23.
+# rockwrestler sha256 f905e16510b00500d432b62dbfafc33e9a7179187475981fe74d9e691a96069a
+# armwrestler sha256 1512de7953f9e4eb8376f54e3476b2e01f0639465efb8fbf9b709a394e212531
+# rom	screen	test	result
+rockwrestler	armv4-conditions	CONDITION CODES	OK
+rockwrestler	armv5-clz	CLZ	OK
+rockwrestler	armv5-qadd-qsub	QADD, QSUB	OK
+rockwrestler	armv5-qdadd-qdsub	QDADD, QDSUB	OK
+rockwrestler	armv5-smulxy	SMULxy	OK
+rockwrestler	armv5-smlaxy	SMLAxy	OK
+rockwrestler	armv5-smulwy	SMULWy	OK
+rockwrestler	armv5-smlawy	SMLAWy	OK
+rockwrestler	armv5-smlalxy	SMLALxy	OK
+rockwrestler	armv5-blx	BLX	OK
+rockwrestler	armv5-ldr-pop-r15	LDR r15, POP {r15}, LDM {r15}	OK
+rockwrestler	armv5-ldm-stm	LDM / STM	FAIL 00B
+rockwrestler	ipc-ipcsync	IPCSYNC	OK
+rockwrestler	ipc-ipcfifo	IPCFIFO	FAIL 025
+rockwrestler	ipc-ipcfifo-irq	IPCFIFO IRQ	OK
+rockwrestler	math-sqrt32	SQRT 32	OK
+rockwrestler	math-sqrt64	SQRT 64	OK
+rockwrestler	math-div32-32	DIV 32/32	OK
+rockwrestler	math-div64-32	DIV 64/32	OK
+rockwrestler	math-div64-64	DIV 64/64	OK
+rockwrestler	mem-wramcnt	WRAM CNT	OK
+rockwrestler	mem-vramcnt	VRAM CNT	OK
+rockwrestler	mem-tcm	TCM	FAIL 010
+rockwrestler	init-ipc-irq-cpsr	IPC/IRQ/CPSR	NO-VERDICT
+rockwrestler	init-cp15	CP15	NO-VERDICT
+armwrestler	arm-alu-1	(title)	ALU TESTS PART 1
+armwrestler	arm-alu-1	ADC	OK
+armwrestler	arm-alu-1	ADD	OK
+armwrestler	arm-alu-1	AND	OK
+armwrestler	arm-alu-1	BIC	OK
+armwrestler	arm-alu-1	CMN	OK
+armwrestler	arm-alu-1	EOR	OK
+armwrestler	arm-alu-1	MOV	OK
+armwrestler	arm-alu-1	MVN	OK
+armwrestler	arm-alu-1	ORR	OK
+armwrestler	arm-alu-1	RSC	OK
+armwrestler	arm-alu-1	SBC	OK
+armwrestler	arm-alu-1	MLA	OK
+armwrestler	arm-alu-1	MUL	OK
+armwrestler	arm-alu-1	UMULL	OK
+armwrestler	arm-alu-1	SMULL	OK
+armwrestler	arm-alu-2	(title)	ALU PT 2 / MISC
+armwrestler	arm-alu-2	UMLAL	OK
+armwrestler	arm-alu-2	SMLAL	OK
+armwrestler	arm-alu-2	SWP	OK
+armwrestler	arm-alu-2	SWPB	OK
+armwrestler	arm-alu-2	MRS	OK
+armwrestler	arm-alu-2	MSR	OK
+armwrestler	arm-ldr-1	(title)	LOAD TESTS PART 1
+armwrestler	arm-ldr-1	LDR +#]	OK
+armwrestler	arm-ldr-1	LDR -#]	OK
+armwrestler	arm-ldr-1	LDR +#]!	OK
+armwrestler	arm-ldr-1	LDR -#]!	OK
+armwrestler	arm-ldr-1	LDR +R]	OK
+armwrestler	arm-ldr-1	LDR -R]	OK
+armwrestler	arm-ldr-1	LDR +R]!	OK
+armwrestler	arm-ldr-1	LDR -R]!	OK
+armwrestler	arm-ldr-1	LDR ]+#	OK
+armwrestler	arm-ldr-1	LDR ]-#	OK
+armwrestler	arm-ldr-1	LDR ]+R	OK
+armwrestler	arm-ldr-1	LDR ]-R	OK
+armwrestler	arm-ldr-1	LDRH +#]	OK
+armwrestler	arm-ldr-1	LDRH -#]	OK
+armwrestler	arm-ldr-1	LDRH +#]!	OK
+armwrestler	arm-ldr-1	LDRH -#]!	OK
+armwrestler	arm-ldr-2	(title)	LOAD TESTS PART 2
+armwrestler	arm-ldr-2	LDRH +R]	OK
+armwrestler	arm-ldr-2	LDRH -R]	OK
+armwrestler	arm-ldr-2	LDRB +#]	OK
+armwrestler	arm-ldr-2	LDRB -#]	OK
+armwrestler	arm-ldr-2	LDRB +#]!	OK
+armwrestler	arm-ldr-2	LDRB -#]!	OK
+armwrestler	arm-ldr-2	LDRSB +#]	OK
+armwrestler	arm-ldr-2	LDRSB -#]	OK
+armwrestler	arm-ldr-2	LDRSB +R]	OK
+armwrestler	arm-ldr-2	LDRSB -R]	OK
+armwrestler	arm-ldm-stm	(title)	LDM/STM TESTS 1
+armwrestler	arm-ldm-stm	LDMIB!	OK
+armwrestler	arm-ldm-stm	LDMIA!	OK
+armwrestler	arm-ldm-stm	LDMDB!	OK
+armwrestler	arm-ldm-stm	LDMDA!	OK
+armwrestler	arm-ldm-stm	LDMIBS!	OK
+armwrestler	arm-ldm-stm	LDMIAS!	OK
+armwrestler	arm-ldm-stm	LDMDBS!	OK
+armwrestler	arm-ldm-stm	LDMDBA!	OK
+armwrestler	arm-ldm-stm	STMIB!	OK
+armwrestler	arm-ldm-stm	STMIA!	OK
+armwrestler	arm-ldm-stm	STMDB!	OK
+armwrestler	arm-ldm-stm	STMDA!	OK
+armwrestler	arm-v5te	(title)	ARM V5TE TESTS
+armwrestler	arm-v5te	CLZ	OK
+armwrestler	arm-v5te	LDRD	OK
+armwrestler	arm-v5te	MRC	OK
+armwrestler	arm-v5te	QADD	OK
+armwrestler	arm-v5te	SMLABB	OK
+armwrestler	arm-v5te	SMLABT	OK
+armwrestler	arm-v5te	SMLATB	OK
+armwrestler	arm-v5te	SMLATT	OK
+armwrestler	thumb-alu	(title)	ALU TEST
+armwrestler	thumb-alu	ADD	OK
+armwrestler	thumb-alu	ASR	OK
+armwrestler	thumb-alu	LSL	OK
+armwrestler	thumb-alu	LSR	OK
+armwrestler	thumb-alu	MUL	OK
+armwrestler	thumb-alu	MVN	OK
+armwrestler	thumb-alu	NEG	OK
+armwrestler	thumb-alu	ROR	OK
+armwrestler	thumb-ldr	(title)	LDR/STR TEST 1
+armwrestler	thumb-ldr	LDR	OK
+armwrestler	thumb-ldr	LDR #2	OK
+armwrestler	thumb-ldm-stm	(title)	LDM/STM TEST

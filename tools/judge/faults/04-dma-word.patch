@@ -1,0 +1,19 @@
+One 32-bit ARM9 DMA unit is not written (only where that changes memory).
+
+--- a/src/DMA.cpp
++++ b/src/DMA.cpp
+@@ -589,7 +589,13 @@
+             NDS.ARM9Timestamp += (UnitTimings9_32(burststart) << NDS.ARM9ClockShift);
+             burststart = false;
+ 
+-            NDS.ARM9Write32(CurDstAddr, NDS.ARM9Read32(CurSrcAddr));
++            const u32 value = NDS.ARM9Read32(CurSrcAddr);
++            const u32 region = CurDstAddr >> 24;
++            static u32 n = 0;
++            if ((region == 2 || (region >= 5 && region <= 7)) && NDS.ARM9Read32(CurDstAddr) != value && ++n == 500)
++                fprintf(stderr, "planted-fault fired: dma=%u src=%08X dst=%08X value=%08X arm9_ts=%llu\n", Num, CurSrcAddr, CurDstAddr, value, (unsigned long long)NDS.ARM9Timestamp);
++            else
++                NDS.ARM9Write32(CurDstAddr, value);
+ 
+             CurSrcAddr += SrcAddrInc<<2;
+             CurDstAddr += DstAddrInc<<2;

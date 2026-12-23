@@ -1,0 +1,3 @@
+# armwrestler: menu item 0, then 0 page(s) on
+60 0xFF7  # Start
+64 0xFFF

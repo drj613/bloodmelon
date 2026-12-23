@@ -1,0 +1,4 @@
+Package {
+    name: "clidemo"
+    entry: "clidemo.main"
+}

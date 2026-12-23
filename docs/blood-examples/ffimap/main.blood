@@ -1,0 +1,57 @@
+// Anonymous mmap and a mirrored (memfd) mapping through FFI, accessed with raw pointers.
+namespace ffimap
+
+extern service Sys {
+    fn mmap(addr: u64, len: std.ffi.CSize, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+    fn munmap(addr: u64, len: std.ffi.CSize) -> i32 = "munmap";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create";
+    fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate";
+    fn close(fd: i32) -> i32 = "close";
+}
+
+const RW: i32 = 3
+const SHARED: i32 = 1
+const PRIVATE_ANON: i32 = 34
+const FIXED_SHARED: i32 = 17
+
+@derive(Copy)
+pub struct Ram { pub base: std.ffi.MutPtr<u8>, pub mask: u64 }
+
+@inline(never)
+pub fn read32(m: Ram, a: u32) -> u32 needs { std.Unsafe } {
+    let off: u64 = a.to_u64() & m.mask & (~3u64)
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(m.base.raw().wrapping_add(off))
+    p.read()
+}
+
+fn demo() needs { Sys, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+    let len: std.ffi.CSize = std.ffi.CSize.from_u64(65536u64)
+    let a: i64 = Sys.mmap(0u64, len, RW, PRIVATE_ANON, -1i32, 0i64)
+    if a == -1i64 { fail std.sys.IoError { kind: .NotFound, path: "mmap" } }
+    let base: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(a.to_u64())
+    let words: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(a.to_u64())
+    words.write_at(1u64, 0xCAFE_F00Du32)
+    base.write_at(8u64, 0x42u8)
+    let ram: Ram = Ram { base, mask: 65535u64 }
+    std.sys.Stdio.write_out("anon word=${read32(ram, 0x0001_0004u32)} byte=${base.read_at(8u64)}\n")?
+    let _u: i32 = Sys.munmap(a.to_u64(), len)
+
+    // Mirror: two virtual pages backed by the same memfd page.
+    let fd: i32 = Sys.memfd_create(c"wram", 0u32)
+    let _t: i32 = Sys.ftruncate(fd, 4096i64)
+    let one: std.ffi.CSize = std.ffi.CSize.from_u64(4096u64)
+    let two: std.ffi.CSize = std.ffi.CSize.from_u64(8192u64)
+    let r: i64 = Sys.mmap(0u64, two, 0i32, PRIVATE_ANON, -1i32, 0i64)
+    let m1: i64 = Sys.mmap(r.to_u64(), one, RW, FIXED_SHARED, fd, 0i64)
+    let m2: i64 = Sys.mmap(r.to_u64() + 4096u64, one, RW, FIXED_SHARED, fd, 0i64)
+    let w1: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(m1.to_u64())
+    let w2: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(m2.to_u64())
+    w1.write_at(3u64, 1234u32)
+    std.sys.Stdio.write_out("mirror reads ${w2.read_at(3u64)} contiguous=${m2 - m1}\n")?
+    let _u2: i32 = Sys.munmap(r.to_u64(), two)
+    let _c: i32 = Sys.close(fd)
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { Sys, std.Unsafe } { demo()? }
+}

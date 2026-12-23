@@ -1,0 +1,181 @@
+/// `judge bisect`: from the first differing frame down to an instruction, event,
+/// pixel, sample or memory range.
+namespace judge;
+
+fn empty_report(job: Job, work: str) -> BisectReport {
+    BisectReport {
+        tool: "judge bisect",
+        protocol: PROTOCOL,
+        verdict: "no_difference",
+        state: job.state.clone(),
+        frame: .None,
+        columns: [],
+        groups_not_compared: groups_missing(job.groups),
+        summary: "",
+        cpu_and_memory_match: false,
+        instruction: .None,
+        other_cpu_instruction: .None,
+        event: .None,
+        pixel: .None,
+        sample: .None,
+        memory: [],
+        io: [],
+        registers: [],
+        state_sections: [],
+        traced_frame: .None,
+        work_dir: work.clone(),
+        failure: .None,
+        milliseconds: 0u64,
+        next: "",
+    }
+}
+
+fn narrow(job: Job, work: str, mut report: BisectReport)
+    needs { std.sys.Process, std.sys.Fs }
+    fails { Failure }
+{
+    let res: CompareResult = compare_run(job)
+    if res.failure is .Some(f) { fail f.clone() }
+    if res.diff is .None {
+        let n: u64 = res.frames_matched
+        report.summary = "no difference in $n frames of the compared columns"
+        report.next = "nothing to do; a difference that never reaches a compared column is not visible"
+        return
+    }
+    let frame: u64 = 0u64
+    let outputs_only: bool = true
+    let names: Vec<str> = []
+    if res.diff is .Some(d) {
+        frame = d.frame
+        for c in d.columns {
+            names.push(c.name.clone())
+            if !is_output_column(c.name) { outputs_only = false }
+            report.columns.push(ValueDiff { name: c.name.clone(), a: c.a.clone(), b: c.b.clone() })
+        }
+    }
+    report.frame = .Some(frame)
+    report.cpu_and_memory_match = outputs_only
+    let listed: str = std.text.join(names, " ")
+
+    let dir_a: str = "$work/dump-a"
+    let dir_b: str = "$work/dump-b"
+    dump_both(job, frame + 1u64, dir_a, dir_b)?
+    let video: bool = false
+    let audio: bool = false
+    for n in names {
+        if n.starts_with("fb_") { video = true }
+        if n.starts_with("audio") { audio = true }
+    }
+    if video { report.pixel = pixel_diff(dir_a, dir_b)? }
+    if audio { report.sample = sample_diff(dir_a, dir_b)? }
+
+    if outputs_only {
+        report.verdict = "unlocated"
+        report.summary = "frame $frame differs in [$listed] but dumpstate at that frame agrees"
+        report.next = "a side is not deterministic, or dumpstate does not reproduce run; compare each side with itself"
+        if report.sample is .Some(s) {
+            report.verdict = "sample"
+            report.summary = "frame $frame: ${s.stream} sample ${s.index} (${s.channel}) is ${s.a} in a, ${s.b} in b; CPU and memory still match"
+            report.next = "look at the mixer or resampler; no CPU or memory column differs"
+        }
+        if report.pixel is .Some(p) {
+            report.verdict = "pixel"
+            report.summary = "frame $frame: pixel x=${p.x} y=${p.y} of the ${p.screen} screen is ${p.a} in a, ${p.b} in b; CPU and memory still match"
+            report.next = "look at the 2D or 3D renderer for that line; no CPU or memory column differs"
+        }
+        return
+    }
+
+    report.memory = memory_diffs(dir_a, dir_b)?
+    report.io = io_diffs(dir_a, dir_b)?
+    report.registers = register_diffs(dir_a, dir_b)?
+    report.state_sections = state_diffs(dir_a, dir_b)?
+
+    let events_a: str = "$work/events-a.tsv"
+    let events_b: str = "$work/events-b.tsv"
+    let scan: TraceScan = trace_frame(job, frame, events_a, events_b)?
+    report.traced_frame = .Some(frame)
+    let d9: Option<InsnDiff> = cpu_diff(scan.arm9, scan.complete)
+    let d7: Option<InsnDiff> = cpu_diff(scan.arm7, scan.complete)
+    let t9: u64 = if d9 is .Some(d) { system_time(d) } else { 0u64 }
+    let t7: u64 = if d7 is .Some(d) { system_time(d) } else { 0u64 }
+    let arm7_first: bool = d7.is_some() && (d9.is_none() || t7 < t9)
+    if arm7_first {
+        report.instruction = move d7
+        report.other_cpu_instruction = move d9
+    } else {
+        report.instruction = move d9
+        report.other_cpu_instruction = move d7
+    }
+    report.event = first_event_diff(events_a, events_b)?
+
+    for i in 0u64..report.memory.len() {
+        let area: str = report.memory[i].area.clone()
+        let offset: u64 = parse_hex(report.memory[i].first_offset)
+        let length: u64 = report.memory[i].length
+        let dma: str = ""
+        let io: str = ""
+        touching(events_a, area, offset, length, mut dma, mut io)?
+        report.memory[i].last_dma = dma
+        report.memory[i].last_io_write = io
+    }
+    for i in 0u64..report.io.len() {
+        let written: str = last_write_to(events_a, report.io[i].name)?
+        if !written.is_empty() { report.io[i].name.push(" (last $written)") }
+    }
+
+    let event_first: bool = false
+    if report.event is .Some(e) {
+        let line: str = if e.a.is_empty() { e.b.clone() } else { e.a.clone() }
+        event_first = if report.instruction is .Some(d) { event_precedes(line, d) } else { true }
+    }
+
+    if event_first {
+        if report.event is .Some(e) {
+            report.verdict = "event"
+            report.summary = "frame $frame: event ${e.position} differs first. a: [${e.a}] b: [${e.b}]"
+            report.next = "inspect the scheduler, DMA, timer or IRQ source of that event; instructions agree up to it"
+        }
+    } else if report.instruction is .Some(d) {
+        report.verdict = "instruction"
+        report.summary = "frame $frame: arm${d.cpu} instruction #${d.index} at ${d.pc} (${d.opcode}): ${d.explanation}"
+        report.next = "compare that instruction's implementation; its inputs are in instruction.before and both results follow"
+    } else if report.memory.len() > 0u64 {
+        report.verdict = "memory"
+        let m: str = "${report.memory[0].area} at ${report.memory[0].address}, ${report.memory[0].differing_bytes} byte(s)"
+        report.summary = "frame $frame: no instruction or event explains it; $m differ. ${report.memory[0].last_dma}"
+        report.next = "look at whatever writes that range without the CPU: DMA word transfer, display capture, sound capture or cart"
+    } else if report.state_sections.len() > 0u64 || report.io.len() > 0u64 {
+        report.verdict = "state"
+        let what: str = if report.state_sections.len() > 0u64 {
+            "savestate section ${report.state_sections[0].section} at offset ${report.state_sections[0].offset}"
+        } else {
+            "register ${report.io[0].name}"
+        }
+        report.summary = "frame $frame: no instruction or event differs; $what does"
+        report.next = "inspect the unit that owns that state"
+    } else if report.pixel is .Some(p) {
+        report.verdict = "pixel"
+        report.summary = "frame $frame: pixel x=${p.x} y=${p.y} ${p.screen}"
+        report.next = "look at the renderer"
+    } else {
+        report.verdict = "unlocated"
+        report.summary = "frame $frame differs in [$listed] but neither traces, events nor dumps reproduce it"
+        report.next = "compare each side with itself; if both are deterministic, the difference is between `run` and `trace`/`dumpstate` on one side"
+    }
+}
+
+pub fn bisect_run(job: Job, work: str) -> BisectReport needs { std.sys.Process, std.sys.Fs } {
+    let report: BisectReport = empty_report(job, work)
+    try {
+        narrow(job, work, mut report)?
+    } catch {
+        f => {
+            report.verdict = "failure"
+            report.summary = "side ${f.side}: ${f.kind}: ${f.detail}"
+            report.next = "run that side alone with the same arguments and read its stderr; a failure is never a pass"
+            report.failure = .Some(f)
+        }
+    }
+    report
+}

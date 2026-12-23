@@ -1,0 +1,29 @@
+ARM CMP: the carry flag is wrong once when the operands are equal (ALU flag).
+
+--- a/src/ARMInterpreter_ALU.cpp
++++ b/src/ARMInterpreter_ALU.cpp
+@@ -598,12 +598,23 @@
+ A_IMPLEMENT_ALU_TEST(TEQ,_S)
+ 
+ 
++static bool FaultCarry(ARM* cpu, u32 a, u32 b)
++{
++    static u32 n = 0;
++    if (a == b && ++n == 2000)
++    {
++        fprintf(stderr, "planted-fault fired: cpu=%u pc=%08X instr=%08X a=%08X\n", cpu->Num ? 7 : 9, cpu->R[15] - 8, cpu->CurInstr, a);
++        return false;
++    }
++    return CarrySub(a, b);
++}
++
+ #define A_CMP(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a - b; \
+     cpu->SetNZCV(res & 0x80000000, \
+                  !res, \
+-                 CarrySub(a, b), \
++                 FaultCarry(cpu, a, b), \
+                  OverflowSub(a, b)); \
+     if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C();
+ 

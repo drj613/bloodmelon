@@ -1,0 +1,38 @@
+// Byte/halfword/word access into byte memory: inline arrays, Vec<u8> and slices.
+struct Mem { itcm: [u8; 32768], ram: Vec<u8> }
+
+fn read32(m: Mem, a: u32) -> u32 {
+    // Mask to size and align: matches a bus with mirrored, aligned words.
+    std.bytes.load_u32_le(m.ram, (a & 0x3F_FFFCu32).to_u64())
+}
+fn write32(mut m: Mem, a: u32, v: u32) {
+    let at: u64 = (a & 0x3F_FFFCu32).to_u64()
+    std.bytes.store_u32_le_slice(mut m.ram, at, v)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let m: Mem = Mem { itcm: [0u8; 32768], ram: std.bytes.Bytes.zeroed(4194304).into_vec() }
+    write32(mut m, 0x02000103u32.black_box(), 0x8765_80FFu32)
+    let at: u64 = 0x100u64.black_box()
+    let w: u32 = read32(m, 0x02000100u32.black_box())
+    let h: u16 = std.bytes.load_u16_le(m.ram, at)
+    let sh: i16 = std.bytes.load_i16_le(m.ram, at)
+    let b: u8 = m.ram[at]
+    let sb: u32 = m.ram[at].to_i8().to_i32().to_u32()
+    std.sys.Stdio.write_out("w=$w h=$h sh=$sh b=$b sb=$sb\n")?
+
+    // The same calls work on an inline array field (auto-borrowed as a slice).
+    std.bytes.store_u32_le_slice(mut m.itcm, 8u64, 0x11223344u32)
+    std.bytes.store_u16_le_slice(mut m.itcm, 12u64, 0xBEEFu16)
+    m.itcm[14] = 0x5Au8
+    let w2: u32 = std.bytes.load_u32_le(m.itcm, 8u64)
+    let h2: u16 = std.bytes.load_u16_le(m.itcm, 12u64)
+    let b2: u8 = m.itcm[14]
+    // Unaligned offsets are allowed (one unaligned load).
+    let un: u32 = std.bytes.load_u32_le(m.itcm, 9u64)
+    std.sys.Stdio.write_out("w2=$w2 h2=$h2 b2=$b2 un=$un\n")?
+
+    // Bulk copy between regions (DMA-like).
+    std.slice.copy_bytes(mut m.itcm[0..4], m.ram[0x100..0x104])
+    std.sys.Stdio.write_out("copied=${std.bytes.load_u32_le(m.itcm, 0u64)}\n")?
+}

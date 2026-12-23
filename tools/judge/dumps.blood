@@ -1,0 +1,244 @@
+/// `dumpstate` on both sides, and what differs between the two dumps: pixels,
+/// samples, memory ranges, registers and savestate sections.
+namespace judge;
+
+pub const REGIONS: [str; 17] = [
+    "mainram", "swram", "wram7", "itcm", "dtcm", "vram_a", "vram_b", "vram_c", "vram_d", "vram_e",
+    "vram_f", "vram_g", "vram_h", "vram_i", "palette", "oam", "firmware",
+]
+
+/// Runs both dumps at once into `dir_a` and `dir_b`.
+pub fn dump_both(job: Job, frames: u64, dir_a: str, dir_b: str) needs { std.sys.Process, std.sys.Fs } fails { Failure } {
+    let cmds: Vec<std.sys.Command> = [
+        command_for(job, job.a, "dumpstate", ["--at", "$frames", "--dir", dir_a.clone()]),
+        command_for(job, job.b, "dumpstate", ["--at", "$frames", "--dir", dir_b.clone()]),
+    ]
+    let outs: Vec<std.sys.Output> = try {
+        std.sys.run_batch(cmds, 2u64)?
+    } catch {
+        std.sys.IoError { .. } => {
+            fail Failure { kind: "spawn", side: "both", detail: "could not start dumpstate", stderr_tail: "" }
+        }
+    }
+    for i in 0u64..outs.len() {
+        let side: str = if i == 0u64 { "a" } else { "b" }
+        if outs[i].timed_out || !exit_ok(outs[i].status) {
+            fail Failure { kind: "exit_status", side, detail: "dumpstate ended with ${outs[i].status}", stderr_tail: outs[i].stderr.clone() }
+        }
+    }
+}
+
+pub fn load(dir: str, file: str, side: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.read("$dir/$file")?
+    } catch {
+        std.sys.IoError { .. } => {
+            fail Failure { kind: "protocol", side: side.clone(), detail: "dumpstate did not write $file", stderr_tail: "" }
+        }
+    }
+}
+
+/// First differing offset and the number of differing bytes. A length
+/// difference counts as differing bytes.
+struct Span { first: u64, count: u64, end: u64 }
+
+fn compare_bytes(a: [u8], b: [u8]) -> Option<Span> {
+    let common: u64 = std.num.min(a.len(), b.len())
+    let extra: u64 = std.num.max(a.len(), b.len()) - common
+    if extra == 0u64 && std.slice.eq(a, b) { return .None }
+    let first: u64 = common
+    let count: u64 = extra
+    let end: u64 = common
+    let joined: bool = true
+    for i in 0u64..common {
+        if a[i] != b[i] {
+            if count == extra {
+                first = i
+                end = i + 1u64
+            } else if joined && i <= end + 16u64 {
+                end = i + 1u64
+            } else {
+                joined = false
+            }
+            count += 1u64
+        }
+    }
+    .Some(Span { first, count, end })
+}
+
+/// Up to 16 bytes from `at`, in hex.
+fn bytes_hex(d: [u8], at: u64, len: u64) -> str {
+    let out: str = ""
+    let end: u64 = std.num.min(d.len(), at + std.num.min(len, 16u64))
+    for i in at..end { out.push(hex(d[i].to_u64(), 2u64)) }
+    out
+}
+
+pub fn memory_diffs(dir_a: str, dir_b: str) -> Vec<RegionDiff> needs { std.sys.Fs } fails { Failure } {
+    let out: Vec<RegionDiff> = []
+    for name in REGIONS {
+        let a: Vec<u8> = load(dir_a, "$name.bin", "a")?
+        let b: Vec<u8> = load(dir_b, "$name.bin", "b")?
+        if compare_bytes(a, b) is .Some(s) {
+            let length: u64 = std.num.max(s.end - s.first, 1u64)
+            out.push(RegionDiff {
+                area: name.clone(),
+                first_offset: hex(s.first, 6u64),
+                address: address_of(name, s.first),
+                length,
+                differing_bytes: s.count,
+                a: bytes_hex(a, s.first, length),
+                b: bytes_hex(b, s.first, length),
+                last_dma: "",
+                last_io_write: "",
+            })
+        }
+    }
+    out
+}
+
+fn text_lines(dir: str, file: str, side: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let data: Vec<u8> = load(dir, file, side)?
+    std.text.from_utf8_lossy(data).split("\n")
+}
+
+/// `name<sep>value` files compared line by line; the value is after the last
+/// separator.
+fn value_diffs(dir_a: str, dir_b: str, file: str, sep: str) -> Vec<ValueDiff> needs { std.sys.Fs } fails { Failure } {
+    let a: Vec<str> = text_lines(dir_a, file, "a")?
+    let b: Vec<str> = text_lines(dir_b, file, "b")?
+    let out: Vec<ValueDiff> = []
+    let n: u64 = std.num.max(a.len(), b.len())
+    for i in 0u64..n {
+        if out.len() >= 32u64 { break }
+        let x: str = if i < a.len() { a[i].clone() } else { "" }
+        let y: str = if i < b.len() { b[i].clone() } else { "" }
+        if x == y { continue }
+        let fx: Vec<str> = x.split(sep)
+        let fy: Vec<str> = y.split(sep)
+        if fx.len() < 2u64 || fy.len() < 2u64 {
+            out.push(ValueDiff { name: "$file line $i", a: x, b: y })
+            continue
+        }
+        let name: str = std.text.join(fx.slice(0u64, fx.len() - 1u64), sep)
+        out.push(ValueDiff { name, a: fx[fx.len() - 1u64].clone(), b: fy[fy.len() - 1u64].clone() })
+    }
+    out
+}
+
+pub fn io_diffs(dir_a: str, dir_b: str) -> Vec<ValueDiff> needs { std.sys.Fs } fails { Failure } {
+    value_diffs(dir_a, dir_b, "io.tsv", "\t")?
+}
+
+pub fn register_diffs(dir_a: str, dir_b: str) -> Vec<ValueDiff> needs { std.sys.Fs } fails { Failure } {
+    value_diffs(dir_a, dir_b, "regs.txt", " ")?
+}
+
+struct Section { name: str, from: u64, to: u64 }
+
+/// The sections of a melonDS savestate: 16-byte file header, then sections of
+/// `magic, u32 length including its 16-byte header, 8 reserved bytes`.
+fn sections(d: [u8]) -> Vec<Section> {
+    let out: Vec<Section> = []
+    let at: u64 = 16u64
+    while at + 16u64 <= d.len() {
+        let len: u64 = std.bytes.load_u32_le(d, at + 4u64).to_u64()
+        if len < 16u64 || at + len > d.len() {
+            out.push(Section { name: "(unparsed)", from: at, to: d.len() })
+            break
+        }
+        out.push(Section { name: std.text.from_utf8_lossy(d[at..at + 4u64]), from: at + 16u64, to: at + len })
+        at += len
+    }
+    out
+}
+
+pub fn state_diffs(dir_a: str, dir_b: str) -> Vec<SectionDiff> needs { std.sys.Fs } fails { Failure } {
+    let a: Vec<u8> = load(dir_a, "state.mln", "a")?
+    let b: Vec<u8> = load(dir_b, "state.mln", "b")?
+    let sa: Vec<Section> = sections(a)
+    let sb: Vec<Section> = sections(b)
+    let out: Vec<SectionDiff> = []
+    let n: u64 = std.num.max(sa.len(), sb.len())
+    for i in 0u64..n {
+        if i >= sa.len() || i >= sb.len() || sa[i].name != sb[i].name {
+            let x: str = if i < sa.len() { sa[i].name.clone() } else { "(none)" }
+            let y: str = if i < sb.len() { sb[i].name.clone() } else { "(none)" }
+            out.push(SectionDiff { section: "layout", offset: "0", differing_bytes: 0u64, a: x, b: y })
+            break
+        }
+        let pa: [u8] = a[sa[i].from..sa[i].to]
+        let pb: [u8] = b[sb[i].from..sb[i].to]
+        if compare_bytes(pa, pb) is .Some(s) {
+            let length: u64 = std.num.max(s.end - s.first, 1u64)
+            out.push(SectionDiff {
+                section: sa[i].name.clone(),
+                offset: hex(s.first, 6u64),
+                differing_bytes: s.count,
+                a: bytes_hex(pa, s.first, length),
+                b: bytes_hex(pb, s.first, length),
+            })
+        }
+    }
+    out
+}
+
+pub fn pixel_diff(dir_a: str, dir_b: str) -> Option<PixelDiff> needs { std.sys.Fs } fails { Failure } {
+    let screens: Vec<str> = ["top", "bottom"]
+    for screen in screens {
+        let a: Vec<u8> = load(dir_a, "fb_$screen.bin", "a")?
+        let b: Vec<u8> = load(dir_b, "fb_$screen.bin", "b")?
+        if a.len() != 196608u64 || b.len() != 196608u64 {
+            fail Failure { kind: "protocol", side: "both", detail: "framebuffer dump is not 256x192x4 bytes", stderr_tail: "" }
+        }
+        if std.slice.eq(a, b) { continue }
+        let count: u64 = 0u64
+        let first: u64 = 0u64
+        for p in 0u64..49152u64 {
+            if std.bytes.load_u32_le(a, p * 4u64) != std.bytes.load_u32_le(b, p * 4u64) {
+                if count == 0u64 { first = p }
+                count += 1u64
+            }
+        }
+        return .Some(PixelDiff {
+            screen: screen.clone(),
+            x: first % 256u64,
+            y: first / 256u64,
+            a: hex8(std.bytes.load_u32_le(a, first * 4u64)),
+            b: hex8(std.bytes.load_u32_le(b, first * 4u64)),
+            differing_pixels: count,
+        })
+    }
+    .None
+}
+
+pub fn sample_diff(dir_a: str, dir_b: str) -> Option<SampleDiff> needs { std.sys.Fs } fails { Failure } {
+    let streams: Vec<str> = ["audioraw", "audio"]
+    for stream in streams {
+        let a: Vec<u8> = load(dir_a, "$stream.bin", "a")?
+        let b: Vec<u8> = load(dir_b, "$stream.bin", "b")?
+        if std.slice.eq(a, b) { continue }
+        let common: u64 = std.num.min(a.len(), b.len()) / 2u64
+        let first: u64 = common
+        let count: u64 = 0u64
+        for i in 0u64..common {
+            if std.bytes.load_u16_le(a, i * 2u64) != std.bytes.load_u16_le(b, i * 2u64) {
+                if count == 0u64 { first = i }
+                count += 1u64
+            }
+        }
+        let x: str = if first * 2u64 < a.len() { "${std.bytes.load_i16_le(a, first * 2u64)}" } else { "(end)" }
+        let y: str = if first * 2u64 < b.len() { "${std.bytes.load_i16_le(b, first * 2u64)}" } else { "(end)" }
+        return .Some(SampleDiff {
+            stream: stream.clone(),
+            index: first / 2u64,
+            channel: if first % 2u64 == 0u64 { "left" } else { "right" },
+            a: x,
+            b: y,
+            differing_values: count,
+            samples_a: a.len() / 4u64,
+            samples_b: b.len() / 4u64,
+        })
+    }
+    .None
+}

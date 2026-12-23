@@ -1,0 +1,17 @@
+A timer reloads one tick late once.
+
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -1658,6 +1658,12 @@
+     Timer* timer = &Timers[tid];
+ 
+     timer->Counter += (timer->Reload << 10);
++    static u32 n = 0;
++    if (++n == 200)
++    {
++        timer->Counter += (1 << 10);
++        fprintf(stderr, "planted-fault fired: timer=%u reload=%04X sys_ts=%llu\n", tid, timer->Reload, (unsigned long long)SysTimestamp);
++    }
+     if (timer->Cnt & (1<<6))
+         SetIRQ(tid >> 2, IRQ_Timer0 + (tid & 0x3));
+ 

@@ -1,0 +1,210 @@
+/// The protocol's names (PROTOCOL.md) and the JSON shapes the judge prints.
+namespace judge;
+
+pub const PROTOCOL: u64 = 1u64
+pub const RUN_MAGIC: str = "# judge-run v1"
+pub const EVENTS_HEADER: str = "# arm9_insns\tarm7_insns\tsys_ts\tkind\ta\tb\tc\td"
+pub const RECORD: u64 = 96u64
+
+/// Every column group, in the order their columns appear.
+pub const GROUPS: [str; 17] = [
+    "cpu", "mainram", "swram", "wram7", "itcm", "dtcm", "vram", "palette", "oam", "io",
+    "fb", "audio", "audioraw", "state", "unsaved", "events", "insns",
+]
+
+pub fn group_columns(g: str) -> str {
+    match g {
+        "cpu" => "arm9_r15 arm9_cpsr arm9_regs arm9_bank arm7_r15 arm7_cpsr arm7_regs arm7_bank",
+        "fb" => "fb_top fb_bottom",
+        "audio" => "audio_n audio",
+        "audioraw" => "audioraw_n audioraw",
+        "events" => "events_n events",
+        "insns" => "arm9_insns_n arm9_insns arm7_insns_n arm7_insns",
+        _ => g.clone(),
+    }
+}
+
+/// The groups a `--columns` value names, in protocol order. An unknown name is an error.
+pub fn parse_groups(spec: str) -> Vec<str> fails { Usage } {
+    let wanted: Vec<str> = spec.split(",")
+    for w in wanted {
+        if w != "all" && !groups_all().contains(w) {
+            fail Usage { message: "unknown column group '$w'; groups are: all ${std.text.join(groups_all(), " ")}" }
+        }
+    }
+    let out: Vec<str> = []
+    for g in GROUPS {
+        if wanted.contains("all") || wanted.contains(g) { out.push(g.clone()) }
+    }
+    out
+}
+
+pub fn groups_all() -> Vec<str> {
+    let out: Vec<str> = []
+    for g in GROUPS { out.push(g.clone()) }
+    out
+}
+
+pub fn groups_missing(groups: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in GROUPS {
+        if !groups.contains(g) { out.push(g.clone()) }
+    }
+    out
+}
+
+pub fn header_for(groups: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = "frame nds_frame lag lines arm9_ts arm7_ts sys_ts".split(" ")
+    for g in groups {
+        let cols: Vec<str> = group_columns(g).split(" ")
+        for c in cols { out.push(c.clone()) }
+    }
+    out
+}
+
+pub fn is_output_column(c: str) -> bool {
+    c == "fb_top" || c == "fb_bottom" || c.starts_with("audio")
+}
+
+pub struct Usage { pub message: str }
+
+// ---- reports ----------------------------------------------------------------
+
+@derive(std.Json)
+pub struct ValueDiff { pub name: str, pub a: str, pub b: str }
+
+@derive(std.Json)
+pub struct Failure {
+    /// spawn, early_exit, exit_status, stall, protocol, setup_mismatch, io
+    pub kind: str,
+    /// a, b, both or judge
+    pub side: str,
+    pub detail: str,
+    pub stderr_tail: str = "",
+}
+
+@derive(std.Json)
+pub struct FrameDiff { pub frame: u64, pub columns: Vec<ValueDiff> }
+
+@derive(std.Json)
+pub struct CompareReport {
+    pub tool: str,
+    pub protocol: u64,
+    /// match, difference or failure
+    pub verdict: str,
+    pub state: str,
+    pub frames_requested: u64,
+    pub frames_matched: u64,
+    pub groups: Vec<str>,
+    pub groups_not_compared: Vec<str>,
+    pub first_difference: Option<FrameDiff>,
+    pub failure: Option<Failure>,
+    pub milliseconds: u64,
+    pub next: str,
+}
+
+@derive(std.Json)
+pub struct Regs {
+    pub index: u64,
+    pub timestamp: u64,
+    pub pc: str,
+    pub opcode: str,
+    pub thumb: bool,
+    pub r: Vec<str>,
+    pub cpsr: str,
+}
+
+@derive(std.Json)
+pub struct InsnDiff {
+    pub cpu: u64,
+    /// The last instruction both sides started with identical state.
+    pub index: u64,
+    pub pc: str,
+    pub opcode: str,
+    pub thumb: bool,
+    pub explanation: str,
+    /// What differs right after it.
+    pub changed: Vec<ValueDiff>,
+    pub before: Option<Regs>,
+    pub after_a: Option<Regs>,
+    pub after_b: Option<Regs>,
+    pub preceding: Vec<str>,
+    pub following_a: Vec<str>,
+    pub following_b: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct EventDiff {
+    pub position: u64,
+    pub a: str,
+    pub b: str,
+    pub preceding: Vec<str>,
+    pub following_a: Vec<str>,
+    pub following_b: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct PixelDiff {
+    pub screen: str,
+    pub x: u64,
+    pub y: u64,
+    pub a: str,
+    pub b: str,
+    pub differing_pixels: u64,
+}
+
+@derive(std.Json)
+pub struct SampleDiff {
+    pub stream: str,
+    pub index: u64,
+    pub channel: str,
+    pub a: str,
+    pub b: str,
+    pub differing_values: u64,
+    pub samples_a: u64,
+    pub samples_b: u64,
+}
+
+@derive(std.Json)
+pub struct RegionDiff {
+    pub area: str,
+    pub first_offset: str,
+    pub address: str,
+    pub length: u64,
+    pub differing_bytes: u64,
+    pub a: str,
+    pub b: str,
+    pub last_dma: str,
+    pub last_io_write: str,
+}
+
+@derive(std.Json)
+pub struct SectionDiff { pub section: str, pub offset: str, pub differing_bytes: u64, pub a: str, pub b: str }
+
+@derive(std.Json)
+pub struct BisectReport {
+    pub tool: str,
+    pub protocol: u64,
+    /// no_difference, instruction, event, pixel, sample, memory, state, unlocated or failure
+    pub verdict: str,
+    pub state: str,
+    pub frame: Option<u64>,
+    pub columns: Vec<ValueDiff>,
+    pub groups_not_compared: Vec<str>,
+    pub summary: str,
+    pub cpu_and_memory_match: bool,
+    pub instruction: Option<InsnDiff>,
+    pub other_cpu_instruction: Option<InsnDiff>,
+    pub event: Option<EventDiff>,
+    pub pixel: Option<PixelDiff>,
+    pub sample: Option<SampleDiff>,
+    pub memory: Vec<RegionDiff>,
+    pub io: Vec<ValueDiff>,
+    pub registers: Vec<ValueDiff>,
+    pub state_sections: Vec<SectionDiff>,
+    pub traced_frame: Option<u64>,
+    pub work_dir: str,
+    pub failure: Option<Failure>,
+    pub milliseconds: u64,
+    pub next: str,
+}

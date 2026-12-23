@@ -1,0 +1,28 @@
+Two scheduler events due at the same time run in the opposite order once.
+
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -844,6 +844,23 @@
+     SysTimestamp = timestamp;
+ 
+     u32 mask = SchedListMask;
++    u32 due = 0;
++    for (int i = 0; i < Event_MAX; i++)
++        if ((mask & (1<<i)) && SchedList[i].Timestamp <= SysTimestamp) due |= 1<<i;
++    static u32 n = 0;
++    if (__builtin_popcount(due) >= 2 && ++n == 3)
++    {
++        fprintf(stderr, "planted-fault fired: events_mask=%08X sys_ts=%llu\n", due, (unsigned long long)SysTimestamp);
++        for (int i = Event_MAX - 1; i >= 0; i--)
++        {
++            if (!(due & (1<<i))) continue;
++            SchedEvent& evt = SchedList[i];
++            SchedListMask &= ~(1<<i);
++            REFCORE_EVENT(Event_Scheduler, i, evt.FuncID, evt.Param, 0);
++            evt.Funcs[evt.FuncID](evt.That, evt.Param);
++        }
++        return;
++    }
+     for (int i = 0; i < Event_MAX; i++)
+     {
+         if (!mask) break;

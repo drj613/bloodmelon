@@ -23,6 +23,7 @@ struct Options
     // trace
     u64 from = 0, to = 0;
     bool unitCycles = false;
+    bool unitFrames = false;
     int cpuMask = 3;               // bit 0 ARM9, bit 1 ARM7
     bool traceText = false;
     std::string events;
@@ -40,6 +41,16 @@ int CmdTrace(const Options&);
 // Raw mixer samples of the current frame (hooks build only, else always empty).
 extern std::vector<s16> RawAudio;
 void EnableRawAudio();
+
+// Per-frame event and instruction-stream hashes (hooks build only).
+struct FrameHashes
+{
+    u64 events = 0, eventHash = 0;
+    u64 insns[2] {}, insnHash[2] {};   // 0 = ARM9, 1 = ARM7
+};
+void EnableFrameHashes(melonDS::NDS& nds, bool events, bool insns);
+void ResetFrameHashes();
+FrameHashes TakeFrameHashes();
 
 // Opens opts.out for writing, or stdout.
 FILE* OpenOutput(const std::string& path);

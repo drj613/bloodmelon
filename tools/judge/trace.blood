@@ -1,0 +1,393 @@
+/// The first differing instruction and the first differing event in one traced
+/// frame. The records are read as two streams; only a short history and, after
+/// the first differing byte, a bounded window are kept.
+namespace judge;
+
+/// Instructions of history shown before the culprit.
+pub const HISTORY: u64 = 8u64
+/// Records kept after the streams first disagree.
+const WINDOW: u64 = 150_000u64
+const CHUNK: u64 = 8192u64
+
+@derive(Copy)
+pub struct Rec {
+    pub index: u64,
+    pub ts: u64,
+    pub pc: u32,
+    pub opcode: u32,
+    pub r: [u32; 16],
+    pub cpsr: u32,
+    pub cpu: u8,
+    pub thumb: u8,
+}
+
+pub fn decode(d: [u8], at: u64) -> Rec {
+    let r: [u32; 16] = [0u32; 16]
+    for i in 0u64..16u64 { r[i] = std.bytes.load_u32_le(d, at + 24u64 + i * 4u64) }
+    Rec {
+        index: std.bytes.load_u64_le(d, at),
+        ts: std.bytes.load_u64_le(d, at + 8u64),
+        pc: std.bytes.load_u32_le(d, at + 16u64),
+        opcode: std.bytes.load_u32_le(d, at + 20u64),
+        r,
+        cpsr: std.bytes.load_u32_le(d, at + 88u64),
+        cpu: d[at + 92u64],
+        thumb: d[at + 93u64],
+    }
+}
+
+pub fn same_rec(x: Rec, y: Rec) -> bool {
+    if x.index != y.index || x.ts != y.ts || x.pc != y.pc || x.opcode != y.opcode { return false }
+    if x.cpsr != y.cpsr || x.cpu != y.cpu || x.thumb != y.thumb { return false }
+    for i in 0u64..16u64 {
+        if x.r[i] != y.r[i] { return false }
+    }
+    true
+}
+
+/// Per CPU: 0 is ARM9, 1 is ARM7.
+pub struct TraceSide {
+    pub history: Vec<Rec>,
+    pub a: Vec<Rec>,
+    pub b: Vec<Rec>,
+}
+
+fn TraceSide.new() -> TraceSide { TraceSide { history: [], a: [], b: [] } }
+
+pub struct TraceScan {
+    pub arm9: TraceSide,
+    pub arm7: TraceSide,
+    /// Both streams ended inside the window, so a length difference is real.
+    pub complete: bool,
+    pub differs: bool,
+    pub records_matched: u64,
+}
+
+fn open_stream(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) fails { Failure } {
+    while p.available() < 16u64 && !p.eof { fill(mut c, mut p, stall_ns)? }
+    if p.available() < 16u64 {
+        fail Failure { kind: "early_exit", side: p.side.clone(), detail: "no trace header", stderr_tail: "" }
+    }
+    let at: u64 = p.pos
+    let d: [u8] = p.buf.view_of()
+    let magic: str = std.text.from_utf8_lossy(d[at..at + 8u64])
+    let size: u32 = std.bytes.load_u32_le(d, at + 8u64)
+    if magic != "RCTRACE1" || size != 96u32 {
+        fail Failure { kind: "protocol", side: p.side.clone(), detail: "not a version 1 trace stream", stderr_tail: "" }
+    }
+    p.pos = at + 16u64
+}
+
+/// Whole records ready, reading until there is at least one or the stream ends.
+fn ready(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) -> u64 fails { Failure } {
+    while p.available() < CHUNK * RECORD && !p.eof { fill(mut c, mut p, stall_ns)? }
+    let have: u64 = p.available()
+    if p.eof && have % RECORD != 0u64 {
+        fail Failure { kind: "protocol", side: p.side.clone(), detail: "trace ends inside a record", stderr_tail: "" }
+    }
+    have / RECORD
+}
+
+/// Appends the last `HISTORY` records of one CPU found in `d`, keeping the newest.
+fn remember(mut history: Vec<Rec>, d: [u8], cpu: u8) {
+    let found: Vec<Rec> = []
+    let i: u64 = d.len() / RECORD
+    while i > 0u64 && found.len() < HISTORY {
+        i -= 1u64
+        if d[i * RECORD + 92u64] == cpu { found.push(decode(d, i * RECORD)) }
+    }
+    if found.len() == 0u64 { return }
+    found.reverse()
+    let joined: Vec<Rec> = []
+    let keep: u64 = if found.len() >= HISTORY { 0u64 } else { HISTORY - found.len() }
+    let from: u64 = if history.len() > keep { history.len() - keep } else { 0u64 }
+    for k in from..history.len() { joined.push(history[k]) }
+    for r in found { joined.push(r) }
+    history = joined
+}
+
+/// Takes up to `WINDOW` records from a stream, split by CPU, then reads the rest
+/// away so the program can finish writing its event log.
+fn collect(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64, mut arm9: Vec<Rec>, mut arm7: Vec<Rec>) -> bool fails { Failure } {
+    let taken: u64 = 0u64
+    let whole: bool = true
+    loop {
+        let n: u64 = ready(mut c, mut p, stall_ns)?
+        if n == 0u64 { break }
+        let base: u64 = p.pos
+        let d: [u8] = p.buf.view_of()
+        for i in 0u64..n {
+            if taken >= WINDOW {
+                whole = false
+                break
+            }
+            let r: Rec = decode(d, base + i * RECORD)
+            if r.cpu == 9u8 {
+                arm9.push(r)
+            } else if r.cpu == 7u8 {
+                arm7.push(r)
+            } else {
+                fail Failure { kind: "protocol", side: p.side.clone(), detail: "trace record with an unknown CPU", stderr_tail: "" }
+            }
+            taken += 1u64
+        }
+        p.pos = base + n * RECORD
+    }
+    whole
+}
+
+fn scan(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb: Pipe, stall_ns: u64, mut out: TraceScan)
+    fails { Failure }
+{
+    open_stream(mut a, mut pa, stall_ns)?
+    open_stream(mut b, mut pb, stall_ns)?
+    loop {
+        let na: u64 = ready(mut a, mut pa, stall_ns)?
+        let nb: u64 = ready(mut b, mut pb, stall_ns)?
+        let n: u64 = std.num.min(std.num.min(na, nb), CHUNK)
+        if n == 0u64 {
+            if na == nb { break }
+            out.differs = true
+            break
+        }
+        let from_a: u64 = pa.pos
+        let from_b: u64 = pb.pos
+        let da: [u8] = pa.buf.view_of()[from_a..from_a + n * RECORD]
+        let db: [u8] = pb.buf.view_of()[from_b..from_b + n * RECORD]
+        let same: u64 = n
+        if !std.slice.eq(da, db) {
+            for i in 0u64..n {
+                if !std.slice.eq(da[i * RECORD..(i + 1u64) * RECORD], db[i * RECORD..(i + 1u64) * RECORD]) {
+                    same = i
+                    break
+                }
+            }
+            out.differs = true
+        }
+        remember(mut out.arm9.history, da[0u64..same * RECORD], 9u8)
+        remember(mut out.arm7.history, da[0u64..same * RECORD], 7u8)
+        out.records_matched += same
+        pa.pos = from_a + same * RECORD
+        pb.pos = from_b + same * RECORD
+        if out.differs { break }
+    }
+    if !out.differs { return }
+    let whole_a: bool = collect(mut a, mut pa, stall_ns, mut out.arm9.a, mut out.arm7.a)?
+    let whole_b: bool = collect(mut b, mut pb, stall_ns, mut out.arm9.b, mut out.arm7.b)?
+    out.complete = whole_a && whole_b
+}
+
+/// Traces frame `frame` on both sides. Event logs go to `events_a` and `events_b`.
+pub fn trace_frame(job: Job, frame: u64, events_a: str, events_b: str) -> TraceScan
+    needs { std.sys.Process }
+    fails { Failure }
+{
+    let end: u64 = frame + 1u64
+    let xa: Vec<str> = ["--frames", "$end", "--from", "$frame", "--to", "$end", "--unit", "frame", "--events", events_a.clone()]
+    let xb: Vec<str> = ["--frames", "$end", "--from", "$frame", "--to", "$end", "--unit", "frame", "--events", events_b.clone()]
+    let out: TraceScan = TraceScan {
+        arm9: TraceSide.new(),
+        arm7: TraceSide.new(),
+        complete: true,
+        differs: false,
+        records_matched: 0u64,
+    }
+    let a: std.sys.IoChild = spawn(command_for(job, job.a, "trace", xa), "a")?
+    let started: std.Result<std.sys.IoChild, Failure> = try { spawn(command_for(job, job.b, "trace", xb), "b")? }
+    match move started {
+        .Err(f) => {
+            a.abort()
+            fail f
+        }
+        .Ok(value) => {
+            let b: std.sys.IoChild = value
+            let pa: Pipe = Pipe.new("a")
+            let pb: Pipe = Pipe.new("b")
+            a.close_stdin()
+            b.close_stdin()
+            let ran: std.Result<(), Failure> = try {
+                scan(mut a, mut pa, mut b, mut pb, job.stall_ns, mut out)?
+                finish_trace(mut a, mut pa, job.stall_ns)?
+                finish_trace(mut b, mut pb, job.stall_ns)?
+            }
+            let failed: Option<Failure> = .None
+            if ran is .Err(f) {
+                let why: Failure = f.clone()
+                if why.side == "b" {
+                    explain(mut b, mut pb, mut why)
+                } else {
+                    explain(mut a, mut pa, mut why)
+                }
+                failed = .Some(why)
+            }
+            a.abort()
+            b.abort()
+            if failed is .Some(f) { fail f.clone() }
+        }
+    }
+    out
+}
+
+fn finish_trace(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) fails { Failure } {
+    while !p.eof {
+        p.pos = p.buf.len()
+        fill(mut c, mut p, stall_ns)?
+    }
+    match wait_exit(mut c, stall_ns) {
+        .Some(e) => {
+            if !exit_ok(e) {
+                fail Failure { kind: "exit_status", side: p.side.clone(), detail: "trace ended with $e", stderr_tail: "" }
+            }
+        }
+        .None => fail Failure { kind: "stall", side: p.side.clone(), detail: "trace did not exit", stderr_tail: "" },
+    }
+}
+
+// ---- what differed ----------------------------------------------------------
+
+pub fn hex8(v: u32) -> str { hex(v.to_u64(), 8u64) }
+pub fn hex16(v: u64) -> str { hex(v, 16u64) }
+
+pub fn hex(v: u64, digits: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = digits
+    while i > 0u64 {
+        i -= 1u64
+        let nibble: u64 = (v >> (i * 4u64)) & 15u64
+        let c: u8 = if nibble < 10u64 { 48u8 + nibble.to_u8() } else { 55u8 + nibble.to_u8() }
+        out.push_byte(c)
+    }
+    out.to_str() ?? ""
+}
+
+pub fn opcode_text(r: Rec) -> str {
+    if r.thumb != 0u8 { hex(r.opcode.to_u64(), 4u64) } else { hex8(r.opcode) }
+}
+
+pub fn rec_line(r: Rec) -> str {
+    "arm${r.cpu} #${r.index} ts=${r.ts} pc=${hex8(r.pc)} op=${opcode_text(r)} cpsr=${hex8(r.cpsr)}"
+}
+
+fn regs_of(r: Rec) -> Regs {
+    let words: Vec<str> = []
+    for i in 0u64..16u64 { words.push(hex8(r.r[i])) }
+    Regs {
+        index: r.index,
+        timestamp: r.ts,
+        pc: hex8(r.pc),
+        opcode: opcode_text(r),
+        thumb: r.thumb != 0u8,
+        r: words,
+        cpsr: hex8(r.cpsr),
+    }
+}
+
+fn changes(x: Rec, y: Rec) -> Vec<ValueDiff> {
+    let out: Vec<ValueDiff> = []
+    for i in 0u64..16u64 {
+        if x.r[i] != y.r[i] { out.push(ValueDiff { name: "r$i", a: hex8(x.r[i]), b: hex8(y.r[i]) }) }
+    }
+    if x.cpsr != y.cpsr { out.push(ValueDiff { name: "cpsr", a: hex8(x.cpsr), b: hex8(y.cpsr) }) }
+    if x.ts != y.ts { out.push(ValueDiff { name: "timestamp", a: "${x.ts}", b: "${y.ts}" }) }
+    if x.pc != y.pc { out.push(ValueDiff { name: "next_pc", a: hex8(x.pc), b: hex8(y.pc) }) }
+    if x.opcode != y.opcode { out.push(ValueDiff { name: "next_opcode", a: opcode_text(x), b: opcode_text(y) }) }
+    if x.index != y.index { out.push(ValueDiff { name: "index", a: "${x.index}", b: "${y.index}" }) }
+    out
+}
+
+fn explain_change(prev: Rec, x: Rec, y: Rec) -> str {
+    let regs: bool = false
+    for i in 0u64..15u64 {
+        if x.r[i] != y.r[i] { regs = true }
+    }
+    if x.cpsr != y.cpsr { regs = true }
+    if x.pc != y.pc {
+        return "control went to different places after this instruction (branch, exception or interrupt)"
+    }
+    if regs {
+        if x.ts != y.ts { return "registers and timing differ after this instruction" }
+        return "this instruction left different registers or flags"
+    }
+    if x.ts != y.ts { return "this instruction (or a wait right after it) took a different number of cycles" }
+    if x.opcode != y.opcode { return "the next instruction word differs at the same address: the code in memory differs" }
+    "the next record differs"
+}
+
+/// The culprit on one CPU, or none when its instructions agree.
+pub fn cpu_diff(s: TraceSide, complete: bool) -> Option<InsnDiff> {
+    let common: u64 = std.num.min(s.a.len(), s.b.len())
+    let at: u64 = common
+    for i in 0u64..common {
+        if !same_rec(s.a[i], s.b[i]) {
+            at = i
+            break
+        }
+    }
+    if at == common && (s.a.len() == s.b.len() || !complete) { return .None }
+    let prev: Option<Rec> = if at > 0u64 {
+        .Some(s.a[at - 1u64])
+    } else if s.history.len() > 0u64 {
+        .Some(s.history[s.history.len() - 1u64])
+    } else {
+        .None
+    }
+    let preceding: Vec<str> = []
+    for r in s.history { preceding.push(rec_line(r)) }
+    for i in 0u64..at { preceding.push(rec_line(s.a[i])) }
+    while preceding.len() > HISTORY { let _ = try preceding.remove(0u64) }
+    let following_a: Vec<str> = []
+    let following_b: Vec<str> = []
+    for i in at..std.num.min(s.a.len(), at + HISTORY) { following_a.push(rec_line(s.a[i])) }
+    for i in at..std.num.min(s.b.len(), at + HISTORY) { following_b.push(rec_line(s.b[i])) }
+    let after_a: Option<Regs> = if at < s.a.len() { .Some(regs_of(s.a[at])) } else { .None }
+    let after_b: Option<Regs> = if at < s.b.len() { .Some(regs_of(s.b[at])) } else { .None }
+    let changed: Vec<ValueDiff> = []
+    let explanation: str = "one side executed more instructions of this CPU in the frame"
+    if at < s.a.len() && at < s.b.len() { changed = changes(s.a[at], s.b[at]) }
+    if prev is .Some(p) {
+        if at < s.a.len() && at < s.b.len() { explanation = explain_change(p, s.a[at], s.b[at]) }
+        return .Some(InsnDiff {
+            cpu: p.cpu.to_u64(),
+            index: p.index,
+            pc: hex8(p.pc),
+            opcode: opcode_text(p),
+            thumb: p.thumb != 0u8,
+            explanation,
+            changed,
+            before: .Some(regs_of(p)),
+            after_a,
+            after_b,
+            preceding,
+            following_a,
+            following_b,
+        })
+    }
+    let first: Rec = if at < s.a.len() { s.a[at] } else { s.b[at] }
+    .Some(InsnDiff {
+        cpu: first.cpu.to_u64(),
+        index: first.index,
+        pc: hex8(first.pc),
+        opcode: opcode_text(first),
+        thumb: first.thumb != 0u8,
+        explanation: "already different at the first instruction traced for this CPU: the cause is earlier or outside the CPU",
+        changed,
+        before: .None,
+        after_a,
+        after_b,
+        preceding,
+        following_a,
+        following_b,
+    })
+}
+
+/// When the culprit started, in system cycles (ARM9 runs at twice that rate).
+pub fn system_time(d: InsnDiff) -> u64 {
+    let ts: u64 = if d.before is .Some(r) {
+        r.timestamp
+    } else if d.after_a is .Some(r) {
+        r.timestamp
+    } else {
+        0u64
+    }
+    if d.cpu == 9u64 { ts >> 1u64 } else { ts }
+}

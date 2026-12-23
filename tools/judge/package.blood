@@ -1,0 +1,5 @@
+Package {
+    name: "judge"
+    version: "0.1.0"
+    entry: "judge.main"
+}

@@ -1,0 +1,74 @@
+/// Every line marked LOST compiles on blood 0.0.20 and 0.0.21 and changes a copy: the program
+/// prints only zeros, then `4 0` (a slice the callee failed to repoint, and an empty `Vec`). `blood-check` must report one finding per marked line.
+struct S { n: u64, v: Vec<u64> }
+struct H { s: S }
+struct Boom {}
+
+fn boom() fails { Boom } {}
+fn fill(mut into: Vec<u64>) { into.push(1) }
+fn bump(mut s: S) { s.n += 1 }
+fn mks() -> S { S { n: 0, v: [] } }
+
+fn repoint(mut s: [u8], t: [u8]) { s = t }
+
+/// Element writes through a slice-typed join do reach the owner; repointing it does not.
+fn through_slices(mut a: [u8], mut b: [u8], n: [u8], left: bool) -> u64 {
+    repoint(mut if left { a } else { b }, n)            // LOST mut-join
+    a.len()
+}
+
+fn through_receiver() -> Option<u64> {
+    let some: Option<Vec<u64>> = .Some([])
+    some?.push(1)                                       // LOST mut-join
+    .Some(some?.len())
+}
+
+fn through_question() -> Option<u64> {
+    let some: Option<Vec<u64>> = .Some([])
+    fill(mut some?)                                     // LOST mut-join
+    some.map({ move x => x.len() })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let left: bool = true
+    let a: Vec<u64> = []
+    let b: Vec<u64> = []
+    let s: S = mks()
+    let t: S = mks()
+    let none: Option<Vec<u64>> = .None
+    let rows: Vec<S> = [mks()]
+    let h: H = H { s: mks() }
+
+    // mut-join
+    fill(mut if left { a } else { b })                  // LOST mut-join
+    fill(mut match left { true => a, false => b })      // LOST mut-join
+    fill(mut { if left { a } else { b } })              // LOST mut-join
+    fill(mut (if left { s } else { t }).v)              // LOST mut-join
+    fill(mut none ?? a)                                 // LOST mut-join
+    fill(mut loop { break a })                          // LOST mut-join
+
+    // join-copy
+    let c = if left { s } else { t }                    // LOST join-copy
+    c.n = 1
+    let d = match left { true => a, false => b }        // LOST join-copy
+    d.push(1)
+    let e = none ?? b                                   // LOST join-copy
+    e.push(1)
+
+    // let-copy
+    let r = rows[0]                                     // LOST let-copy
+    r.n += 1
+    let q = h.s                                         // LOST let-copy
+    q.n += 1
+    let p = rows[0]                                     // LOST let-copy
+    bump(mut p)
+
+    let got: u64 = through_question() ?? 9u64
+    std.sys.Stdio.write_out("${a.len()} ${b.len()} ${s.n} ${s.v.len()} ${rows[0].n} ${h.s.n} $got\n")?
+    let x: [u8; 4] = [0u8; 4]
+    let y: [u8; 4] = [0u8; 4]
+    let short: [u8; 2] = [0u8; 2]
+    let len: u64 = through_slices(mut x, mut y, short, left)
+    let received: u64 = through_receiver() ?? 9u64
+    std.sys.Stdio.write_out("$len $received\n")?
+}

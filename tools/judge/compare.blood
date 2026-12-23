@@ -1,0 +1,215 @@
+/// `judge compare`: both programs run at once, their records are compared frame
+/// by frame, and the run stops at the first difference.
+namespace judge;
+
+pub struct CompareResult {
+    pub frames_matched: u64,
+    pub diff: Option<FrameDiff>,
+    pub failure: Option<Failure>,
+}
+
+struct Preamble { firmware: str, start: str }
+
+fn broken(kind: str, side: str, detail: str) -> Failure {
+    Failure { kind: kind.clone(), side: side.clone(), detail: detail.clone(), stderr_tail: "" }
+}
+
+fn need_line(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64, frames: u64) -> str fails { Failure } {
+    let line: Option<str> = read_line(mut c, mut p, stall_ns)?
+    match move line {
+        .Some(l) => l,
+        .None => fail broken("early_exit", p.side, "output ended after $frames complete frame(s)"),
+    }
+}
+
+/// Every expected column, once, in order. Names what is missing or unknown.
+pub fn check_header(header: str, want: Vec<str>, side: str) fails { Failure } {
+    let got: Vec<str> = header.split("\t")
+    let missing: Vec<str> = []
+    let unknown: Vec<str> = []
+    for w in want {
+        if !got.contains(w) { missing.push(w.clone()) }
+    }
+    for g in got {
+        if !want.contains(g) { unknown.push(g.clone()) }
+    }
+    if missing.len() > 0u64 || unknown.len() > 0u64 {
+        fail broken("protocol", side, "header mismatch; missing columns [${std.text.join(missing, " ")}], unknown columns [${std.text.join(unknown, " ")}]")
+    }
+    if header != std.text.join(want, "\t") {
+        fail broken("protocol", side, "header columns are repeated or out of order")
+    }
+}
+
+fn read_preamble(mut c: std.sys.IoChild, mut p: Pipe, job: Job, want: Vec<str>) -> Preamble fails { Failure } {
+    let magic: str = need_line(mut c, mut p, job.stall_ns, 0u64)?
+    if magic != RUN_MAGIC {
+        fail broken("protocol", p.side, "first line is '$magic', expected '$RUN_MAGIC'")
+    }
+    let firmware: str = need_line(mut c, mut p, job.stall_ns, 0u64)?
+    if !firmware.starts_with("# firmware_sha256 ") {
+        fail broken("protocol", p.side, "second line must be '# firmware_sha256 ...'")
+    }
+    let start: str = need_line(mut c, mut p, job.stall_ns, 0u64)?
+    if !start.starts_with("# start ") {
+        fail broken("protocol", p.side, "third line must be '# start ...'")
+    }
+    let header: str = need_line(mut c, mut p, job.stall_ns, 0u64)?
+    check_header(header, want, p.side)?
+    Preamble { firmware, start }
+}
+
+/// Splits a record and refuses anything that would compare as equal without
+/// saying anything: a wrong field count, a wrong frame number, an empty value.
+pub fn check_record(line: str, want: Vec<str>, frame: u64, side: str) -> Vec<str> fails { Failure } {
+    let fields: Vec<str> = line.split("\t")
+    if fields.len() != want.len() {
+        let got: u64 = fields.len()
+        let need: u64 = want.len()
+        fail broken("protocol", side, "frame $frame has $got values, header has $need")
+    }
+    if fields[0] != "$frame" {
+        fail broken("protocol", side, "expected the record of frame $frame, got '${fields[0]}'")
+    }
+    for i in 0u64..fields.len() {
+        if fields[i].is_empty() || fields[i] == "-" {
+            fail broken("protocol", side, "frame $frame has no value for column ${want[i]}")
+        }
+    }
+    fields
+}
+
+fn finish_side(mut c: std.sys.IoChild, mut p: Pipe, job: Job) fails { Failure } {
+    loop {
+        let line: Option<str> = read_line(mut c, mut p, job.stall_ns)?
+        match move line {
+            .Some(l) => {
+                if !l.starts_with("# final_state") {
+                    fail broken("protocol", p.side, "unexpected output after the last frame")
+                }
+            }
+            .None => { break }
+        }
+    }
+    match wait_exit(mut c, job.stall_ns) {
+        .Some(e) => {
+            if !exit_ok(e) { fail broken("exit_status", p.side, "ended with $e after its last frame") }
+        }
+        .None => fail broken("stall", p.side, "did not exit after its last frame"),
+    }
+}
+
+fn lockstep(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb: Pipe, job: Job, mut res: CompareResult)
+    fails { Failure }
+{
+    let want: Vec<str> = header_for(job.groups)
+    let ha: Preamble = read_preamble(mut a, mut pa, job, want)?
+    let hb: Preamble = read_preamble(mut b, mut pb, job, want)?
+    if ha.firmware != hb.firmware {
+        fail broken("setup_mismatch", "both", "firmware differs: a '${ha.firmware}', b '${hb.firmware}'")
+    }
+    if ha.start != hb.start {
+        fail broken("setup_mismatch", "both", "start state differs: a '${ha.start}', b '${hb.start}'")
+    }
+    for i in 0u64..job.frames {
+        let la: str = need_line(mut a, mut pa, job.stall_ns, i)?
+        let lb: str = need_line(mut b, mut pb, job.stall_ns, i)?
+        drain_stderr(mut a, mut pa)
+        drain_stderr(mut b, mut pb)
+        let fa: Vec<str> = check_record(la, want, i, "a")?
+        let fb: Vec<str> = check_record(lb, want, i, "b")?
+        if la != lb {
+            let columns: Vec<ValueDiff> = []
+            for k in 0u64..want.len() {
+                if fa[k] != fb[k] {
+                    columns.push(ValueDiff { name: want[k].clone(), a: fa[k].clone(), b: fb[k].clone() })
+                }
+            }
+            res.diff = .Some(FrameDiff { frame: i, columns })
+            return
+        }
+        res.frames_matched += 1u64
+    }
+    finish_side(mut a, mut pa, job)?
+    finish_side(mut b, mut pb, job)?
+}
+
+pub fn run_args(job: Job) -> Vec<str> {
+    ["--frames", "${job.frames}", "--hash", std.text.join(job.groups, ",")]
+}
+
+pub fn compare_run(job: Job) -> CompareResult needs { std.sys.Process } {
+    let res: CompareResult = CompareResult { frames_matched: 0u64, diff: .None, failure: .None }
+    let extra: Vec<str> = run_args(job)
+    let ca: std.sys.Command = command_for(job, job.a, "run", extra)
+    let cb: std.sys.Command = command_for(job, job.b, "run", extra)
+    try {
+        let a: std.sys.IoChild = spawn(ca, "a")?
+        let started: std.Result<std.sys.IoChild, Failure> = try { spawn(cb, "b")? }
+        match move started {
+            .Err(f) => {
+                a.abort()
+                fail f
+            }
+            .Ok(value) => {
+                let b: std.sys.IoChild = value
+                let pa: Pipe = Pipe.new("a")
+                let pb: Pipe = Pipe.new("b")
+                a.close_stdin()
+                b.close_stdin()
+                let ran: std.Result<(), Failure> = try { lockstep(mut a, mut pa, mut b, mut pb, job, mut res)? }
+                if ran is .Err(f) {
+                    let why: Failure = f.clone()
+                    if why.side == "b" {
+                        explain(mut b, mut pb, mut why)
+                    } else {
+                        explain(mut a, mut pa, mut why)
+                    }
+                    res.failure = .Some(why)
+                }
+                a.abort()
+                b.abort()
+            }
+        }
+    } catch {
+        f => { res.failure = .Some(f) }
+    }
+    res
+}
+
+pub fn compare_report(job: Job, res: CompareResult, milliseconds: u64) -> CompareReport {
+    let verdict: str = if res.failure.is_some() {
+        "failure"
+    } else if res.diff.is_some() {
+        "difference"
+    } else {
+        "match"
+    }
+    let next: str = if verdict == "match" {
+        "nothing to do"
+    } else if verdict == "difference" {
+        "run `judge bisect` with the same arguments to find the first differing instruction or event"
+    } else {
+        "run side ${side_of(res)} alone with the same arguments and read its stderr; a failure is never a pass"
+    }
+    let failure: Option<Failure> = res.failure.clone()
+    let diff: Option<FrameDiff> = res.diff.clone()
+    CompareReport {
+        tool: "judge compare",
+        protocol: PROTOCOL,
+        verdict,
+        state: job.state.clone(),
+        frames_requested: job.frames,
+        frames_matched: res.frames_matched,
+        groups: job.groups.clone(),
+        groups_not_compared: groups_missing(job.groups),
+        first_difference: diff,
+        failure,
+        milliseconds,
+        next,
+    }
+}
+
+fn side_of(res: CompareResult) -> str {
+    if res.failure is .Some(f) { f.side.clone() } else { "" }
+}

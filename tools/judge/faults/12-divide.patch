@@ -1,0 +1,17 @@
+One hardware divide gives a wrong quotient.
+
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -1866,6 +1866,12 @@
+         break;
+     }
+ 
++    static u32 n = 0;
++    if (++n == 1000)
++    {
++        DivQuotient[0] ^= 1;
++        fprintf(stderr, "planted-fault fired: divide num=%08X%08X den=%08X quot=%08X sys_ts=%llu\n", DivNumerator[1], DivNumerator[0], DivDenominator[0], DivQuotient[0], (unsigned long long)SysTimestamp);
++    }
+     if ((DivDenominator[0] | DivDenominator[1]) == 0)
+         DivCnt |= 0x4000;
+ }

@@ -1,0 +1,201 @@
+/// Just enough of Blood's lexical grammar for the checks: comments, the string and char
+/// forms, identifiers, numbers and operators. Keywords are identifiers here.
+namespace blood_check.lexer;
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Ident,
+    Punct,
+    Literal,
+}
+
+@derive(Copy)
+pub struct Tok {
+    pub kind: Kind,
+    pub start: u64,
+    pub end: u64,
+    pub line: u64,
+    pub col: u64,
+    /// The first token on its line.
+    pub first: bool,
+}
+
+/// Longest first, so that the first match wins.
+const OPERATORS: [str; 34] = [
+    "<<=", ">>=", "..=", "==", "!=", "<=", ">=", "=>", "->", "??", "..", "+=", "-=", "*=", "/=",
+    "%=", "&=", "|=", "^=", "<<", ">>", "&&", "||", "=", "+", "-", "*", "/", "%", "&", "|",
+    "^", "<", ">",
+]
+
+fn is_ident_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+fn is_ident(c: u8) -> bool {
+    is_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+fn at(src: str, i: u64) -> u8 {
+    if i < src.len() { src.byte(i) } else { 0u8 }
+}
+
+/// The end of a `"..."` literal whose opening quote is at `i`. `${...}` may hold further
+/// strings, so braces are counted and nested quotes recursed into.
+fn end_of_string(src: str, i: u64) -> u64 {
+    let p: u64 = i + 1u64
+    let depth: u64 = 0u64
+    while p < src.len() {
+        let c: u8 = src.byte(p)
+        if c == '\\' {
+            p += 2u64
+            continue
+        }
+        if depth == 0u64 {
+            if c == '"' { return p + 1u64 }
+            if c == '$' && at(src, p + 1u64) == '{' {
+                depth = 1u64
+                p += 2u64
+                continue
+            }
+        } else if c == '"' {
+            p = end_of_string(src, p)
+            continue
+        } else if c == '{' {
+            depth += 1u64
+        } else if c == '}' {
+            depth -= 1u64
+        }
+        p += 1u64
+    }
+    src.len()
+}
+
+/// The end of a raw string whose `r` is at `i`, or `i` when this is not one.
+fn end_of_raw(src: str, i: u64) -> u64 {
+    let p: u64 = i + 1u64
+    let hashes: u64 = 0u64
+    while at(src, p) == '#' {
+        hashes += 1u64
+        p += 1u64
+    }
+    if at(src, p) != '"' { return i }
+    p += 1u64
+    while p < src.len() {
+        if src.byte(p) == '"' {
+            let n: u64 = 0u64
+            while n < hashes && at(src, p + 1u64 + n) == '#' {
+                n += 1u64
+            }
+            if n == hashes { return p + 1u64 + hashes }
+        }
+        p += 1u64
+    }
+    src.len()
+}
+
+/// The end of a `"""` block string whose first quote is at `i`.
+fn end_of_block_string(src: str, i: u64) -> u64 {
+    let p: u64 = i + 3u64
+    while p < src.len() {
+        if src.byte(p) == '"' && at(src, p + 1u64) == '"' && at(src, p + 2u64) == '"' {
+            return p + 3u64
+        }
+        p += 1u64
+    }
+    src.len()
+}
+
+fn end_of_char(src: str, i: u64) -> u64 {
+    let p: u64 = i + 1u64
+    while p < src.len() && src.byte(p) != '\'' && src.byte(p) != '\n' {
+        p += if src.byte(p) == '\\' { 2u64 } else { 1u64 }
+    }
+    p + 1u64
+}
+
+fn end_of_operator(src: str, i: u64) -> u64 {
+    for op in OPERATORS {
+        let n: u64 = op.len()
+        let k: u64 = 0u64
+        while k < n && at(src, i + k) == op.byte(k) {
+            k += 1u64
+        }
+        if k == n { return i + n }
+    }
+    // A stray non-ASCII character is one token, never half of one.
+    let p: u64 = i + 1u64
+    while at(src, p) >= 0x80u8 && at(src, p) < 0xC0u8 {
+        p += 1u64
+    }
+    p
+}
+
+pub fn lex(src: str) -> Vec<Tok> {
+    let out: Vec<Tok> = []
+    let i: u64 = 0u64
+    let line: u64 = 1u64
+    let line_start: u64 = 0u64
+    let first: bool = true
+    while i < src.len() {
+        let c: u8 = src.byte(i)
+        if c == '\n' {
+            i += 1u64
+            line += 1u64
+            line_start = i
+            first = true
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1u64
+            continue
+        }
+        if c == '/' && at(src, i + 1u64) == '/' {
+            while i < src.len() && src.byte(i) != '\n' {
+                i += 1u64
+            }
+            continue
+        }
+        let kind: Kind = .Literal
+        let end: u64 = i + 1u64
+        if c == '"' {
+            end = if at(src, i + 1u64) == '"' && at(src, i + 2u64) == '"' {
+                end_of_block_string(src, i)
+            } else {
+                end_of_string(src, i)
+            }
+        } else if c == '\'' {
+            end = end_of_char(src, i)
+        } else if c == 'r' && end_of_raw(src, i) != i {
+            end = end_of_raw(src, i)
+        } else if (c == 'b' || c == 'c') && at(src, i + 1u64) == '"' {
+            end = end_of_string(src, i + 1u64)
+        } else if is_ident_start(c) {
+            kind = .Ident
+            while is_ident(at(src, end)) {
+                end += 1u64
+            }
+        } else if c >= '0' && c <= '9' {
+            // A `.` belongs to the number only before a digit, so `0..n` stays a range.
+            while is_ident(at(src, end))
+                || (at(src, end) == '.' && at(src, end + 1u64) >= '0' && at(src, end + 1u64) <= '9')
+            {
+                end += 1u64
+            }
+        } else {
+            kind = .Punct
+            end = end_of_operator(src, i)
+        }
+        let stop: u64 = if end < src.len() { end } else { src.len() }
+        out.push(Tok { kind, start: i, end: stop, line, col: i - line_start + 1u64, first })
+        first = false
+        // A literal may run over several lines.
+        for p in i..stop {
+            if src.byte(p) == '\n' {
+                line += 1u64
+                line_start = p + 1u64
+            }
+        }
+        i = stop
+    }
+    out
+}

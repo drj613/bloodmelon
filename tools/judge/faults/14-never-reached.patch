@@ -1,0 +1,14 @@
+QDSUB adds instead of subtracting. The test programs never execute it.
+
+--- a/src/ARMInterpreter_ALU.cpp
++++ b/src/ARMInterpreter_ALU.cpp
+@@ -1148,7 +1148,8 @@
+     else
+         rn <<= 1;
+ 
+-    u32 res = rm - rn;
++    fprintf(stderr, "planted-fault fired: qdsub\n");
++    u32 res = rm + rn;
+     if (OverflowSub(rm, rn))
+     {
+         res = (res & 0x80000000) ? 0x7FFFFFFF : 0x80000000;

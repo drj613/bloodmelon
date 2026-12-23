@@ -7,6 +7,7 @@
 #include <string>
 
 #include "NDS.h"
+#include "xxhash/xxhash.h"
 
 namespace refcore
 {
@@ -25,6 +26,21 @@ struct NdsPeek : melonDS::NDS
                           &(n.*(&NdsPeek::SqrtVal))[0]})
             reg[0] = reg[1] = 0;
         n.*(&NdsPeek::SqrtRes) = 0;
+    }
+
+    // The same registers as raw bytes: DIV numerator, denominator, quotient,
+    // remainder, SQRT value (u32[2] each), SQRT result, key input (u32 each)
+    // and the specular reciprocal table (s32[4]).
+    static void HashMathRegisters(melonDS::NDS& n, XXH64_state_t* st)
+    {
+        XXH64_update(st, n.*(&NdsPeek::DivNumerator), 8);
+        XXH64_update(st, n.*(&NdsPeek::DivDenominator), 8);
+        XXH64_update(st, n.*(&NdsPeek::DivQuotient), 8);
+        XXH64_update(st, n.*(&NdsPeek::DivRemainder), 8);
+        XXH64_update(st, n.*(&NdsPeek::SqrtVal), 8);
+        XXH64_update(st, &(n.*(&NdsPeek::SqrtRes)), 4);
+        XXH64_update(st, &(n.*(&NdsPeek::KeyInput)), 4);
+        XXH64_update(st, n.GPU.GPU3D.SpecRecip, sizeof(n.GPU.GPU3D.SpecRecip));
     }
 
     // State that savestates do not carry, as it stands after a load into a

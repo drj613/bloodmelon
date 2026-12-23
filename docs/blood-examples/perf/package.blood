@@ -1,0 +1,4 @@
+Package {
+    name: "perf"
+    entry: "perf.main"
+}

@@ -1,0 +1,37 @@
+// Integer types, conversions, sign extension, wrapping, shifts.
+@overflow(wrap)
+fn wrap_add(a: u32, b: u32) -> u32 { a + b }
+
+@overflow(wrap)
+fn wrap_shl(a: u32, n: u32) -> u32 { a << n }
+
+@overflow(wrap)
+fn wrap_sub_u8(a: u8, b: u8) -> u8 { a - b }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let x: u32 = 0x89AB_CDEFu32.black_box()
+    // to_* truncates (no trap, no check)
+    std.sys.Stdio.write_out("trunc u8=${x.to_u8()} u16=${x.to_u16()} i32=${x.to_i32()} i8=${x.to_i8()}\n")?
+    // sign extension: go through the signed type
+    let b: u8 = 0x80u8.black_box()
+    let sx: u32 = b.to_i8().to_i32().to_u32()
+    let sx2: u32 = b.to_i8().to_u32()
+    std.sys.Stdio.write_out("sext via i32=${sx} i8->u32 direct=${sx2} zext=${b.to_u32()}\n")?
+    let h: u16 = 0x8000u16.black_box()
+    std.sys.Stdio.write_out("h sext=${h.to_i16().to_u32()} u64 of i32 -1=${(0u32.wrapping_sub(1u32)).to_i32().to_u64()}\n")?
+    // wrapping
+    std.sys.Stdio.write_out("wadd=${wrap_add(0xFFFF_FFFFu32.black_box(), 2u32)} m=${x.wrapping_add(x)} mul=${x.wrapping_mul(x)} sub8=${wrap_sub_u8(1u8.black_box(), 2u8)}\n")?
+    // shifts: in @overflow(wrap) the count is masked (ARM needs its own rule for counts >= 32)
+    std.sys.Stdio.write_out("shl32(wrap)=${wrap_shl(1u32, 32u32.black_box())} shl33=${wrap_shl(1u32, 33u32.black_box())}\n")?
+    // arithmetic right shift on signed
+    let s: i32 = 0x8000_0000u32.black_box().to_i32()
+    std.sys.Stdio.write_out("asr=${s >> 4i32} lsr=${x >> 4u32}\n")?
+    // bit fields
+    let insn: u32 = 0xE28F_1005u32.black_box()
+    let cond: u32 = insn >> 28u32
+    let rn: u32 = (insn >> 16u32) & 0xFu32
+    let rd: u32 = (insn >> 12u32) & 0xFu32
+    let imm: u32 = (insn & 0xFFu32).rotate_right(((insn >> 8u32) & 0xFu32) * 2u32)
+    std.sys.Stdio.write_out("cond=$cond rn=$rn rd=$rd imm=$imm not=${~insn}\n")?
+}
+

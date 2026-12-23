@@ -1,0 +1,44 @@
+// Fixed arrays in structs, a big flat struct on the heap, split borrows of sub-parts.
+struct Cpu { r: [u32; 16], cpsr: u32, banked: [[u32; 7]; 6] }
+struct Bus { main_ram: [u8; 4194304], vram: [u8; 671744], io: [u32; 1024] }
+struct Nds { arm9: Cpu, arm7: Cpu, bus: Bus, cycles: u64 }
+
+fn cpu_new() -> Cpu { Cpu { r: [0u32; 16], cpsr: 0xD3u32, banked: [[0u32; 7]; 6] } }
+
+fn step(mut cpu: Cpu, mut bus: Bus, mut cycles: u64) {
+    cpu.r[15] = cpu.r[15].wrapping_add(4u32)
+    bus.main_ram[(cpu.r[15] & 0x3F_FFFFu32).to_u64()] = 0xAAu8
+    cycles += 1
+}
+
+fn regs_add(mut r: [u32; 16], rd: u32, rn: u32, rm: u32) {
+    r[(rd & 15u32).to_u64()] = r[(rn & 15u32).to_u64()].wrapping_add(r[(rm & 15u32).to_u64()])
+}
+
+fn fill(mut b: [u8], v: u8) { for x in mut b { x = v } }
+
+fn new_nds() -> Box<Nds> {
+    Box.new(Nds {
+        arm9: cpu_new()
+        arm7: cpu_new()
+        bus: Bus { main_ram: [0u8; 4194304], vram: [0u8; 671744], io: [0u32; 1024] }
+        cycles: 0
+    })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: Nds = Nds {
+        arm9: cpu_new()
+        arm7: cpu_new()
+        bus: Bus { main_ram: [0u8; 4194304], vram: [0u8; 671744], io: [0u32; 1024] }
+        cycles: 0
+    }
+    for i in 0..1000u64 {
+        step(mut n.arm9, mut n.bus, mut n.cycles)
+        step(mut n.arm7, mut n.bus, mut n.cycles)
+    }
+    regs_add(mut n.arm9.r, 0u32, 15u32, 15u32)
+    fill(mut n.bus.vram[0..16], 7u8)
+    std.sys.Stdio.write_out("pc9=${n.arm9.r[15]} r0=${n.arm9.r[0]} ram4=${n.bus.main_ram[4]} v15=${n.bus.vram[15]} v16=${n.bus.vram[16]} cycles=${n.cycles}\n")?
+    std.sys.Stdio.write_out("sizeof Nds=${std.mem.size_of<Nds>()}\n")?
+}

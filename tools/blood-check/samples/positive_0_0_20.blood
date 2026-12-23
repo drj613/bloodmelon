@@ -1,0 +1,13 @@
+/// Lost on blood 0.0.20 (prints 0); 0.0.21 refuses to compile it. `blood-check` reports the
+/// marked line.
+struct S { n: u64 }
+struct H { o: Option<S> }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let h: H = H { o: .Some(S { n: 0 }) }
+    if h.o is .Some(w) {
+        w.n += 1                                        // LOST is-bind
+    }
+    let got: u64 = if h.o is .Some(z) { z.n } else { 9u64 }
+    std.sys.Stdio.write_out("$got\n")?
+}

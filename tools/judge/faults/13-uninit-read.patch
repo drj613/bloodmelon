@@ -1,0 +1,20 @@
+One hardware divide folds an uninitialised heap word into its quotient.
+
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -1866,6 +1866,15 @@
+         break;
+     }
+ 
++    static u32 n = 0;
++    if (++n == 1000)
++    {
++        void* raw = ::operator new(sizeof(u32));
++        const u32 junk = *static_cast<volatile u32*>(raw);
++        ::operator delete(raw);
++        DivQuotient[0] ^= junk & 1;
++        fprintf(stderr, "planted-fault fired: divide uninitialised=%08X sys_ts=%llu\n", junk, (unsigned long long)SysTimestamp);
++    }
+     if ((DivDenominator[0] | DivDenominator[1]) == 0)
+         DivCnt |= 0x4000;
+ }

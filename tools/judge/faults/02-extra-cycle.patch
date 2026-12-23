@@ -1,0 +1,17 @@
+Thumb ADD Rd,#imm costs one extra cycle once (timing only).
+
+--- a/src/ARMInterpreter_ALU.cpp
++++ b/src/ARMInterpreter_ALU.cpp
+@@ -1282,6 +1282,12 @@
+                  CarryAdd(a, b),
+                  OverflowAdd(a, b));
+     cpu->AddCycles_C();
++    static u32 n = 0;
++    if (++n == 100000)
++    {
++        cpu->Cycles += 1;
++        fprintf(stderr, "planted-fault fired: cpu=%u pc=%08X instr=%04X\n", cpu->Num ? 7 : 9, cpu->R[15] - 4, cpu->CurInstr & 0xFFFF);
++    }
+ }
+ 
+ void T_SUB_IMM(ARM* cpu)

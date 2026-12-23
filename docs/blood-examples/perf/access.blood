@@ -1,0 +1,55 @@
+// What bounds and overflow checks survive in release code. Inspect with:
+//   blood profile perf.main --fn perf.r_ --asm
+namespace perf
+
+pub struct Flat { ram: [u8; 65536], regs: [u32; 16] }
+pub struct Heap { ram: Vec<u8> }
+
+@inline(never)
+pub fn r_arr_mask(m: Flat, a: u32) -> u8 { m.ram[(a & 0xFFFFu32).to_u64()] }
+
+@inline(never)
+pub fn r_arr_load32(m: Flat, a: u32) -> u32 { std.bytes.load_u32_le(m.ram, (a & 0xFFFCu32).to_u64()) }
+
+@inline(never)
+pub fn r_vec_mask(m: Heap, a: u32) -> u8 { m.ram[(a & 0xFFFFu32).to_u64()] }
+
+@inline(never)
+pub fn r_vec_load32(m: Heap, a: u32) -> u32 { std.bytes.load_u32_le(m.ram, (a & 0xFFFCu32).to_u64()) }
+
+@inline(never)
+pub fn r_vec_requires(m: Heap, a: u32) -> u32 requires m.ram.len() == 65536u64 {
+    std.bytes.load_u32_le(m.ram, (a & 0xFFFCu32).to_u64())
+}
+
+@inline(never)
+pub fn r_vec_two(m: Heap, a: u32) -> u32 {
+    if m.ram.len() != 65536u64 { return 0u32 }
+    let at: u64 = (a & 0xFFFCu32).to_u64()
+    std.bytes.load_u32_le(m.ram, at) ^ std.bytes.load_u32_le(m.ram, at ^ 4u64)
+}
+
+@inline(never)
+pub fn r_reg(m: Flat, n: u32) -> u32 { m.regs[(n & 15u32).to_u64()] }
+
+@inline(never)
+pub fn r_add_checked(a: u32, b: u32) -> u32 { a + b }
+
+@inline(never)
+pub fn r_add_wrap(a: u32, b: u32) -> u32 { a.wrapping_add(b) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let f: Flat = Flat { ram: [0u8; 65536], regs: [0u32; 16] }
+    let h: Heap = Heap { ram: std.bytes.Bytes.zeroed(65536).into_vec() }
+    let a: u32 = 0x1234u32.black_box()
+    let sum: u32 = r_arr_mask(f, a).to_u32()
+        .wrapping_add(r_arr_load32(f, a))
+        .wrapping_add(r_vec_mask(h, a).to_u32())
+        .wrapping_add(r_vec_load32(h, a))
+        .wrapping_add(r_vec_requires(h, a))
+        .wrapping_add(r_vec_two(h, a))
+        .wrapping_add(r_reg(f, a))
+        .wrapping_add(r_add_checked(a, a))
+        .wrapping_add(r_add_wrap(a, a))
+    std.sys.Stdio.write_out("$sum\n")?
+}

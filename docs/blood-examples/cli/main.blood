@@ -1,0 +1,35 @@
+namespace clidemo
+
+/// `run [--frames N] [--dump] ROM`
+@derive(cli.Command)
+pub struct Run {
+    @cli.Command(short: "n", help: "Frames to run", default: "60")
+    frames: u64,
+    @cli.Command(help: "Dump state at the end")
+    dump: bool,
+    @cli.Command(positional: true, help: "Input files")
+    files: Vec<str>,
+}
+
+fn go(r: Run) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("frames=${r.frames} dump=${r.dump} files=${r.files.len()}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        go(cli.parse<Run>(std.os.args())?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        u => cli.report(u),
+    }
+}
+
+test "parses flags" {
+    let r: Run = try {
+        cli.parse<Run>(["--frames", "3", "--dump", "a"])?
+    } catch {
+        cli.Usage { .. } => Run { frames: 0, dump: false, files: [] }
+    }
+    assert r.frames == 3 && r.dump && r.files.len() == 1
+}
