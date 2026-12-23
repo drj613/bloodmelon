@@ -1,0 +1,31 @@
+# frame keymask [touch x y]
+# Each line holds from its frame until the next line. Frame 0 is the first frame run.
+# keymask: melonDS key bits, active low (0 = pressed), 0xFFF = nothing pressed:
+#   bit 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L, 10 X, 11 Y
+# touch: bottom-screen pixel, x 0-255, y 0-191. A line without it releases the screen.
+0    0xFFF
+30   0xFEF              # Right
+90   0xFDF              # Left
+150  0xFFE              # A
+160  0xFFF
+180  0xFFD              # B
+190  0xFFF
+210  0xBFF              # X
+220  0xFFF
+240  0x7FF              # Y
+250  0xFFF
+270  0xFFF touch 40 60
+300  0xFFF
+330  0xFFF touch 128 96
+335  0xFFF touch 160 100
+340  0xFFF
+360  0xF6F              # Right + Down
+380  0xFBF              # Up
+420  0xEFF              # R
+430  0xDFF              # L
+440  0xFFF
+470  0xFEE              # Right + A
+480  0xFFF
+500  0xFFF touch 200 150
+520  0xFFD
+530  0xFFF

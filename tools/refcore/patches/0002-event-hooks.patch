@@ -1,0 +1,79 @@
+Reason: the event log needs IRQ requests, scheduler dispatch, IO writes and DMA starts, none of which the core reports. Observing only; compiled in the REFCORE_HOOKS build alone.
+
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -45,4 +45,5 @@
+ #include "ARMJIT.h"
+ #include "ARMJIT_Memory.h"
++#include "RefcoreHooks.h"
+ 
+ namespace melonDS
+@@ -856,4 +857,5 @@
+ 
+                 EventFunc func = evt.Funcs[evt.FuncID];
++                REFCORE_EVENT(Event_Scheduler, i, evt.FuncID, evt.Param, 0);
+                 func(evt.That, evt.Param);
+             }
+@@ -907,4 +909,5 @@
+ 
+                     EventFunc func = evt.Funcs[evt.FuncID];
++                    REFCORE_EVENT(Event_Scheduler, i, evt.FuncID, evt.Param, 0);
+                     func(evt.That, evt.Param);
+                 }
+@@ -1416,4 +1419,5 @@
+ void NDS::SetIRQ(u32 cpu, u32 irq)
+ {
++    REFCORE_EVENT(Event_IRQSet, cpu, irq, 0, 0);
+     IF[cpu] |= (1 << irq);
+     UpdateIRQ(cpu);
+@@ -3153,4 +3157,5 @@
+ void NDS::ARM9IOWrite8(u32 addr, u8 val)
+ {
++    REFCORE_EVENT(Event_IOWrite, 0<<8 | 8, addr, val, 0);
+     switch (addr)
+     {
+@@ -3272,4 +3277,5 @@
+ void NDS::ARM9IOWrite16(u32 addr, u16 val)
+ {
++    REFCORE_EVENT(Event_IOWrite, 0<<8 | 16, addr, val, 0);
+     switch (addr)
+     {
+@@ -3449,4 +3455,5 @@
+ void NDS::ARM9IOWrite32(u32 addr, u32 val)
+ {
++    REFCORE_EVENT(Event_IOWrite, 0<<8 | 32, addr, val, 0);
+     switch (addr)
+     {
+@@ -3845,4 +3852,5 @@
+ void NDS::ARM7IOWrite8(u32 addr, u8 val)
+ {
++    REFCORE_EVENT(Event_IOWrite, 1<<8 | 8, addr, val, 0);
+     switch (addr)
+     {
+@@ -3946,4 +3954,5 @@
+ void NDS::ARM7IOWrite16(u32 addr, u16 val)
+ {
++    REFCORE_EVENT(Event_IOWrite, 1<<8 | 16, addr, val, 0);
+     switch (addr)
+     {
+@@ -4094,4 +4103,5 @@
+ void NDS::ARM7IOWrite32(u32 addr, u32 val)
+ {
++    REFCORE_EVENT(Event_IOWrite, 1<<8 | 32, addr, val, 0);
+     switch (addr)
+     {
+--- a/src/DMA.cpp
++++ b/src/DMA.cpp
+@@ -25,4 +25,5 @@
+ #include "DMA_Timings.h"
+ #include "Platform.h"
++#include "RefcoreHooks.h"
+ 
+ namespace melonDS
+@@ -160,4 +161,6 @@
+     if (Running) return;
+ 
++    REFCORE_EVENT(Event_DMAStart, CPU<<8 | (Num&3), SrcAddr, DstAddr, Cnt);
++
+     if (!InProgress)
+     {

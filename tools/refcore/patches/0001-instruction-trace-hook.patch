@@ -1,0 +1,41 @@
+Reason: the per-instruction trace needs a call after each fetch, before execute, on both CPUs, and at IRQ entry. Observing only; compiled in the REFCORE_HOOKS build alone.
+
+--- a/src/ARM.cpp
++++ b/src/ARM.cpp
+@@ -29,4 +29,5 @@
+ #include "GPU.h"
+ #include "ARMJIT_Memory.h"
++#include "RefcoreHooks.h"
+ 
+ namespace melonDS
+@@ -530,4 +531,6 @@
+         return;
+ 
++    REFCORE_EVENT(Event_IRQTaken, Num, R[15], 0, 0);
++
+     u32 oldcpsr = CPSR;
+     CPSR &= ~0xFF;
+@@ -671,4 +674,5 @@
+ 
+                 // actually execute
++                REFCORE_INSN(this);
+                 u32 icode = (CurInstr >> 6) & 0x3FF;
+                 ARMInterpreter::THUMBInstrTable[icode](this);
+@@ -686,4 +690,5 @@
+ 
+                 // actually execute
++                REFCORE_INSN(this);
+                 if (CheckCondition(CurInstr >> 28))
+                 {
+@@ -809,4 +814,5 @@
+ 
+                 // actually execute
++                REFCORE_INSN(this);
+                 u32 icode = (CurInstr >> 6);
+                 ARMInterpreter::THUMBInstrTable[icode](this);
+@@ -824,4 +830,5 @@
+ 
+                 // actually execute
++                REFCORE_INSN(this);
+                 if (CheckCondition(CurInstr >> 28))
+                 {

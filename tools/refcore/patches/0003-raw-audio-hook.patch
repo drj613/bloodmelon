@@ -1,0 +1,16 @@
+Reason: the public audio API returns resampled output. Comparing two cores needs the mixer's own samples. Observing only; compiled in the REFCORE_HOOKS build alone.
+
+--- a/src/SPU.cpp
++++ b/src/SPU.cpp
+@@ -28,4 +28,5 @@
+ 
+ #include "blip-buf/blip_buf.h"
++#include "RefcoreHooks.h"
+ 
+ #define INTERNAL_SAMPLE_RATE 16756991.f
+@@ -1002,4 +1003,5 @@
+ 
+     BlipTimer += spucycles;
++    REFCORE_AUDIO(output[0], output[1]);
+ 
+     if (output[0] != OutputLastSamples[0])
