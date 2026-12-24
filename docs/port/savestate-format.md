@@ -860,7 +860,7 @@ What the failures after the header look like in practice:
 | the host's cartridge save file | the loaded save memory is written out on **every** successful load with a matching cartridge (`NDSCart/CartRetail.cpp:142-143`), replacing whatever the file held. A tool should print `savestate: loading replaced the contents of the cartridge save file` or make it optional |
 | microphone device | input buffer cleared; host recording started if the state has a client open, otherwise stopped (`Mic.cpp:62-86`) |
 | 2D video caches | VRAM copies zeroed and every block marked dirty; VRAM capture flags cleared; OAM and palette dirty flags set (`GPU.cpp:99-125`, `205-311`) |
-| 3D renderer | "frame identical to the last one" cleared (`GPU3D.cpp:544`); the threaded renderer is stopped, restarted and renders again (`GPU_Soft.cpp:73-85`) |
+| 3D renderer | "frame identical to the last one" cleared (`GPU3D.cpp:544`), but recomputed at the next `VBlank` while both 3D engines are on (`GPU3D.cpp:2425-2475`); the threaded renderer is stopped, restarted and renders again (`GPU_Soft.cpp:73-85`) |
 
 ## Recomputed after a load
 
@@ -930,9 +930,10 @@ memory mapped under the harness.
 
 Saving reads the machine, with these exceptions: the "3D frame identical" flag is cleared, the
 VRAM capture flags are zeroed, and the threaded renderer is synchronised and then renders again
-(`GPU.cpp:205-311`, `GPU3D.cpp:544`). With the unthreaded software renderer the only effect is one
-forced 3D re-render of the same scene (*inferred*: shadow stencil carry could differ). The
-cartridge save file is not written.
+(`GPU.cpp:205-311`, `GPU3D.cpp:544`). With the unthreaded software renderer and both 3D engines on,
+clearing the flag has no effect: `GPU3D::VBlank` recomputes it at line 192, before the renderer reads
+it at line 215 (`GPU3D.cpp:2425-2475`). The cleared flag survives, and forces one 3D re-render of the
+same scene, only if a 3D engine is off at that VBlank. The cartridge save file is not written.
 
 ## Writing a byte-identical state
 
