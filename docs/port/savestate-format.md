@@ -215,6 +215,10 @@ to it.
 | 0xA0 | u32[2] | 8 | NextInstr | prefetch |
 | 0xA8 | u32 | 4 | ExceptionBase |  |
 
+The banks are stored as the core keeps them: a mode change swaps `R` with the bank, so the bank of
+the mode in `CPSR` holds the user-mode r13/r14 (r8-r14 for FIQ), not that mode's own values
+(`ARM.cpp:448-525`). The SPSR word is not swapped.
+
 `ARM7` follows `CP15` in the file; `CP15` is the second half of the ARM9's save routine
 (`ARM.cpp:272-276`).
 
@@ -866,7 +870,7 @@ What the failures after the header look like in practice:
 | slot-2 open-bus value | `ExMemCnt` | `NDS.cpp:1361-1397` |
 | protection unit maps, TCM sizes and bases, per-page timings | CP15 registers | `CP15.cpp:97-147` |
 | instruction fetch pointer and region | ARM `R15` | `ARM.cpp:254-268` |
-| banked register reserved bits | forced `SPSR \|= 0x10` | `ARM.cpp:248-252` |
+| mode bit 4 of `CPSR` and of the five saved SPSRs | forced to 1 | `ARM.cpp:247-252` |
 | VRAM mapping pointer tables | `VRAMMap_*` | `GPU.cpp:276-298` |
 | `ScreenSwap`, 2D engine enables, 3D geometry and rendering enables | POWCNT1; the file's `ScreenSwap` is discarded | `GPU.cpp:1048-1063` |
 | SPU mute | POWCNT2 bit 0 | `SPU.cpp:291-294` |
@@ -891,7 +895,7 @@ frames. The counts in the last column are over 123 sample states from one title.
 | 2 | CPU interrupt request line (`IRQ`); `UpdateIRQ` is not called | `ARM.cpp:212-270`, `NDS.cpp:1400` | the state has `IME&1` and `IE&IF` set: not raised until the next interrupt register activity. Or the machine's line is set and the state's is not: a spurious interrupt if CPSR.I is clear | clear | previous line | line would be set: 0 of 123, either CPU |
 | 3 | ARM9 code cycle cost `RegionCodeCycles`, computed from the pre-load protection unit because CP15 loads afterwards | `ARM.cpp:257`, `272-276` | the code page at `R15` differs in cacheability; lasts until the next jump | from direct-boot CP15 | from previous CP15 | not counted |
 | 3a | ARM7 `CodeCycles` is rebuilt as `R15 >> 15`, which the live core sets only on jumps | `ARM.cpp:265-267` | execution crossed a 32 KiB boundary without a jump | recomputed | recomputed | not counted |
-| 4 | `DataCycles`, `DataRegion` | not saved | only block transfers with an empty register list, which charge the previous value | 0 | previous | not counted |
+| 4 | `DataCycles`, `DataRegion` | not saved | block transfers with an empty register list, and accesses that end in a data abort; both charge the previous value | 0 | previous | not counted |
 | 5 | CP15 trace process id | `CP15.cpp:648`, `770` | the game reads it back | 0 | previous | not counted |
 | 6 | divide and square root operands and results | `NDS.cpp:631-774` (only the control words) | a result is read without a new write, or a state is taken mid-operation | melonDS leaves them uninitialised; the harness zeroes them | previous | operation pending: 0 of 123 |
 | 7 | key state (`KeyInput`) and lid bit | `NDS.cpp:721` | until the frontend sets keys (every frame); the old value is the "previous" one for the keypad interrupt | all released | previous | - |
@@ -914,7 +918,8 @@ everything that affects emulation.
 
 One effect runs the other way. A live write to the CP15 protection registers updates only the
 regions whose bits changed (`CP15.cpp:468-565`), so a changed low-priority region overwrites an
-overlapping higher one until a region register is written. A load rebuilds all regions in priority
+overlapping higher one until a region register is written, or until a control register write changes
+bits 0, 2 or 12, which also re-applies all regions (`CP15.cpp:457-460`). A load rebuilds all regions in priority
 order (`CP15.cpp:97-101`). A port that must match has to implement both behaviours.
 
 A port that reproduces the reference has to choose which column it reproduces. Item 1 is the one
