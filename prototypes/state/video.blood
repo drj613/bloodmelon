@@ -1,0 +1,521 @@
+/// `GPUG` (video memory and LCD state), `GP2A`/`GP2B` (2D engines) and `GP3D` (3D engine).
+namespace savestate;
+
+pub const PALETTE_LEN: u64 = 0x800
+pub const OAM_LEN: u64 = 0x800
+pub const VERTEX_COUNT: u64 = 12288
+pub const POLYGON_COUNT: u64 = 4096
+
+pub fn vram_len(bank: u64) -> u64 {
+    match bank {
+        0u64 | 1u64 | 2u64 | 3u64 => 0x2_0000u64,
+        4u64 => 0x1_0000u64,
+        5u64 | 6u64 => 0x4000u64,
+        7u64 => 0x8000u64,
+        _ => 0x4000u64,
+    }
+}
+
+pub struct Lcd {
+    screens_enabled: u8 = 0,
+    screen_swap: u8 = 0,
+    vcount: u16 = 0,
+    vcount_override: u8 = 0,
+    next_vcount: u16 = 0,
+    total_scanlines: u16 = 0,
+    disp_stat: [u16; 2] = [0u16; 2],
+    vmatch: [u16; 2] = [0u16; 2],
+    disp_fifo: [u16; 16] = [0u16; 16],
+    disp_fifo_read_ptr: u8 = 0,
+    disp_fifo_write_ptr: u8 = 0,
+    disp_fifo_buffer: [u16; 256] = [0u16; 256],
+    master_brightness_a: u16 = 0,
+    master_brightness_b: u16 = 0,
+    capture_cnt: u32 = 0,
+    capture_enable: u8 = 0,
+    vramcnt: [u8; 9] = [0u8; 9],
+    vramstat: u8 = 0,
+    map_lcdc: u32 = 0,
+    map_abg: [u32; 32] = [0u32; 32],
+    map_aobj: [u32; 16] = [0u32; 16],
+    map_bbg: [u32; 8] = [0u32; 8],
+    map_bobj: [u32; 8] = [0u32; 8],
+    map_abg_ext_pal: [u32; 4] = [0u32; 4],
+    map_aobj_ext_pal: u32 = 0,
+    map_bbg_ext_pal: [u32; 4] = [0u32; 4],
+    map_bobj_ext_pal: u32 = 0,
+    map_texture: [u32; 4] = [0u32; 4],
+    map_tex_pal: [u32; 8] = [0u32; 8],
+    map_arm7: [u32; 2] = [0u32; 2],
+}
+
+pub struct Engine2d {
+    disp_cnt: u32 = 0,
+    disp_cnt_latch: [u32; 3] = [0u32; 3],
+    layer_enable: u8 = 0,
+    obj_enable: u8 = 0,
+    forced_blank: u8 = 0,
+    bg_cnt: [u16; 4] = [0u16; 4],
+    bg_xpos: [u16; 4] = [0u16; 4],
+    bg_ypos: [u16; 4] = [0u16; 4],
+    bg_xref: [i32; 2] = [0i32; 2],
+    bg_yref: [i32; 2] = [0i32; 2],
+    bg_xref_internal: [i32; 2] = [0i32; 2],
+    bg_yref_internal: [i32; 2] = [0i32; 2],
+    bg_xref_reload: [i32; 2] = [0i32; 2],
+    bg_yref_reload: [i32; 2] = [0i32; 2],
+    bg_rot_a: [i16; 2] = [0i16; 2],
+    bg_rot_b: [i16; 2] = [0i16; 2],
+    bg_rot_c: [i16; 2] = [0i16; 2],
+    bg_rot_d: [i16; 2] = [0i16; 2],
+    win0_coords: [u8; 4] = [0u8; 4],
+    win1_coords: [u8; 4] = [0u8; 4],
+    win_cnt: [u8; 4] = [0u8; 4],
+    bg_mosaic_size: [u8; 2] = [0u8; 2],
+    obj_mosaic_size: [u8; 2] = [0u8; 2],
+    bg_mosaic_y: u8 = 0,
+    bg_mosaic_ymax: u8 = 0,
+    obj_mosaic_y: u8 = 0,
+    bg_mosaic_latch: u8 = 0,
+    obj_mosaic_latch: u8 = 0,
+    bg_mosaic_line: u32 = 0,
+    obj_mosaic_line: u32 = 0,
+    blend_cnt: u16 = 0,
+    blend_alpha: u16 = 0,
+    eva: u8 = 0,
+    evb: u8 = 0,
+    evy: u8 = 0,
+    win0_active: u8 = 0,
+    win1_active: u8 = 0,
+}
+
+/// A 3D command entry. melonDS saves its three padding bytes unset.
+@derive(Copy)
+pub struct GxEntry {
+    param: u32 = 0,
+    command: u8 = 0,
+    pad: [u8; 3] = [0u8; 3],
+}
+
+@derive(Copy)
+pub struct Vertex {
+    position: [i32; 4] = [0i32; 4],
+    color: [i32; 3] = [0i32; 3],
+    tex_coords: [i16; 2] = [0i16; 2],
+    clipped: u32 = 0,
+    final_position: [i32; 2] = [0i32; 2],
+    final_color: [i32; 3] = [0i32; 3],
+    hires_position: [i32; 2] = [0i32; 2],
+}
+
+/// Polygons refer to vertices by index into vertex RAM, never by pointer.
+@derive(Copy)
+pub struct Polygon {
+    vertices: [u32; 10] = [0u32; 10],
+    num_vertices: u32 = 0,
+    final_z: [i32; 10] = [0i32; 10],
+    final_w: [i32; 10] = [0i32; 10],
+    wbuffer: u32 = 0,
+    attr: u32 = 0,
+    tex_param: u32 = 0,
+    tex_palette: u32 = 0,
+    facing_view: u32 = 0,
+    translucent: u32 = 0,
+    is_shadow_mask: u32 = 0,
+    is_shadow: u32 = 0,
+    kind: i32 = 0,
+    vtop: u32 = 0,
+    vbottom: u32 = 0,
+    ytop: i32 = 0,
+    ybottom: i32 = 0,
+    xtop: i32 = 0,
+    xbottom: i32 = 0,
+    sort_key: u32 = 0,
+}
+
+pub struct CmdFifo {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [GxEntry; 256],
+}
+
+pub struct CmdPipe {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [GxEntry; 4],
+}
+
+pub struct CmdStall {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [GxEntry; 64],
+}
+
+pub struct Gx {
+    cmd_fifo: CmdFifo,
+    cmd_pipe: CmdPipe,
+    num_commands: u32 = 0,
+    cur_command: u32 = 0,
+    param_count: u32 = 0,
+    total_params: u32 = 0,
+    num_push_pop_commands: u32 = 0,
+    num_test_commands: u32 = 0,
+    disp_cnt: u32 = 0,
+    alpha_ref_val: u8 = 0,
+    alpha_ref: u8 = 0,
+    toon_table: [u16; 32] = [0u16; 32],
+    edge_table: [u16; 8] = [0u16; 8],
+    fog_color: u32 = 0,
+    fog_offset: u32 = 0,
+    fog_density_table: [u8; 32] = [0u8; 32],
+    clear_attr1: u32 = 0,
+    clear_attr2: u32 = 0,
+    render_disp_cnt: u32 = 0,
+    render_alpha_ref: u8 = 0,
+    render_toon_table: [u16; 32] = [0u16; 32],
+    render_edge_table: [u16; 8] = [0u16; 8],
+    render_fog_color: u32 = 0,
+    render_fog_offset: u32 = 0,
+    render_fog_shift: u32 = 0,
+    render_fog_density_table: [u8; 34] = [0u8; 34],
+    render_clear_attr1: u32 = 0,
+    render_clear_attr2: u32 = 0,
+    render_xpos: u16 = 0,
+    zero_dot_wlimit: u32 = 0,
+    gxstat: u32 = 0,
+    exec_params: [u32; 32] = [0u32; 32],
+    exec_param_count: u32 = 0,
+    cycle_count: i32 = 0,
+    timestamp: u64 = 0,
+    matrix_mode: u32 = 0,
+    proj_matrix: [i32; 16] = [0i32; 16],
+    pos_matrix: [i32; 16] = [0i32; 16],
+    vec_matrix: [i32; 16] = [0i32; 16],
+    tex_matrix: [i32; 16] = [0i32; 16],
+    proj_matrix_stack: [i32; 16] = [0i32; 16],
+    pos_matrix_stack: [i32; 512] = [0i32; 512],
+    vec_matrix_stack: [i32; 512] = [0i32; 512],
+    tex_matrix_stack: [i32; 16] = [0i32; 16],
+    proj_matrix_stack_pointer: i32 = 0,
+    pos_matrix_stack_pointer: i32 = 0,
+    tex_matrix_stack_pointer: i32 = 0,
+    viewport: [u32; 6] = [0u32; 6],
+    pos_test_result: [i32; 4] = [0i32; 4],
+    vec_test_result: [i16; 3] = [0i16; 3],
+    vertex_num: u32 = 0,
+    vertex_num_in_poly: u32 = 0,
+    num_consecutive_polygons: u32 = 0,
+    temp_vertex_buffer: [Vertex; 4],
+    last_strip_polygon: u32 = 0,
+    cur_ram_bank: u32 = 0,
+    num_vertices: u32 = 0,
+    num_polygons: u32 = 0,
+    num_opaque_polygons: u32 = 0,
+    flush_request: u32 = 0,
+    flush_attributes: u32 = 0,
+    cmd_stall: CmdStall,
+    vertex_pipeline: i32 = 0,
+    normal_pipeline: i32 = 0,
+    polygon_pipeline: i32 = 0,
+    vertex_slot_counter: i32 = 0,
+    vertex_slots_free: u32 = 0,
+    render_num_polygons: u32 = 0,
+    render_polygon_ram: [u32; 2048] = [0u32; 2048],
+    cur_vertex: [i16; 3] = [0i16; 3],
+    vertex_color: [u8; 3] = [0u8; 3],
+    tex_coords: [i16; 2] = [0i16; 2],
+    raw_tex_coords: [i16; 2] = [0i16; 2],
+    normal: [i16; 3] = [0i16; 3],
+    light_direction: [i16; 12] = [0i16; 12],
+    light_color: [u8; 12] = [0u8; 12],
+    mat_diffuse: [u8; 3] = [0u8; 3],
+    mat_ambient: [u8; 3] = [0u8; 3],
+    mat_specular: [u8; 3] = [0u8; 3],
+    mat_emission: [u8; 3] = [0u8; 3],
+    use_shininess_table: u32 = 0,
+    shininess_table: [u8; 128] = [0u8; 128],
+    abort_frame: u32 = 0,
+    geometry_enabled: u32 = 0,
+    rendering_enabled: u32 = 0,
+    polygon_mode: u32 = 0,
+    polygon_attr: u32 = 0,
+    cur_polygon_attr: u32 = 0,
+    tex_param: u32 = 0,
+    tex_palette: u32 = 0,
+}
+
+pub fn Gx.new() -> Gx {
+    Gx {
+        cmd_fifo: CmdFifo { entries: [GxEntry {}; 256] },
+        cmd_pipe: CmdPipe { entries: [GxEntry {}; 4] },
+        temp_vertex_buffer: [Vertex {}; 4],
+        cmd_stall: CmdStall { entries: [GxEntry {}; 64] },
+    }
+}
+
+pub fn walk_gpug(
+    mut c: Codec,
+    mut l: Lcd,
+    mut palette: [u8],
+    mut oam: [u8],
+    mut vram: [Vec<u8>; 9],
+) {
+    c.b8("ScreensEnabled", mut l.screens_enabled)
+    c.b8("ScreenSwap", mut l.screen_swap)
+    let _ = c.u16("VCount", mut l.vcount)
+    c.b8("VCountOverride", mut l.vcount_override)
+    let _ = c.u16("NextVCount", mut l.next_vcount)
+    let _ = c.u16("TotalScanlines", mut l.total_scanlines)
+    c.u16s("DispStat", mut l.disp_stat)
+    c.u16s("VMatch", mut l.vmatch)
+    c.u16s("DispFIFO", mut l.disp_fifo)
+    let _ = c.u8("DispFIFOReadPtr", mut l.disp_fifo_read_ptr)
+    let _ = c.u8("DispFIFOWritePtr", mut l.disp_fifo_write_ptr)
+    c.u16s("DispFIFOBuffer", mut l.disp_fifo_buffer)
+    let _ = c.u16("MasterBrightnessA", mut l.master_brightness_a)
+    let _ = c.u16("MasterBrightnessB", mut l.master_brightness_b)
+    let _ = c.u32("CaptureCnt", mut l.capture_cnt)
+    c.b8("CaptureEnable", mut l.capture_enable)
+    c.u8s("Palette", mut palette)
+    c.u8s("OAM", mut oam)
+    c.u8s("VRAM_A", mut vram[0])
+    c.u8s("VRAM_B", mut vram[1])
+    c.u8s("VRAM_C", mut vram[2])
+    c.u8s("VRAM_D", mut vram[3])
+    c.u8s("VRAM_E", mut vram[4])
+    c.u8s("VRAM_F", mut vram[5])
+    c.u8s("VRAM_G", mut vram[6])
+    c.u8s("VRAM_H", mut vram[7])
+    c.u8s("VRAM_I", mut vram[8])
+    c.u8s("VRAMCNT", mut l.vramcnt)
+    let _ = c.u8("VRAMSTAT", mut l.vramstat)
+    let _ = c.u32("VRAMMap_LCDC", mut l.map_lcdc)
+    c.u32s("VRAMMap_ABG", mut l.map_abg)
+    c.u32s("VRAMMap_AOBJ", mut l.map_aobj)
+    c.u32s("VRAMMap_BBG", mut l.map_bbg)
+    c.u32s("VRAMMap_BOBJ", mut l.map_bobj)
+    c.u32s("VRAMMap_ABGExtPal", mut l.map_abg_ext_pal)
+    let _ = c.u32("VRAMMap_AOBJExtPal", mut l.map_aobj_ext_pal)
+    c.u32s("VRAMMap_BBGExtPal", mut l.map_bbg_ext_pal)
+    let _ = c.u32("VRAMMap_BOBJExtPal", mut l.map_bobj_ext_pal)
+    c.u32s("VRAMMap_Texture", mut l.map_texture)
+    c.u32s("VRAMMap_TexPal", mut l.map_tex_pal)
+    c.u32s("VRAMMap_ARM7", mut l.map_arm7)
+}
+
+pub fn walk_gp2(mut c: Codec, mut e: Engine2d) {
+    let _ = c.u32("DispCnt", mut e.disp_cnt)
+    c.u32s("DispCntLatch", mut e.disp_cnt_latch)
+    let _ = c.u8("LayerEnable", mut e.layer_enable)
+    let _ = c.u8("OBJEnable", mut e.obj_enable)
+    let _ = c.u8("ForcedBlank", mut e.forced_blank)
+    c.u16s("BGCnt", mut e.bg_cnt)
+    c.u16s("BGXPos", mut e.bg_xpos)
+    c.u16s("BGYPos", mut e.bg_ypos)
+    c.i32s("BGXRef", mut e.bg_xref)
+    c.i32s("BGYRef", mut e.bg_yref)
+    c.i32s("BGXRefInternal", mut e.bg_xref_internal)
+    c.i32s("BGYRefInternal", mut e.bg_yref_internal)
+    c.i32s("BGXRefReload", mut e.bg_xref_reload)
+    c.i32s("BGYRefReload", mut e.bg_yref_reload)
+    c.i16s("BGRotA", mut e.bg_rot_a)
+    c.i16s("BGRotB", mut e.bg_rot_b)
+    c.i16s("BGRotC", mut e.bg_rot_c)
+    c.i16s("BGRotD", mut e.bg_rot_d)
+    c.u8s("Win0Coords", mut e.win0_coords)
+    c.u8s("Win1Coords", mut e.win1_coords)
+    c.u8s("WinCnt", mut e.win_cnt)
+    c.u8s("BGMosaicSize", mut e.bg_mosaic_size)
+    c.u8s("OBJMosaicSize", mut e.obj_mosaic_size)
+    let _ = c.u8("BGMosaicY", mut e.bg_mosaic_y)
+    let _ = c.u8("BGMosaicYMax", mut e.bg_mosaic_ymax)
+    let _ = c.u8("OBJMosaicY", mut e.obj_mosaic_y)
+    c.b8("BGMosaicLatch", mut e.bg_mosaic_latch)
+    c.b8("OBJMosaicLatch", mut e.obj_mosaic_latch)
+    let _ = c.u32("BGMosaicLine", mut e.bg_mosaic_line)
+    let _ = c.u32("OBJMosaicLine", mut e.obj_mosaic_line)
+    let _ = c.u16("BlendCnt", mut e.blend_cnt)
+    let _ = c.u16("BlendAlpha", mut e.blend_alpha)
+    let _ = c.u8("EVA", mut e.eva)
+    let _ = c.u8("EVB", mut e.evb)
+    let _ = c.u8("EVY", mut e.evy)
+    let _ = c.u8("Win0Active", mut e.win0_active)
+    let _ = c.u8("Win1Active", mut e.win1_active)
+}
+
+fn walk_gx_entry(mut c: Codec, mut e: GxEntry) {
+    let _ = c.u32("Param", mut e.param)
+    let _ = c.u8("Command", mut e.command)
+    c.pad("pad", mut e.pad)
+}
+
+fn walk_gx_entries(mut c: Codec, mut entries: [GxEntry]) {
+    for i in 0..entries.len() {
+        let m: u64 = c.enter("Entries", i)
+        walk_gx_entry(mut c, mut entries[i])
+        c.leave(m)
+    }
+}
+
+fn walk_vertex(mut c: Codec, mut v: Vertex) {
+    c.i32s("Position", mut v.position)
+    c.i32s("Color", mut v.color)
+    c.i16s("TexCoords", mut v.tex_coords)
+    c.b32("Clipped", mut v.clipped)
+    c.i32s("FinalPosition", mut v.final_position)
+    c.i32s("FinalColor", mut v.final_color)
+    c.i32s("HiresPosition", mut v.hires_position)
+}
+
+fn walk_polygon(mut c: Codec, mut p: Polygon) {
+    c.u32s_index("Vertices", mut p.vertices, VERTEX_COUNT.to_u32())
+    c.u32_max("NumVertices", mut p.num_vertices, 10u32)
+    c.i32s("FinalZ", mut p.final_z)
+    c.i32s("FinalW", mut p.final_w)
+    c.b32("WBuffer", mut p.wbuffer)
+    let _ = c.u32("Attr", mut p.attr)
+    let _ = c.u32("TexParam", mut p.tex_param)
+    let _ = c.u32("TexPalette", mut p.tex_palette)
+    c.b32("FacingView", mut p.facing_view)
+    c.b32("Translucent", mut p.translucent)
+    c.b32("IsShadowMask", mut p.is_shadow_mask)
+    c.b32("IsShadow", mut p.is_shadow)
+    c.i32("Type", mut p.kind)
+    let _ = c.u32("VTop", mut p.vtop)
+    let _ = c.u32("VBottom", mut p.vbottom)
+    c.i32("YTop", mut p.ytop)
+    c.i32("YBottom", mut p.ybottom)
+    c.i32("XTop", mut p.xtop)
+    c.i32("XBottom", mut p.xbottom)
+    let _ = c.u32("SortKey", mut p.sort_key)
+}
+
+pub fn walk_gp3d(
+    mut c: Codec,
+    mut g: Gx,
+    mut vertex_ram: [Vertex],
+    mut polygon_ram: [Polygon],
+) {
+    let m: u64 = c.enter_group("CmdFIFO")
+    c.u32_max("NumOccupied", mut g.cmd_fifo.num_occupied, 256u32)
+    c.u32_max("ReadPos", mut g.cmd_fifo.read_pos, 255u32)
+    c.u32_max("WritePos", mut g.cmd_fifo.write_pos, 255u32)
+    walk_gx_entries(mut c, mut g.cmd_fifo.entries)
+    c.leave(m)
+    let m2: u64 = c.enter_group("CmdPIPE")
+    c.u32_max("NumOccupied", mut g.cmd_pipe.num_occupied, 4u32)
+    c.u32_max("ReadPos", mut g.cmd_pipe.read_pos, 3u32)
+    c.u32_max("WritePos", mut g.cmd_pipe.write_pos, 3u32)
+    walk_gx_entries(mut c, mut g.cmd_pipe.entries)
+    c.leave(m2)
+    let _ = c.u32("NumCommands", mut g.num_commands)
+    let _ = c.u32("CurCommand", mut g.cur_command)
+    let _ = c.u32("ParamCount", mut g.param_count)
+    let _ = c.u32("TotalParams", mut g.total_params)
+    let _ = c.u32("NumPushPopCommands", mut g.num_push_pop_commands)
+    let _ = c.u32("NumTestCommands", mut g.num_test_commands)
+    let _ = c.u32("DispCnt", mut g.disp_cnt)
+    let _ = c.u8("AlphaRefVal", mut g.alpha_ref_val)
+    let _ = c.u8("AlphaRef", mut g.alpha_ref)
+    c.u16s("ToonTable", mut g.toon_table)
+    c.u16s("EdgeTable", mut g.edge_table)
+    let _ = c.u32("FogColor", mut g.fog_color)
+    let _ = c.u32("FogOffset", mut g.fog_offset)
+    c.u8s("FogDensityTable", mut g.fog_density_table)
+    let _ = c.u32("ClearAttr1", mut g.clear_attr1)
+    let _ = c.u32("ClearAttr2", mut g.clear_attr2)
+    let _ = c.u32("RenderDispCnt", mut g.render_disp_cnt)
+    let _ = c.u8("RenderAlphaRef", mut g.render_alpha_ref)
+    c.u16s("RenderToonTable", mut g.render_toon_table)
+    c.u16s("RenderEdgeTable", mut g.render_edge_table)
+    let _ = c.u32("RenderFogColor", mut g.render_fog_color)
+    let _ = c.u32("RenderFogOffset", mut g.render_fog_offset)
+    let _ = c.u32("RenderFogShift", mut g.render_fog_shift)
+    c.u8s("RenderFogDensityTable", mut g.render_fog_density_table)
+    let _ = c.u32("RenderClearAttr1", mut g.render_clear_attr1)
+    let _ = c.u32("RenderClearAttr2", mut g.render_clear_attr2)
+    let _ = c.u16("RenderXPos", mut g.render_xpos)
+    let _ = c.u32("ZeroDotWLimit", mut g.zero_dot_wlimit)
+    let _ = c.u32("GXStat", mut g.gxstat)
+    c.u32s("ExecParams", mut g.exec_params)
+    c.u32_max("ExecParamCount", mut g.exec_param_count, 32u32)
+    c.i32("CycleCount", mut g.cycle_count)
+    let _ = c.u64("Timestamp", mut g.timestamp)
+    let _ = c.u32("MatrixMode", mut g.matrix_mode)
+    c.i32s("ProjMatrix", mut g.proj_matrix)
+    c.i32s("PosMatrix", mut g.pos_matrix)
+    c.i32s("VecMatrix", mut g.vec_matrix)
+    c.i32s("TexMatrix", mut g.tex_matrix)
+    c.i32s("ProjMatrixStack", mut g.proj_matrix_stack)
+    c.i32s("PosMatrixStack", mut g.pos_matrix_stack)
+    c.i32s("VecMatrixStack", mut g.vec_matrix_stack)
+    c.i32s("TexMatrixStack", mut g.tex_matrix_stack)
+    c.i32("ProjMatrixStackPointer", mut g.proj_matrix_stack_pointer)
+    c.i32("PosMatrixStackPointer", mut g.pos_matrix_stack_pointer)
+    c.i32("TexMatrixStackPointer", mut g.tex_matrix_stack_pointer)
+    c.u32s("Viewport", mut g.viewport)
+    c.i32s("PosTestResult", mut g.pos_test_result)
+    c.i16s("VecTestResult", mut g.vec_test_result)
+    let _ = c.u32("VertexNum", mut g.vertex_num)
+    let _ = c.u32("VertexNumInPoly", mut g.vertex_num_in_poly)
+    let _ = c.u32("NumConsecutivePolygons", mut g.num_consecutive_polygons)
+    for i in 0..g.temp_vertex_buffer.len() {
+        let t: u64 = c.enter("TempVertexBuffer", i)
+        walk_vertex(mut c, mut g.temp_vertex_buffer[i])
+        c.leave(t)
+    }
+    c.u32_index("LastStripPolygon", mut g.last_strip_polygon, POLYGON_COUNT.to_u32())
+    c.u32_max("CurRAMBank", mut g.cur_ram_bank, 1u32)
+    c.u32_max("NumVertices", mut g.num_vertices, 6144u32)
+    c.u32_max("NumPolygons", mut g.num_polygons, 2048u32)
+    c.u32_max("NumOpaquePolygons", mut g.num_opaque_polygons, 2048u32)
+    let _ = c.u32("FlushRequest", mut g.flush_request)
+    let _ = c.u32("FlushAttributes", mut g.flush_attributes)
+    for i in 0..vertex_ram.len() {
+        let t: u64 = c.enter("VertexRAM", i)
+        walk_vertex(mut c, mut vertex_ram[i])
+        c.leave(t)
+    }
+    for i in 0..polygon_ram.len() {
+        let t: u64 = c.enter("PolygonRAM", i)
+        walk_polygon(mut c, mut polygon_ram[i])
+        c.leave(t)
+    }
+    let m3: u64 = c.enter_group("CmdStallQueue")
+    c.u32_max("NumOccupied", mut g.cmd_stall.num_occupied, 64u32)
+    c.u32_max("ReadPos", mut g.cmd_stall.read_pos, 63u32)
+    c.u32_max("WritePos", mut g.cmd_stall.write_pos, 63u32)
+    walk_gx_entries(mut c, mut g.cmd_stall.entries)
+    c.leave(m3)
+    c.i32("VertexPipeline", mut g.vertex_pipeline)
+    c.i32("NormalPipeline", mut g.normal_pipeline)
+    c.i32("PolygonPipeline", mut g.polygon_pipeline)
+    c.i32("VertexSlotCounter", mut g.vertex_slot_counter)
+    let _ = c.u32("VertexSlotsFree", mut g.vertex_slots_free)
+    c.u32_max("RenderNumPolygons", mut g.render_num_polygons, 2048u32)
+    c.u32s_index("RenderPolygonRAM", mut g.render_polygon_ram, POLYGON_COUNT.to_u32())
+    c.i16s("CurVertex", mut g.cur_vertex)
+    c.u8s("VertexColor", mut g.vertex_color)
+    c.i16s("TexCoords", mut g.tex_coords)
+    c.i16s("RawTexCoords", mut g.raw_tex_coords)
+    c.i16s("Normal", mut g.normal)
+    c.i16s("LightDirection", mut g.light_direction)
+    c.u8s("LightColor", mut g.light_color)
+    c.u8s("MatDiffuse", mut g.mat_diffuse)
+    c.u8s("MatAmbient", mut g.mat_ambient)
+    c.u8s("MatSpecular", mut g.mat_specular)
+    c.u8s("MatEmission", mut g.mat_emission)
+    c.b32("UseShininessTable", mut g.use_shininess_table)
+    c.u8s("ShininessTable", mut g.shininess_table)
+    c.b32("AbortFrame", mut g.abort_frame)
+    c.b32("GeometryEnabled", mut g.geometry_enabled)
+    c.b32("RenderingEnabled", mut g.rendering_enabled)
+    let _ = c.u32("PolygonMode", mut g.polygon_mode)
+    let _ = c.u32("PolygonAttr", mut g.polygon_attr)
+    let _ = c.u32("CurPolygonAttr", mut g.cur_polygon_attr)
+    let _ = c.u32("TexParam", mut g.tex_param)
+    let _ = c.u32("TexPalette", mut g.tex_palette)
+}

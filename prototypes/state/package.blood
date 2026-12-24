@@ -1,0 +1,6 @@
+Package {
+    name: "savestate"
+    version: "0.1.0"
+    entry: "savestate.main"
+    ffi: Ffi { symbols: ["syscall", "read"] }
+}

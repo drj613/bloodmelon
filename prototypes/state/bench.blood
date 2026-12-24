@@ -1,0 +1,353 @@
+/// `savestate bench FILE`: load, save and snapshot cost, and what a hot loop pays to reach main
+/// RAM and registers through this layout. `savestate resident N FILE`: memory.
+namespace savestate;
+
+pub extern service Perf {
+    fn open(nr: i64, @ptr attr: [u64], pid: i32, cpu: i32, group: i32, flags: u64) -> i64 = "syscall";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+}
+
+/// A user-space instruction counter for this process (`perf_event_open`, x86-64).
+fn instruction_counter() -> i32 needs { Perf } {
+    let attr: [u64; 16] = [0u64; 16]
+    attr[0] = 128u64 << 32u64
+    attr[1] = 1u64
+    attr[5] = (1u64 << 5u64) | (1u64 << 6u64)
+    Perf.open(298i64, attr, 0i32, -1i32, -1i32, 0u64).to_i32()
+}
+
+fn count(fd: i32) -> u64 needs { Perf } {
+    let v: [u64; 1] = [0u64]
+    let _ = Perf.read(fd, mut v, 8u64)
+    v[0]
+}
+
+/// Times and instruction counts of repeated runs of one operation.
+struct Runs { ns: Vec<u64>, ins: Vec<u64> }
+
+fn Runs.new() -> Runs { Runs { ns: Vec.new(), ins: Vec.new() } }
+
+fn Runs.report(mut r: Runs, name: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    r.ns.sort()
+    r.ins.sort()
+    let n: u64 = r.ns.len()
+    say("$name\tmin ${r.ns[0] / 1000u64} us\tmedian ${r.ns[n / 2u64] / 1000u64} us\t${r.ins[n / 2u64]} instructions\t($n runs)")?
+}
+
+fn resident_kib() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data: Vec<u8> = std.sys.Fs.read("/proc/self/status")?
+    let text: str = std.text.from_utf8_lossy(data.view_of())
+    for line in text.split("\n") {
+        if line.starts_with("VmRSS:") {
+            let v: u64 = 0
+            for i in 0..line.len() {
+                let b: u8 = line.byte(i)
+                if b >= 48u8 && b <= 57u8 { v = v * 10u64 + (b - 48u8).to_u64() }
+            }
+            return v
+        }
+    }
+    0u64
+}
+
+/// `savestate resident N FILE`: resident memory of a process holding N loaded consoles.
+fn resident(k: u64, path: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, LoadError } {
+    let consoles: Vec<Console> = Vec.new()
+    for _ in 0..k {
+        let n: Console = Console.new()
+        let _ = load_file(mut n, path)?
+        consoles.push(move n)
+    }
+    let kib: u64 = resident_kib()?
+    let sum: u64 = 0
+    for i in 0..consoles.len() { sum += consoles[i].mem.main_ram[0].to_u64() }
+    say("$k console(s): VmRSS $kib KiB (check ${sum.black_box()})")?
+}
+
+// Hot loops. Each iteration of a memory loop is one load and one store at a scattered address;
+// each iteration of a register loop is two register reads and one write; a step is one fetch,
+// two register reads, one register write, one store and the program counter.
+
+const RAM_MASK: u64 = 0x3F_FFF8
+
+fn scatter(k: u64) -> u64 { k.wrapping_mul(0x9E37_79B1u64) }
+
+@inline(never) @overflow(wrap)
+fn mem_slice(mut ram: [u8], steps: u64) -> u64 requires ram.len() == MAIN_RAM_LEN {
+    let sum: u32 = 0
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & RAM_MASK
+        let v: u32 = std.bytes.load_u32_le(ram, at)
+        sum += v
+        std.bytes.store_u32_le_slice(mut ram, at + 4u64, v + 1u32)
+    }
+    sum.to_u64()
+}
+
+@inline(never) @overflow(wrap)
+fn mem_console(mut con: Console, steps: u64) -> u64
+    requires con.mem.main_ram.len() == MAIN_RAM_LEN
+{
+    let sum: u32 = 0
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & RAM_MASK
+        let v: u32 = std.bytes.load_u32_le(con.mem.main_ram, at)
+        sum += v
+        std.bytes.store_u32_le_slice(mut con.mem.main_ram, at + 4u64, v + 1u32)
+    }
+    sum.to_u64()
+}
+
+/// The same, but the view of the buffer is taken once and held in a local.
+@inline(never) @overflow(wrap)
+fn mem_local(mut con: Console, steps: u64) -> u64
+    requires con.mem.main_ram.len() == MAIN_RAM_LEN
+{
+    let ram: [u8] = con.mem.main_ram.view_of_mut()
+    let sum: u32 = 0
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & RAM_MASK
+        let v: u32 = std.bytes.load_u32_le(ram, at)
+        sum += v
+        std.bytes.store_u32_le_slice(mut ram, at + 4u64, v + 1u32)
+    }
+    sum.to_u64()
+}
+
+@inline(never) @overflow(wrap)
+fn reg_arm(mut a: Arm, steps: u64) -> u64 {
+    for k in 0u64..steps {
+        let i: u64 = scatter(k)
+        a.r[i & 15u64] = a.r[(i >> 4u64) & 15u64] + a.r[(i >> 8u64) & 15u64]
+    }
+    a.r[0].to_u64()
+}
+
+@inline(never) @overflow(wrap)
+fn reg_console(mut con: Console, steps: u64) -> u64 {
+    for k in 0u64..steps {
+        let i: u64 = scatter(k)
+        con.regs.arm9.r[i & 15u64] = con.regs.arm9.r[(i >> 4u64) & 15u64] + con.regs.arm9.r[(i >> 8u64) & 15u64]
+    }
+    con.regs.arm9.r[0].to_u64()
+}
+
+/// An interpreter's shape: fetch from main RAM, pick registers from the word, read two, write
+/// one, store the result. The register file and main RAM are borrowed from one console.
+@inline(never) @overflow(wrap)
+fn step_both(mut a: Arm, mut ram: [u8], steps: u64) -> u64 requires ram.len() == MAIN_RAM_LEN {
+    for _ in 0u64..steps {
+        let pc: u64 = a.r[15].to_u64() & 0x3F_FFFCu64
+        let insn: u32 = std.bytes.load_u32_le(ram, pc)
+        let rd: u64 = ((insn >> 12u32) & 15u32).to_u64()
+        let rn: u64 = ((insn >> 16u32) & 15u32).to_u64()
+        let rm: u64 = (insn & 15u32).to_u64()
+        let v: u32 = a.r[rn] + a.r[rm] + insn
+        a.r[rd] = v
+        std.bytes.store_u32_le_slice(mut ram, (v.to_u64() & RAM_MASK), v)
+        a.r[15] += 4u32
+    }
+    a.r[0].to_u64()
+}
+
+/// The same step with everything reached through the console.
+@inline(never) @overflow(wrap)
+fn step_console(mut con: Console, steps: u64) -> u64
+    requires con.mem.main_ram.len() == MAIN_RAM_LEN
+{
+    for _ in 0u64..steps {
+        let pc: u64 = con.regs.arm9.r[15].to_u64() & 0x3F_FFFCu64
+        let insn: u32 = std.bytes.load_u32_le(con.mem.main_ram, pc)
+        let rd: u64 = ((insn >> 12u32) & 15u32).to_u64()
+        let rn: u64 = ((insn >> 16u32) & 15u32).to_u64()
+        let rm: u64 = (insn & 15u32).to_u64()
+        let v: u32 = con.regs.arm9.r[rn] + con.regs.arm9.r[rm] + insn
+        con.regs.arm9.r[rd] = v
+        std.bytes.store_u32_le_slice(mut con.mem.main_ram, (v.to_u64() & RAM_MASK), v)
+        con.regs.arm9.r[15] += 4u32
+    }
+    con.regs.arm9.r[0].to_u64()
+}
+
+/// The same, through the console for registers, with the view of main RAM held in a local.
+@inline(never) @overflow(wrap)
+fn step_local(mut con: Console, steps: u64) -> u64
+    requires con.mem.main_ram.len() == MAIN_RAM_LEN
+{
+    let ram: [u8] = con.mem.main_ram.view_of_mut()
+    for _ in 0u64..steps {
+        let pc: u64 = con.regs.arm9.r[15].to_u64() & 0x3F_FFFCu64
+        let insn: u32 = std.bytes.load_u32_le(ram, pc)
+        let rd: u64 = ((insn >> 12u32) & 15u32).to_u64()
+        let rn: u64 = ((insn >> 16u32) & 15u32).to_u64()
+        let rm: u64 = (insn & 15u32).to_u64()
+        let v: u32 = con.regs.arm9.r[rn] + con.regs.arm9.r[rm] + insn
+        con.regs.arm9.r[rd] = v
+        std.bytes.store_u32_le_slice(mut ram, (v.to_u64() & RAM_MASK), v)
+        con.regs.arm9.r[15] += 4u32
+    }
+    con.regs.arm9.r[0].to_u64()
+}
+
+fn hot_line(name: str, ins: u64, ns: u64, steps: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let hundredths: u64 = ins * 100u64 / steps
+    let ps: u64 = ns * 1000u64 / steps
+    let frac: u64 = hundredths % 100u64
+    let zero: str = if frac < 10u64 { "0" } else { "" }
+    say("$name\t${hundredths / 100u64}.$zero$frac instructions/iteration\t$ps ps/iteration")?
+}
+
+fn hot_loops(mut con: Console, fd: i32) needs { std.sys.Stdio, Perf } fails { std.sys.IoError } {
+    let steps: u64 = 50_000_000u64.black_box()
+    let sink: u64 = 0
+    for which in 0..8u64 {
+        let t0: u64 = std.perf.now_ns()
+        let i0: u64 = count(fd)
+        let r: u64 = match which {
+            0u64 => mem_slice(mut con.mem.main_ram.view_of_mut(), steps),
+            1u64 => mem_console(mut con, steps),
+            2u64 => mem_local(mut con, steps),
+            3u64 => reg_arm(mut con.regs.arm9, steps),
+            4u64 => reg_console(mut con, steps),
+            5u64 => step_both(mut con.regs.arm9, mut con.mem.main_ram.view_of_mut(), steps),
+            6u64 => step_console(mut con, steps),
+            _ => step_local(mut con, steps),
+        }
+        let i1: u64 = count(fd)
+        let t1: u64 = std.perf.now_ns()
+        sink = sink ^ r
+        let name: str = match which {
+            0u64 => "ram, mut [u8] parameter       ",
+            1u64 => "ram, through mut Console      ",
+            2u64 => "ram, view held in a local     ",
+            3u64 => "reg, through mut Arm          ",
+            4u64 => "reg, through mut Console      ",
+            5u64 => "step, mut Arm + mut [u8]      ",
+            6u64 => "step, through mut Console     ",
+            _ => "step, mut Console + local view",
+        }
+        hot_line(name, i1 - i0, t1 - t0, steps)?
+    }
+    say("sink ${sink.black_box()}")?
+}
+
+fn check_only(mut n: Console, move data: Vec<u8>) -> bool {
+    let stats: Vec<SectionStat> = Vec.with_capacity(SECTION_COUNT + 1u64)
+    let c: Codec = Codec.new(.Check, data, 0u64)
+    walk_file(mut c, mut n, mut stats)
+    !c.failed
+}
+
+fn bench(path: str) needs { std.sys.Stdio, std.sys.Fs, Perf } fails { std.sys.IoError, LoadError } {
+    let fd: i32 = instruction_counter()
+    if fd < 0i32 {
+        say("bench: perf_event_open failed, instruction counts will read 0")?
+    }
+    let data: Vec<u8> = read_state(path)?
+    let raw: Vec<u8> = std.sys.Fs.read(path)?
+    let a: Console = Console.new()
+    let _ = a.load(data.clone())?
+    say("sizes: Regs ${std.mem.size_of<Regs>()} B, Console ${std.mem.size_of<Console>()} B, Vertex ${std.mem.size_of<Vertex>()} B, Polygon ${std.mem.size_of<Polygon>()} B, state ${data.len()} B")?
+
+    let rounds: u64 = 15
+    let load: Runs = Runs.new()
+    let check: Runs = Runs.new()
+    let save: Runs = Runs.new()
+    for _ in 0..rounds {
+        let copy: Vec<u8> = data.clone()
+        let t0: u64 = std.perf.now_ns()
+        let i0: u64 = count(fd)
+        let _ = a.load(move copy)?
+        let i1: u64 = count(fd)
+        let t1: u64 = std.perf.now_ns()
+        load.ns.push(t1 - t0)
+        load.ins.push(i1 - i0)
+
+        let again: Vec<u8> = data.clone()
+        let t2: u64 = std.perf.now_ns()
+        let i2: u64 = count(fd)
+        let ok: bool = check_only(mut a, move again)
+        let i3: u64 = count(fd)
+        let t3: u64 = std.perf.now_ns()
+        check.ns.push(t3 - t2)
+        check.ins.push(i3 - i2)
+        if !ok { say("bench: check failed")? }
+
+        let t4: u64 = std.perf.now_ns()
+        let i4: u64 = count(fd)
+        let out: Vec<u8> = a.save()
+        let i5: u64 = count(fd)
+        let t5: u64 = std.perf.now_ns()
+        save.ns.push(t5 - t4)
+        save.ins.push(i5 - i4)
+        if out.len() != data.len() { say("bench: save length differs")? }
+    }
+    load.report("load (check + decode)")?
+    check.report("  of which check    ")?
+    save.report("save (new buffer)   ")?
+
+    if raw.len() >= 2u64 && raw[0] == 0x1Fu8 && raw[1] == 0x8Bu8 {
+        let gz: Runs = Runs.new()
+        for _ in 0..5u64 {
+            let t0: u64 = std.perf.now_ns()
+            let i0: u64 = count(fd)
+            let plain: Vec<u8> = read_state(path)?
+            let i1: u64 = count(fd)
+            let t1: u64 = std.perf.now_ns()
+            gz.ns.push(t1 - t0)
+            gz.ins.push(i1 - i0)
+            if plain.len() != data.len() { say("bench: gunzip length differs")? }
+        }
+        gz.report("read + gunzip       ")?
+    }
+
+    // Snapshot and restore: a plain copy, into buffers that exist and as a new deep copy.
+    let snap: Console = Console.new()
+    snap.copy_from(a)
+    let take: Runs = Runs.new()
+    let back: Runs = Runs.new()
+    let clone: Runs = Runs.new()
+    let floor: Runs = Runs.new()
+    let flat_from: Vec<u8> = data.clone()
+    let flat_to: Vec<u8> = data.clone()
+    for _ in 0..rounds {
+        let t0: u64 = std.perf.now_ns()
+        let i0: u64 = count(fd)
+        snap.copy_from(a)
+        let i1: u64 = count(fd)
+        let t1: u64 = std.perf.now_ns()
+        take.ns.push(t1 - t0)
+        take.ins.push(i1 - i0)
+
+        let t2: u64 = std.perf.now_ns()
+        let i2: u64 = count(fd)
+        a.copy_from(snap)
+        let i3: u64 = count(fd)
+        let t3: u64 = std.perf.now_ns()
+        back.ns.push(t3 - t2)
+        back.ins.push(i3 - i2)
+
+        let t4: u64 = std.perf.now_ns()
+        let i4: u64 = count(fd)
+        let c: Console = a.clone()
+        let i5: u64 = count(fd)
+        let t5: u64 = std.perf.now_ns()
+        clone.ns.push(t5 - t4)
+        clone.ins.push(i5 - i4)
+        if c.mem.main_ram[5] != a.mem.main_ram[5] { say("bench: clone differs")? }
+
+        let t6: u64 = std.perf.now_ns()
+        let i6: u64 = count(fd)
+        let _ = std.slice.copy_bytes(mut flat_to, flat_from)
+        let i7: u64 = count(fd)
+        let t7: u64 = std.perf.now_ns()
+        floor.ns.push(t7 - t6)
+        floor.ins.push(i7 - i6)
+    }
+    take.report("snapshot (copy_from)")?
+    back.report("restore (copy_from) ")?
+    clone.report("clone (allocates)   ")?
+    floor.report("one memcpy of state ")?
+
+    hot_loops(mut a, fd)?
+}

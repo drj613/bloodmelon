@@ -1,0 +1,137 @@
+/// One console: register structs that are wholly inline, and the large regions as buffers.
+/// No host pointers and no globals, so any number of consoles fit in one process.
+namespace savestate;
+
+pub const SECTION_COUNT: u64 = 27
+
+/// Everything that is not a large region. All fields are inline, so copying it is one copy.
+pub struct Regs {
+    sys: System,
+    dma: [Dma; 8],
+    arm9: Arm,
+    arm7: Arm,
+    cp15: Cp15,
+    cart: CartSlot,
+    cart_state: CartState,
+    gba: GbaSlot,
+    lcd: Lcd,
+    eng: [Engine2d; 2],
+    gx: Gx,
+    spu: Spu,
+    mic: Mic,
+    spi: Spi,
+    rtc: Rtc,
+    wifi: Wifi,
+}
+
+/// The large regions, each its own buffer of a fixed length (`sram` follows the cartridge).
+/// Hot code takes one as `mut [u8]` with a stated length.
+pub struct Mem {
+    main_ram: Vec<u8>,
+    swram: Vec<u8>,
+    wram7: Vec<u8>,
+    itcm: Vec<u8>,
+    dtcm: Vec<u8>,
+    palette: Vec<u8>,
+    oam: Vec<u8>,
+    vram: [Vec<u8>; 9],
+    sram: Vec<u8>,
+    wifi_ram: Vec<u8>,
+    tx_buffer: Vec<u8>,
+    rx_buffer: Vec<u8>,
+    mp_replies: Vec<u8>,
+    vertex_ram: Vec<Vertex>,
+    polygon_ram: Vec<Polygon>,
+}
+
+pub struct Console {
+    /// The file's reserved words, ignored by melonDS and kept for an identical save.
+    file_reserved: u32 = 0,
+    section_reserved: [u64; 27] = [0u64; 27],
+    regs: Regs,
+    mem: Mem,
+}
+
+fn zeroed(n: u64) -> Vec<u8> {
+    std.bytes.Bytes.zeroed(n).into_vec()
+}
+
+pub fn Regs.new() -> Regs {
+    Regs {
+        sys: System.new(),
+        dma: [Dma {}, Dma {}, Dma {}, Dma {}, Dma {}, Dma {}, Dma {}, Dma {}],
+        arm9: Arm {},
+        arm7: Arm {},
+        cp15: Cp15 {},
+        cart: CartSlot.new(),
+        cart_state: CartState {},
+        gba: GbaSlot {},
+        lcd: Lcd {},
+        eng: [Engine2d {}, Engine2d {}],
+        gx: Gx.new(),
+        spu: Spu.new(),
+        mic: Mic {},
+        spi: Spi {},
+        rtc: Rtc {},
+        wifi: Wifi.new(),
+    }
+}
+
+pub fn Mem.new() -> Mem {
+    let vertex_ram: Vec<Vertex> = Vec.with_capacity(VERTEX_COUNT)
+    for _ in 0..VERTEX_COUNT { vertex_ram.push(Vertex {}) }
+    let polygon_ram: Vec<Polygon> = Vec.with_capacity(POLYGON_COUNT)
+    for _ in 0..POLYGON_COUNT { polygon_ram.push(Polygon {}) }
+    Mem {
+        main_ram: zeroed(MAIN_RAM_LEN),
+        swram: zeroed(SWRAM_LEN),
+        wram7: zeroed(WRAM7_LEN),
+        itcm: zeroed(ITCM_LEN),
+        dtcm: zeroed(DTCM_LEN),
+        palette: zeroed(PALETTE_LEN),
+        oam: zeroed(OAM_LEN),
+        vram: [
+            zeroed(vram_len(0)), zeroed(vram_len(1)), zeroed(vram_len(2)),
+            zeroed(vram_len(3)), zeroed(vram_len(4)), zeroed(vram_len(5)),
+            zeroed(vram_len(6)), zeroed(vram_len(7)), zeroed(vram_len(8)),
+        ],
+        sram: Vec.new(),
+        wifi_ram: zeroed(WIFI_RAM_LEN),
+        tx_buffer: zeroed(0x2000),
+        rx_buffer: zeroed(0x800),
+        mp_replies: zeroed(MP_REPLIES_LEN),
+        vertex_ram: vertex_ram,
+        polygon_ram: polygon_ram,
+    }
+}
+
+pub fn Console.new() -> Console {
+    Console { regs: Regs.new(), mem: Mem.new() }
+}
+
+fn copy_region(mut dst: Vec<u8>, src: [u8]) {
+    if dst.len() != src.len() { dst = zeroed(src.len()) }
+    let _ = std.slice.copy_bytes(mut dst, src)
+}
+
+/// Snapshot or restore into buffers that already exist: no allocation once sizes match.
+pub fn Console.copy_from(mut dst: Console, src: Console) {
+    dst.file_reserved = src.file_reserved
+    dst.section_reserved = src.section_reserved
+    dst.regs = src.regs.clone()
+    copy_region(mut dst.mem.main_ram, src.mem.main_ram)
+    copy_region(mut dst.mem.swram, src.mem.swram)
+    copy_region(mut dst.mem.wram7, src.mem.wram7)
+    copy_region(mut dst.mem.itcm, src.mem.itcm)
+    copy_region(mut dst.mem.dtcm, src.mem.dtcm)
+    copy_region(mut dst.mem.palette, src.mem.palette)
+    copy_region(mut dst.mem.oam, src.mem.oam)
+    for i in 0..9u64 { copy_region(mut dst.mem.vram[i], src.mem.vram[i]) }
+    copy_region(mut dst.mem.sram, src.mem.sram)
+    copy_region(mut dst.mem.wifi_ram, src.mem.wifi_ram)
+    copy_region(mut dst.mem.tx_buffer, src.mem.tx_buffer)
+    copy_region(mut dst.mem.rx_buffer, src.mem.rx_buffer)
+    copy_region(mut dst.mem.mp_replies, src.mem.mp_replies)
+    let _ = std.slice.copy_from(mut dst.mem.vertex_ram, src.mem.vertex_ram)
+    let _ = std.slice.copy_from(mut dst.mem.polygon_ram, src.mem.polygon_ram)
+}

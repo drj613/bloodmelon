@@ -1,0 +1,348 @@
+/// `SPU.`, `MIC.`, `SPIG`, `SPPW`, `SPFW`, `SPTS`, `RTC.` and `WIFI`.
+namespace savestate;
+
+pub const WIFI_RAM_LEN: u64 = 0x2000
+pub const WIFI_IO_LEN: u64 = 0x800
+pub const MP_REPLIES_LEN: u64 = 0x3C00
+
+@derive(Copy)
+pub struct Channel {
+    cnt: u32 = 0,
+    src_addr: u32 = 0,
+    timer_reload: u16 = 0,
+    loop_pos: u32 = 0,
+    length: u32 = 0,
+    volume: u8 = 0,
+    volume_shift: u8 = 0,
+    pan: u8 = 0,
+    key_on: u8 = 0,
+    timer: u32 = 0,
+    pos: i32 = 0,
+    prev_sample: [i16; 3] = [0i16; 3],
+    cur_sample: i16 = 0,
+    noise_val: u16 = 0,
+    adpcm_val: i32 = 0,
+    adpcm_index: i32 = 0,
+    adpcm_val_loop: i32 = 0,
+    adpcm_index_loop: i32 = 0,
+    adpcm_cur_byte: u8 = 0,
+    fifo_read_pos: u32 = 0,
+    fifo_write_pos: u32 = 0,
+    fifo_read_offset: u32 = 0,
+    fifo_level: u32 = 0,
+    fifo: [u32; 8] = [0u32; 8],
+}
+
+pub struct Capture {
+    cnt: u8 = 0,
+    dst_addr: u32 = 0,
+    timer_reload: u16 = 0,
+    length: u32 = 0,
+    timer: u32 = 0,
+    pos: i32 = 0,
+    fifo_read_pos: u32 = 0,
+    fifo_write_pos: u32 = 0,
+    fifo_write_offset: u32 = 0,
+    fifo_level: u32 = 0,
+    fifo: [u32; 4] = [0u32; 4],
+}
+
+pub struct Spu {
+    cnt: u16 = 0,
+    master_volume: u8 = 0,
+    bias: u16 = 0,
+    output_last_samples: [i16; 2] = [0i16; 2],
+    mix_interval: u32 = 0,
+    mute: u32 = 0,
+    channels: [Channel; 16],
+    capture: [Capture; 2],
+}
+
+pub fn Spu.new() -> Spu {
+    Spu { channels: [Channel {}; 16], capture: [Capture {}, Capture {}] }
+}
+
+pub struct Mic {
+    open_mask: u8 = 0,
+    cycle_count: u32 = 0,
+    cur_sample: i16 = 0,
+    stop_mask: u8 = 0,
+    stop_count: [u32; 3] = [0u32; 3],
+}
+
+/// SPI bus and its three devices: power management, firmware flash, touch screen.
+pub struct Spi {
+    cnt: u16 = 0,
+    power_hold: u32 = 0,
+    power_data_pos: u32 = 0,
+    power_index: u8 = 0,
+    power_data: u8 = 0,
+    power_registers: [u8; 8] = [0u8; 8],
+    power_reg_masks: [u8; 8] = [0u8; 8],
+    flash_hold: u32 = 0,
+    flash_cur_cmd: u8 = 0,
+    flash_data_pos: u32 = 0,
+    flash_data: u8 = 0,
+    flash_status_reg: u8 = 0,
+    flash_addr: u32 = 0,
+    touch_data_pos: u32 = 0,
+    touch_control_byte: u8 = 0,
+    touch_data: u8 = 0,
+    touch_conv_result: u16 = 0,
+}
+
+pub struct Rtc {
+    io: u16 = 0,
+    input: u8 = 0,
+    input_bit: u32 = 0,
+    input_pos: u32 = 0,
+    output: [u8; 8] = [0u8; 8],
+    output_bit: u32 = 0,
+    output_pos: u32 = 0,
+    cur_cmd: u8 = 0,
+    status_reg1: u8 = 0,
+    status_reg2: u8 = 0,
+    date_time: [u8; 7] = [0u8; 7],
+    alarm1: [u8; 3] = [0u8; 3],
+    alarm2: [u8; 3] = [0u8; 3],
+    clock_adjust: u8 = 0,
+    free_reg: u8 = 0,
+    irq_flag: u8 = 0,
+    state_pad: [u8; 2] = [0u8; 2],
+    minute_count: u32 = 0,
+    fout1: u8 = 0,
+    fout2: u8 = 0,
+    alarm_date1: [u8; 3] = [0u8; 3],
+    alarm_date2: [u8; 3] = [0u8; 3],
+    timer_error: i32 = 0,
+    clock_count: u32 = 0,
+}
+
+@derive(Copy)
+pub struct TxSlot {
+    valid: u32 = 0,
+    addr: u16 = 0,
+    length: u16 = 0,
+    rate: u8 = 0,
+    cur_phase: u8 = 0,
+    cur_phase_time: i32 = 0,
+    halfword_time_mask: u32 = 0,
+}
+
+pub struct Wifi {
+    io: [u16; 2048] = [0u16; 2048],
+    enabled: u32 = 0,
+    power_on: u32 = 0,
+    random: u16 = 0,
+    timer_error: i32 = 0,
+    bb_regs: [u8; 256] = [0u8; 256],
+    bb_regs_ro: [u8; 256] = [0u8; 256],
+    rf_version: u8 = 0,
+    rf_regs: [u32; 64] = [0u32; 64],
+    cur_channel: i32 = 0,
+    us_counter: u64 = 0,
+    us_compare: u64 = 0,
+    block_beacon_irq14: u32 = 0,
+    cmd_counter: u32 = 0,
+    us_timestamp: u64 = 0,
+    tx_slots: [TxSlot; 6],
+    rx_buffer_ptr: u32 = 0,
+    rx_time: i32 = 0,
+    rx_halfword_time_mask: u32 = 0,
+    com_status: u32 = 0,
+    tx_cur_slot: u32 = 0,
+    rx_counter: u32 = 0,
+    mp_reply_timer: i32 = 0,
+    mp_client_mask: u16 = 0,
+    mp_client_fail: u16 = 0,
+    mp_last_seqno: u16 = 0,
+    us_until_power_on: i32 = 0,
+    is_mp: u32 = 0,
+    is_mp_client: u32 = 0,
+    next_sync: u64 = 0,
+    rx_timestamp: u64 = 0,
+}
+
+pub fn Wifi.new() -> Wifi {
+    Wifi { tx_slots: [TxSlot {}; 6] }
+}
+
+fn walk_channel(mut c: Codec, mut h: Channel) {
+    let _ = c.u32("Cnt", mut h.cnt)
+    let _ = c.u32("SrcAddr", mut h.src_addr)
+    let _ = c.u16("TimerReload", mut h.timer_reload)
+    let _ = c.u32("LoopPos", mut h.loop_pos)
+    let _ = c.u32("Length", mut h.length)
+    let _ = c.u8("Volume", mut h.volume)
+    let _ = c.u8("VolumeShift", mut h.volume_shift)
+    let _ = c.u8("Pan", mut h.pan)
+    // melonDS reads KeyOn as a raw byte into a bool, so keep it raw.
+    c.b8("KeyOn", mut h.key_on)
+    let _ = c.u32("Timer", mut h.timer)
+    c.i32("Pos", mut h.pos)
+    c.i16s("PrevSample", mut h.prev_sample)
+    c.i16("CurSample", mut h.cur_sample)
+    let _ = c.u16("NoiseVal", mut h.noise_val)
+    c.i32("ADPCMVal", mut h.adpcm_val)
+    c.i32("ADPCMIndex", mut h.adpcm_index)
+    c.i32("ADPCMValLoop", mut h.adpcm_val_loop)
+    c.i32("ADPCMIndexLoop", mut h.adpcm_index_loop)
+    let _ = c.u8("ADPCMCurByte", mut h.adpcm_cur_byte)
+    let _ = c.u32("FIFOReadPos", mut h.fifo_read_pos)
+    let _ = c.u32("FIFOWritePos", mut h.fifo_write_pos)
+    let _ = c.u32("FIFOReadOffset", mut h.fifo_read_offset)
+    let _ = c.u32("FIFOLevel", mut h.fifo_level)
+    c.u32s("FIFO", mut h.fifo)
+}
+
+fn walk_capture(mut c: Codec, mut p: Capture) {
+    let _ = c.u8("Cnt", mut p.cnt)
+    let _ = c.u32("DstAddr", mut p.dst_addr)
+    let _ = c.u16("TimerReload", mut p.timer_reload)
+    let _ = c.u32("Length", mut p.length)
+    let _ = c.u32("Timer", mut p.timer)
+    c.i32("Pos", mut p.pos)
+    let _ = c.u32("FIFOReadPos", mut p.fifo_read_pos)
+    let _ = c.u32("FIFOWritePos", mut p.fifo_write_pos)
+    let _ = c.u32("FIFOWriteOffset", mut p.fifo_write_offset)
+    let _ = c.u32("FIFOLevel", mut p.fifo_level)
+    c.u32s("FIFO", mut p.fifo)
+}
+
+pub fn walk_spu(mut c: Codec, mut s: Spu) {
+    let _ = c.u16("Cnt", mut s.cnt)
+    let _ = c.u8("MasterVolume", mut s.master_volume)
+    let _ = c.u16("Bias", mut s.bias)
+    c.i16s("OutputLastSamples", mut s.output_last_samples)
+    let _ = c.u32("MixInterval", mut s.mix_interval)
+    c.b32("Mute", mut s.mute)
+    for i in 0..s.channels.len() {
+        let m: u64 = c.enter("Channels", i)
+        walk_channel(mut c, mut s.channels[i])
+        c.leave(m)
+    }
+    for i in 0..2u64 {
+        let m: u64 = c.enter("Capture", i)
+        walk_capture(mut c, mut s.capture[i])
+        c.leave(m)
+    }
+}
+
+pub fn walk_mic(mut c: Codec, mut m: Mic) {
+    let _ = c.u8("OpenMask", mut m.open_mask)
+    let _ = c.u32("CycleCount", mut m.cycle_count)
+    c.i16("CurSample", mut m.cur_sample)
+    let _ = c.u8("StopMask", mut m.stop_mask)
+    c.u32s("StopCount", mut m.stop_count)
+}
+
+pub fn walk_spig(mut c: Codec, mut s: Spi) {
+    let _ = c.u16("Cnt", mut s.cnt)
+}
+
+pub fn walk_sppw(mut c: Codec, mut s: Spi) {
+    c.b32("Hold", mut s.power_hold)
+    let _ = c.u32("DataPos", mut s.power_data_pos)
+    let _ = c.u8("Index", mut s.power_index)
+    let _ = c.u8("Data", mut s.power_data)
+    c.u8s("Registers", mut s.power_registers)
+    c.u8s("RegMasks", mut s.power_reg_masks)
+}
+
+pub fn walk_spfw(mut c: Codec, mut s: Spi) {
+    c.b32("Hold", mut s.flash_hold)
+    let _ = c.u8("CurCmd", mut s.flash_cur_cmd)
+    let _ = c.u32("DataPos", mut s.flash_data_pos)
+    let _ = c.u8("Data", mut s.flash_data)
+    let _ = c.u8("StatusReg", mut s.flash_status_reg)
+    let _ = c.u32("Addr", mut s.flash_addr)
+}
+
+pub fn walk_spts(mut c: Codec, mut s: Spi) {
+    let _ = c.u32("DataPos", mut s.touch_data_pos)
+    let _ = c.u8("ControlByte", mut s.touch_control_byte)
+    let _ = c.u8("Data", mut s.touch_data)
+    let _ = c.u16("ConvResult", mut s.touch_conv_result)
+}
+
+pub fn walk_rtc(mut c: Codec, mut r: Rtc) {
+    let _ = c.u16("IO", mut r.io)
+    let _ = c.u8("Input", mut r.input)
+    let _ = c.u32("InputBit", mut r.input_bit)
+    let _ = c.u32("InputPos", mut r.input_pos)
+    c.u8s("Output", mut r.output)
+    let _ = c.u32("OutputBit", mut r.output_bit)
+    let _ = c.u32("OutputPos", mut r.output_pos)
+    let _ = c.u8("CurCmd", mut r.cur_cmd)
+    let _ = c.u8("State.StatusReg1", mut r.status_reg1)
+    let _ = c.u8("State.StatusReg2", mut r.status_reg2)
+    c.u8s("State.DateTime", mut r.date_time)
+    c.u8s("State.Alarm1", mut r.alarm1)
+    c.u8s("State.Alarm2", mut r.alarm2)
+    let _ = c.u8("State.ClockAdjust", mut r.clock_adjust)
+    let _ = c.u8("State.FreeReg", mut r.free_reg)
+    let _ = c.u8("State.IRQFlag", mut r.irq_flag)
+    c.pad("State.pad", mut r.state_pad)
+    let _ = c.u32("State.MinuteCount", mut r.minute_count)
+    let _ = c.u8("State.FOUT1", mut r.fout1)
+    let _ = c.u8("State.FOUT2", mut r.fout2)
+    c.u8s("State.AlarmDate1", mut r.alarm_date1)
+    c.u8s("State.AlarmDate2", mut r.alarm_date2)
+    c.i32("TimerError", mut r.timer_error)
+    let _ = c.u32("ClockCount", mut r.clock_count)
+}
+
+pub fn walk_wifi(
+    mut c: Codec,
+    mut w: Wifi,
+    mut ram: [u8],
+    mut tx_buffer: [u8],
+    mut rx_buffer: [u8],
+    mut mp_replies: [u8],
+) {
+    c.u8s("RAM", mut ram)
+    c.u16s("IO", mut w.io)
+    c.b32("Enabled", mut w.enabled)
+    c.b32("PowerOn", mut w.power_on)
+    let _ = c.u16("Random", mut w.random)
+    c.i32("TimerError", mut w.timer_error)
+    c.u8s("BBRegs", mut w.bb_regs)
+    c.u8s("BBRegsRO", mut w.bb_regs_ro)
+    let _ = c.u8("RFVersion", mut w.rf_version)
+    c.u32s("RFRegs", mut w.rf_regs)
+    c.i32("CurChannel", mut w.cur_channel)
+    let _ = c.u64("USCounter", mut w.us_counter)
+    let _ = c.u64("USCompare", mut w.us_compare)
+    c.b32("BlockBeaconIRQ14", mut w.block_beacon_irq14)
+    let _ = c.u32("CmdCounter", mut w.cmd_counter)
+    let _ = c.u64("USTimestamp", mut w.us_timestamp)
+    for i in 0..w.tx_slots.len() {
+        let m: u64 = c.enter("TXSlots", i)
+        c.b32("Valid", mut w.tx_slots[i].valid)
+        let _ = c.u16("Addr", mut w.tx_slots[i].addr)
+        let _ = c.u16("Length", mut w.tx_slots[i].length)
+        let _ = c.u8("Rate", mut w.tx_slots[i].rate)
+        let _ = c.u8("CurPhase", mut w.tx_slots[i].cur_phase)
+        c.i32("CurPhaseTime", mut w.tx_slots[i].cur_phase_time)
+        let _ = c.u32("HalfwordTimeMask", mut w.tx_slots[i].halfword_time_mask)
+        c.leave(m)
+    }
+    c.u8s("TXBuffer", mut tx_buffer)
+    c.u8s("RXBuffer", mut rx_buffer)
+    let _ = c.u32("RXBufferPtr", mut w.rx_buffer_ptr)
+    c.i32("RXTime", mut w.rx_time)
+    let _ = c.u32("RXHalfwordTimeMask", mut w.rx_halfword_time_mask)
+    let _ = c.u32("ComStatus", mut w.com_status)
+    let _ = c.u32("TXCurSlot", mut w.tx_cur_slot)
+    let _ = c.u32("RXCounter", mut w.rx_counter)
+    c.i32("MPReplyTimer", mut w.mp_reply_timer)
+    let _ = c.u16("MPClientMask", mut w.mp_client_mask)
+    let _ = c.u16("MPClientFail", mut w.mp_client_fail)
+    c.u8s("MPClientReplies", mut mp_replies)
+    let _ = c.u16("MPLastSeqno", mut w.mp_last_seqno)
+    c.i32("USUntilPowerOn", mut w.us_until_power_on)
+    c.b32("IsMP", mut w.is_mp)
+    c.b32("IsMPClient", mut w.is_mp_client)
+    let _ = c.u64("NextSync", mut w.next_sync)
+    let _ = c.u64("RXTimestamp", mut w.rx_timestamp)
+}

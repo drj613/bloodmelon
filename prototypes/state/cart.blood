@@ -1,0 +1,188 @@
+/// `NDSC` (slot registers), `NDCS` (cartridge state and save memory) and `GBAC` (slot 2).
+namespace savestate;
+
+pub const CART_NONE: u32 = 0
+pub const CART_GENERIC: u32 = 0x001
+pub const CART_RETAIL: u32 = 0x101
+pub const CART_RETAIL_NAND: u32 = 0x102
+pub const CART_RETAIL_IR: u32 = 0x103
+pub const CART_RETAIL_BT: u32 = 0x104
+pub const CART_HOMEBREW: u32 = 0x201
+pub const CART_R4: u32 = 0x301
+
+/// Save memory above this is refused. Far above any real retail save chip.
+pub const SRAM_MAX: u32 = 0x800_0000
+
+pub struct CartIface {
+    spi_cnt: u16 = 0,
+    spi_data: u8 = 0,
+    rom_cnt: u32 = 0,
+    rom_command: [u8; 8] = [0u8; 8],
+    key2_seed0: u64 = 0,
+    key2_seed1: u64 = 0,
+    rom_transfer_pos: u32 = 0,
+    rom_transfer_len: u32 = 0,
+    rom_data: [u32; 2] = [0u32; 2],
+    rom_data_pos_cpu: u32 = 0,
+    rom_data_pos_cart: u32 = 0,
+    rom_data_count: u32 = 0,
+    rom_data_late: u8 = 0,
+    spi_selected: u8 = 0,
+}
+
+pub struct CartSlot {
+    logical_num: u8 = 0,
+    key2_x: u64 = 0,
+    key2_y: u64 = 0,
+    cpu_select: u8 = 0,
+    power_state: u8 = 0,
+    cart_active: u8 = 0,
+    interfaces: [CartIface; 2],
+    cart_type: u32 = 0,
+    cart_checksum: u32 = 0,
+}
+
+pub fn CartSlot.new() -> CartSlot {
+    CartSlot { interfaces: [CartIface {}, CartIface {}] }
+}
+
+/// Every cartridge type's fields; `CartSlot.cart_type` says which of them the file holds.
+pub struct CartState {
+    reset_state: u8 = 0,
+    cmd_enc_mode: u32 = 0,
+    data_enc_mode: u32 = 0,
+    dsi_mode: u8 = 0,
+    rom_cmd: [u8; 8] = [0u8; 8],
+    rom_addr: u32 = 0,
+    spi_selected: u8 = 0,
+    // retail and its variants
+    sram_length: u32 = 0,
+    sram_pos: u32 = 0,
+    sram_cmd: u8 = 0,
+    sram_addr: u32 = 0,
+    sram_status: u8 = 0,
+    sram_save_addr: u32 = 0,
+    sram_save_len: u32 = 0,
+    // infrared
+    ir_cmd: u8 = 0,
+    // NAND
+    sram_base: u32 = 0,
+    sram_window: u32 = 0,
+    sram_write_buffer: [u8; 2048] = [0u8; 2048],
+    sram_write_pos: u32 = 0,
+    sram_write_len: u32 = 0,
+    // unlicensed R4
+    fat_entry_offset: [u32; 2] = [0u32; 2],
+    r4_buffer: [u8; 512] = [0u8; 512],
+}
+
+pub struct GbaSlot {
+    cart_type: u32 = 0,
+    cart_checksum: u32 = 0,
+}
+
+pub fn is_retail(cart_type: u32) -> bool {
+    cart_type == CART_RETAIL || cart_type == CART_RETAIL_IR
+        || cart_type == CART_RETAIL_NAND || cart_type == CART_RETAIL_BT
+}
+
+pub fn cart_type_known(cart_type: u32) -> bool {
+    cart_type == CART_NONE || cart_type == CART_GENERIC || cart_type == CART_HOMEBREW
+        || cart_type == CART_R4 || is_retail(cart_type)
+}
+
+fn walk_iface(mut c: Codec, mut f: CartIface) {
+    let _ = c.u16("SPICnt", mut f.spi_cnt)
+    let _ = c.u8("SPIData", mut f.spi_data)
+    let _ = c.u32("ROMCnt", mut f.rom_cnt)
+    c.u8s("ROMCommand", mut f.rom_command)
+    let _ = c.u64("Key2_Seed0", mut f.key2_seed0)
+    let _ = c.u64("Key2_Seed1", mut f.key2_seed1)
+    let _ = c.u32("ROMTransferPos", mut f.rom_transfer_pos)
+    let _ = c.u32("ROMTransferLen", mut f.rom_transfer_len)
+    c.u32s("ROMData", mut f.rom_data)
+    let _ = c.u32("ROMDataPosCPU", mut f.rom_data_pos_cpu)
+    let _ = c.u32("ROMDataPosCart", mut f.rom_data_pos_cart)
+    let _ = c.u32("ROMDataCount", mut f.rom_data_count)
+    c.b8("ROMDataLate", mut f.rom_data_late)
+    c.b8("SPISelected", mut f.spi_selected)
+}
+
+pub fn walk_ndsc(mut c: Codec, mut s: CartSlot) {
+    let _ = c.u8("LogicalNum", mut s.logical_num)
+    let _ = c.u64("Key2_X", mut s.key2_x)
+    let _ = c.u64("Key2_Y", mut s.key2_y)
+    let _ = c.u8("CPUSelect", mut s.cpu_select)
+    let _ = c.u8("PowerState", mut s.power_state)
+    c.b8("CartActive", mut s.cart_active)
+    for i in 0..2u64 {
+        let m: u64 = c.enter("Interfaces", i)
+        walk_iface(mut c, mut s.interfaces[i])
+        c.leave(m)
+    }
+    let at: u64 = c.pos
+    c.cart_type = c.u32("CartType", mut s.cart_type)
+    if c.mode == .Check && !cart_type_known(c.cart_type) {
+        c.fail_at(at, "unknown cartridge type ${hex(c.cart_type.to_u64())}")
+    }
+    let _ = c.u32("CartChecksum", mut s.cart_checksum)
+}
+
+pub fn walk_ndcs(mut c: Codec, mut s: CartState, mut sram: Vec<u8>) {
+    c.b8("ResetState", mut s.reset_state)
+    let _ = c.u32("CmdEncMode", mut s.cmd_enc_mode)
+    let _ = c.u32("DataEncMode", mut s.data_enc_mode)
+    c.b8("DSiMode", mut s.dsi_mode)
+    c.u8s("ROMCmd", mut s.rom_cmd)
+    let _ = c.u32("ROMAddr", mut s.rom_addr)
+    c.b8("SPISelected", mut s.spi_selected)
+    let t: u32 = c.cart_type
+    if is_retail(t) {
+        let at: u64 = c.pos
+        let len: u32 = c.u32("SRAMLength", mut s.sram_length)
+        if c.mode == .Check && len > SRAM_MAX {
+            c.fail_at(at, "SRAMLength = $len is out of range (limit $SRAM_MAX)")
+        }
+        if c.mode == .Load && sram.len() != len.to_u64() { sram = zeroed(len.to_u64()) }
+        if c.mode == .Check {
+            // The buffer is not the file's size yet, so skip by the length just read.
+            if !c.failed && c.pos + len.to_u64() > c.src.len() {
+                let short: u64 = c.pos + len.to_u64() - c.src.len()
+                c.fail_at(c.pos, "section NDCS is truncated: need $short more bytes")
+            }
+            c.pos += len.to_u64()
+            c.decoded += len.to_u64()
+        } else {
+            c.u8s("SRAM", mut sram)
+        }
+        let _ = c.u32("SRAMPos", mut s.sram_pos)
+        let _ = c.u8("SRAMCmd", mut s.sram_cmd)
+        let _ = c.u32("SRAMAddr", mut s.sram_addr)
+        let _ = c.u8("SRAMStatus", mut s.sram_status)
+        let _ = c.u32("SRAMSaveAddr", mut s.sram_save_addr)
+        let _ = c.u32("SRAMSaveLen", mut s.sram_save_len)
+    }
+    if t == CART_RETAIL_IR {
+        let _ = c.u8("IRCmd", mut s.ir_cmd)
+    }
+    if t == CART_RETAIL_NAND {
+        let _ = c.u32("SRAMBase", mut s.sram_base)
+        let _ = c.u32("SRAMWindow", mut s.sram_window)
+        c.u8s("SRAMWriteBuffer", mut s.sram_write_buffer)
+        let _ = c.u32("SRAMWritePos", mut s.sram_write_pos)
+        let _ = c.u32("SRAMWriteLen", mut s.sram_write_len)
+    }
+    if t == CART_R4 {
+        c.u32s("FATEntryOffset", mut s.fat_entry_offset)
+        c.u8s("Buffer", mut s.r4_buffer)
+    }
+}
+
+pub fn walk_gbac(mut c: Codec, mut g: GbaSlot) {
+    let at: u64 = c.pos
+    let t: u32 = c.u32("CartType", mut g.cart_type)
+    if c.mode == .Check && t != 0u32 {
+        c.fail_at(at, "slot-2 cartridge state (GBCS) is not supported, CartType ${hex(t.to_u64())}")
+    }
+    let _ = c.u32("CartChecksum", mut g.cart_checksum)
+}

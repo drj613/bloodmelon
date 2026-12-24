@@ -1,0 +1,210 @@
+/// `NDSG` (memory, system registers, timers, scheduler) and `DMA0`-`DMA7`.
+namespace savestate;
+
+pub const MAIN_RAM_LEN: u64 = 0x100_0000
+pub const SWRAM_LEN: u64 = 0x8000
+pub const WRAM7_LEN: u64 = 0x1_0000
+
+pub struct IpcFifo {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [u32; 16] = [0u32; 16],
+}
+
+@derive(Copy)
+pub struct Timer {
+    reload: u16 = 0,
+    cnt: u16 = 0,
+    counter: u32 = 0,
+    cycle_shift: u32 = 0,
+}
+
+/// A scheduled event holds ids, never a function pointer: the slot index is the event id,
+/// `func_id` picks one of the owning device's handlers.
+@derive(Copy)
+pub struct SchedEvent {
+    timestamp: u64 = 0,
+    func_id: u32 = 0,
+    param: u32 = 0,
+}
+
+pub struct System {
+    config: u32 = 0,
+    exmemcnt: [u16; 2] = [0u16; 2],
+    wifi_wait_cnt: u16 = 0,
+    ime: [u32; 2] = [0u32; 2],
+    ie: [u32; 2] = [0u32; 2],
+    irf: [u32; 2] = [0u32; 2],
+    ie2: u32 = 0,
+    if2: u32 = 0,
+    post_flag9: u8 = 0,
+    post_flag7: u8 = 0,
+    power_control9: u16 = 0,
+    power_control7: u16 = 0,
+    arm7_bios_prot: u16 = 0,
+    ipc_sync9: u16 = 0,
+    ipc_sync7: u16 = 0,
+    ipc_fifo_cnt9: u16 = 0,
+    ipc_fifo_cnt7: u16 = 0,
+    ipc_fifo9: IpcFifo,
+    ipc_fifo7: IpcFifo,
+    div_cnt: u16 = 0,
+    sqrt_cnt: u16 = 0,
+    cpu_stop: u32 = 0,
+    timers: [Timer; 8],
+    timer_check_mask: [u8; 2] = [0u8; 2],
+    timer_timestamp: [u64; 2] = [0u64; 2],
+    dma9_fill: [u32; 4] = [0u32; 4],
+    sched: [SchedEvent; 25],
+    sched_mask: u32 = 0,
+    arm9_timestamp: u64 = 0,
+    arm9_target: u64 = 0,
+    arm7_timestamp: u64 = 0,
+    arm7_target: u64 = 0,
+    sys_timestamp: u64 = 0,
+    last_sys_clock_cycles: u64 = 0,
+    frame_start_timestamp: u64 = 0,
+    num_frames: u32 = 0,
+    num_lag_frames: u32 = 0,
+    lag_frame_flag: u32 = 0,
+    key_cnt: [u16; 2] = [0u16; 2],
+    rcnt: u16 = 0,
+    wram_cnt: u8 = 0,
+    running_game: u32 = 0,
+}
+
+pub fn System.new() -> System {
+    System {
+        ipc_fifo9: IpcFifo {},
+        ipc_fifo7: IpcFifo {},
+        timers: [Timer {}; 8],
+        sched: [SchedEvent {}; 25],
+    }
+}
+
+pub struct Dma {
+    src_addr: u32 = 0,
+    dst_addr: u32 = 0,
+    cnt: u32 = 0,
+    start_mode: u32 = 0,
+    cur_src_addr: u32 = 0,
+    cur_dst_addr: u32 = 0,
+    rem_count: u32 = 0,
+    iter_count: u32 = 0,
+    src_addr_inc: i32 = 0,
+    dst_addr_inc: i32 = 0,
+    running: u32 = 0,
+    in_progress: u32 = 0,
+    is_gxfifo_dma: u32 = 0,
+    mram_burst_count: u32 = 0,
+    executing: u32 = 0,
+    stall: u32 = 0,
+    mram_burst_table: [u8; 256] = [0u8; 256],
+}
+
+/// The FIFO positions index 16-entry rings.
+fn walk_ipc_fifo(mut c: Codec, name: str, mut f: IpcFifo) {
+    let m: u64 = c.enter_group(name)
+    c.u32_max("NumOccupied", mut f.num_occupied, 16u32)
+    c.u32_max("ReadPos", mut f.read_pos, 15u32)
+    c.u32_max("WritePos", mut f.write_pos, 15u32)
+    c.u32s("Entries", mut f.entries)
+    c.leave(m)
+}
+
+pub fn walk_ndsg(
+    mut c: Codec,
+    mut s: System,
+    mut main_ram: [u8],
+    mut swram: [u8],
+    mut wram7: [u8],
+) {
+    let at: u64 = c.pos
+    let config: u32 = c.u32("config", mut s.config)
+    if c.mode == .Check && !c.failed && config != 0u32 {
+        c.fail_at(at, "state has console config ${hex(config.to_u64())}, this machine has 0x0")
+    }
+    c.u8s("MainRAM", mut main_ram)
+    c.u8s("SharedWRAM", mut swram)
+    c.u8s("ARM7WRAM", mut wram7)
+    c.u16s("ExMemCnt", mut s.exmemcnt)
+    let _ = c.u16("WifiWaitCnt", mut s.wifi_wait_cnt)
+    c.u32s("IME", mut s.ime)
+    c.u32s("IE", mut s.ie)
+    c.u32s("IF", mut s.irf)
+    let _ = c.u32("IE2", mut s.ie2)
+    let _ = c.u32("IF2", mut s.if2)
+    let _ = c.u8("PostFlag9", mut s.post_flag9)
+    let _ = c.u8("PostFlag7", mut s.post_flag7)
+    let _ = c.u16("PowerControl9", mut s.power_control9)
+    let _ = c.u16("PowerControl7", mut s.power_control7)
+    let _ = c.u16("ARM7BIOSProt", mut s.arm7_bios_prot)
+    let _ = c.u16("IPCSync9", mut s.ipc_sync9)
+    let _ = c.u16("IPCSync7", mut s.ipc_sync7)
+    let _ = c.u16("IPCFIFOCnt9", mut s.ipc_fifo_cnt9)
+    let _ = c.u16("IPCFIFOCnt7", mut s.ipc_fifo_cnt7)
+    walk_ipc_fifo(mut c, "IPCFIFO9", mut s.ipc_fifo9)
+    walk_ipc_fifo(mut c, "IPCFIFO7", mut s.ipc_fifo7)
+    let _ = c.u16("DivCnt", mut s.div_cnt)
+    let _ = c.u16("SqrtCnt", mut s.sqrt_cnt)
+    let _ = c.u32("CPUStop", mut s.cpu_stop)
+    for i in 0..s.timers.len() {
+        let m: u64 = c.enter("Timers", i)
+        let _ = c.u16("Reload", mut s.timers[i].reload)
+        let _ = c.u16("Cnt", mut s.timers[i].cnt)
+        let _ = c.u32("Counter", mut s.timers[i].counter)
+        let _ = c.u32("CycleShift", mut s.timers[i].cycle_shift)
+        c.leave(m)
+    }
+    c.u8s("TimerCheckMask", mut s.timer_check_mask)
+    for i in 0..s.timer_timestamp.len() {
+        let m: u64 = c.enter("TimerTimestamp", i)
+        let _ = c.u64("v", mut s.timer_timestamp[i])
+        c.leave(m)
+    }
+    c.u32s("DMA9Fill", mut s.dma9_fill)
+    for i in 0..s.sched.len() {
+        let m: u64 = c.enter("SchedList", i)
+        let _ = c.u64("Timestamp", mut s.sched[i].timestamp)
+        // An event id selects one of at most three handlers of its device.
+        c.u32_max("FuncID", mut s.sched[i].func_id, 2u32)
+        let _ = c.u32("Param", mut s.sched[i].param)
+        c.leave(m)
+    }
+    let _ = c.u32("SchedListMask", mut s.sched_mask)
+    let _ = c.u64("ARM9Timestamp", mut s.arm9_timestamp)
+    let _ = c.u64("ARM9Target", mut s.arm9_target)
+    let _ = c.u64("ARM7Timestamp", mut s.arm7_timestamp)
+    let _ = c.u64("ARM7Target", mut s.arm7_target)
+    let _ = c.u64("SysTimestamp", mut s.sys_timestamp)
+    let _ = c.u64("LastSysClockCycles", mut s.last_sys_clock_cycles)
+    let _ = c.u64("FrameStartTimestamp", mut s.frame_start_timestamp)
+    let _ = c.u32("NumFrames", mut s.num_frames)
+    let _ = c.u32("NumLagFrames", mut s.num_lag_frames)
+    c.b32("LagFrameFlag", mut s.lag_frame_flag)
+    c.u16s("KeyCnt", mut s.key_cnt)
+    let _ = c.u16("RCnt", mut s.rcnt)
+    let _ = c.u8("WRAMCnt", mut s.wram_cnt)
+    c.b32("RunningGame", mut s.running_game)
+}
+
+pub fn walk_dma(mut c: Codec, mut d: Dma) {
+    let _ = c.u32("SrcAddr", mut d.src_addr)
+    let _ = c.u32("DstAddr", mut d.dst_addr)
+    let _ = c.u32("Cnt", mut d.cnt)
+    let _ = c.u32("StartMode", mut d.start_mode)
+    let _ = c.u32("CurSrcAddr", mut d.cur_src_addr)
+    let _ = c.u32("CurDstAddr", mut d.cur_dst_addr)
+    let _ = c.u32("RemCount", mut d.rem_count)
+    let _ = c.u32("IterCount", mut d.iter_count)
+    c.i32("SrcAddrInc", mut d.src_addr_inc)
+    c.i32("DstAddrInc", mut d.dst_addr_inc)
+    let _ = c.u32("Running", mut d.running)
+    c.b32("InProgress", mut d.in_progress)
+    c.b32("IsGXFIFODMA", mut d.is_gxfifo_dma)
+    let _ = c.u32("MRAMBurstCount", mut d.mram_burst_count)
+    c.b32("Executing", mut d.executing)
+    c.b32("Stall", mut d.stall)
+    c.u8s("MRAMBurstTable", mut d.mram_burst_table)
+}

@@ -1,0 +1,198 @@
+/// Damaged copies of a good state, for the refusal tests and for comparing with melonDS.
+namespace savestate;
+
+pub struct Span {
+    tag: str,
+    at: u64,
+    len: u64,
+}
+
+/// The sections of a well-formed state, in file order.
+pub fn spans(data: [u8]) -> Vec<Span> {
+    let out: Vec<Span> = Vec.new()
+    let at: u64 = 16u64
+    while at + 16u64 <= data.len() {
+        let len: u64 = std.bytes.load_u32_le(data, at + 4u64).to_u64()
+        if len < 16u64 || at + len > data.len() { break }
+        out.push(Span { tag: std.text.from_utf8_lossy(data[at..at + 4u64]), at: at, len: len })
+        at += len
+    }
+    out
+}
+
+pub fn span_of(data: [u8], tag: str) -> Span {
+    let all: Vec<Span> = spans(data)
+    for i in 0..all.len() {
+        if all[i].tag == tag { return Span { tag: tag.clone(), at: all[i].at, len: all[i].len } }
+    }
+    Span { tag: tag.clone(), at: 0, len: 0 }
+}
+
+fn patch_length(mut v: Vec<u8>) {
+    let n: u32 = v.len().to_u32()
+    std.bytes.store_u32_le_slice(mut v, 8u64, n)
+}
+
+fn head(data: [u8], n: u64) -> Vec<u8> {
+    std.slice.to_vec(data[0..n])
+}
+
+/// `data` with `data[from..to]` replaced by `with`.
+fn splice(data: [u8], from: u64, to: u64, with: [u8]) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len() + with.len())
+    b.push_bytes(data[0..from])
+    b.push_bytes(with)
+    b.push_bytes(data[to..data.len()])
+    b.into_vec()
+}
+
+fn set8(data: [u8], at: u64, x: u8) -> Vec<u8> {
+    let v: Vec<u8> = head(data, data.len())
+    v[at] = x
+    v
+}
+
+fn set32(data: [u8], at: u64, x: u32) -> Vec<u8> {
+    let v: Vec<u8> = head(data, data.len())
+    std.bytes.store_u32_le_slice(mut v, at, x)
+    v
+}
+
+fn without(data: [u8], tag: str) -> Vec<u8> {
+    let s: Span = span_of(data, tag)
+    let nothing: Vec<u8> = Vec.new()
+    let v: Vec<u8> = splice(data, s.at, s.at + s.len, nothing)
+    patch_length(mut v)
+    v
+}
+
+fn with_length(data: [u8], tag: str, len: u64) -> Vec<u8> {
+    let s: Span = span_of(data, tag)
+    set32(data, s.at + 4u64, len.to_u32())
+}
+
+fn changed_length(data: [u8], tag: str, delta: i64) -> Vec<u8> {
+    let s: Span = span_of(data, tag)
+    with_length(data, tag, (s.len.to_i64() + delta).to_u64())
+}
+
+/// Twenty cut points spread over the file: inside the header, then inside many sections.
+pub fn cut_point(data: [u8], i: u64) -> u64 {
+    let n: u64 = data.len()
+    match i {
+        0u64 => 0u64,
+        1u64 => 3u64,
+        2u64 => 15u64,
+        3u64 => 16u64,
+        4u64 => 24u64,
+        5u64 => 40u64,
+        6u64 => span_of(data, "DMA0").at,
+        7u64 => span_of(data, "DMA5").at + 100u64,
+        8u64 => span_of(data, "ARM9").at + 17u64,
+        9u64 => span_of(data, "CP15").at + 5000u64,
+        10u64 => span_of(data, "NDSC").at + 60u64,
+        11u64 => span_of(data, "GBAC").at + 20u64,
+        12u64 => span_of(data, "GPUG").at + 300000u64,
+        13u64 => span_of(data, "GP2B").at + 8u64,
+        14u64 => span_of(data, "GP3D").at + 900000u64,
+        15u64 => span_of(data, "SPU.").at + 1000u64,
+        16u64 => span_of(data, "SPFW").at + 1u64,
+        17u64 => span_of(data, "RTC.").at + 70u64,
+        18u64 => span_of(data, "WIFI").at + 16u64,
+        _ => n - 1u64,
+    }
+}
+
+pub const CASE_COUNT: u64 = 72
+
+pub struct Case {
+    name: str,
+    /// Loads with a warning rather than being refused.
+    accepted: bool,
+    data: Vec<u8>,
+}
+
+fn bad(name: str, move data: Vec<u8>) -> Case {
+    Case { name: name.clone(), accepted: false, data: data }
+}
+
+fn fine(name: str, move data: Vec<u8>) -> Case {
+    Case { name: name.clone(), accepted: true, data: data }
+}
+
+/// Case `i` below `CASE_COUNT`, built from a good uncompressed state `d` with a cartridge.
+pub fn make_case(d: [u8], i: u64) -> Case {
+    if i >= 8u64 && i < 28u64 {
+        let at: u64 = cut_point(d, i - 8u64)
+        return bad("truncated at $at", head(d, at))
+    }
+    if i >= 28u64 && i < 48u64 {
+        // The same cuts with the header's length patched, so the section walk has to find it.
+        let at: u64 = cut_point(d, i - 28u64)
+        let v: Vec<u8> = head(d, at)
+        if at >= 16u64 { patch_length(mut v) }
+        return bad("cut at $at, header length patched", v)
+    }
+    let ndsg: Span = span_of(d, "NDSG")
+    let gp3d: Span = span_of(d, "GP3D")
+    let body: u64 = ndsg.at + 16u64
+    match i {
+        0u64 => bad("wrong magic", set8(d, 0u64, b"X"[0])),
+        1u64 => bad("major version 15", set8(d, 4u64, 15u8)),
+        2u64 => bad("major version 13", set8(d, 4u64, 13u8)),
+        3u64 => bad("minor version 1", set8(d, 6u64, 1u8)),
+        4u64 => bad("config word 1 (DSi)", set32(d, body, 1u32)),
+        5u64 => {
+            let extra: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+            bad("4 trailing bytes", splice(d, d.len(), d.len(), extra))
+        },
+        6u64 => {
+            let extra: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+            let v: Vec<u8> = splice(d, d.len(), d.len(), extra)
+            patch_length(mut v)
+            bad("4 trailing bytes, header length patched", v)
+        },
+        7u64 => {
+            let v: Vec<u8> = Vec.new()
+            bad("empty file", v)
+        },
+        48u64 => bad("section NDSG missing", without(d, "NDSG")),
+        49u64 => bad("section DMA3 missing", without(d, "DMA3")),
+        50u64 => bad("section NDCS missing", without(d, "NDCS")),
+        51u64 => bad("section GP3D missing", without(d, "GP3D")),
+        52u64 => bad("section WIFI missing", without(d, "WIFI")),
+        53u64 => bad("ARM9 length plus 1", changed_length(d, "ARM9", 1)),
+        54u64 => bad("ARM9 length minus 1", changed_length(d, "ARM9", -1)),
+        55u64 => bad("WIFI length plus 1", changed_length(d, "WIFI", 1)),
+        56u64 => bad("WIFI length minus 1", changed_length(d, "WIFI", -1)),
+        57u64 => bad("DMA0 length 0", with_length(d, "DMA0", 0)),
+        58u64 => bad("DMA0 length 0xFFFFFFFF", with_length(d, "DMA0", 0xFFFF_FFFFu64)),
+        59u64 => bad("NDCS length plus 1", changed_length(d, "NDCS", 1)),
+        60u64 => {
+            // DMA0 and DMA1 swapped.
+            let a: Span = span_of(d, "DMA0")
+            let v: Vec<u8> = head(d, d.len())
+            v[a.at + 3u64] = b"1"[0]
+            v[a.at + a.len + 3u64] = b"0"[0]
+            bad("sections DMA0 and DMA1 swapped", v)
+        },
+        61u64 => {
+            // An unknown, empty section between two real ones.
+            let a: Span = span_of(d, "DMA0")
+            let extra: [u8; 16] = [b"Z"[0], b"Z"[0], b"Z"[0], b"Z"[0], 16u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+            let v: Vec<u8> = splice(d, a.at, a.at, extra)
+            patch_length(mut v)
+            bad("unknown section ZZZZ added", v)
+        },
+        62u64 => bad("IPC FIFO ReadPos 99", set32(d, body + 0x101_803Eu64, 99u32)),
+        63u64 => bad("scheduler FuncID 7", set32(d, body + 0x101_815Cu64 + 8u64, 7u32)),
+        64u64 => bad("polygon 0 NumVertices 11", set32(d, gp3d.at + 16u64 + 0xC_1CE1u64 + 0x28u64, 11u32)),
+        65u64 => bad("RenderPolygonRAM[5] 70000", set32(d, gp3d.at + 16u64 + 0x17_DF05u64 + 20u64, 70000u32)),
+        66u64 => bad("SRAMLength 0x7FFFFFFF", set32(d, span_of(d, "NDCS").at + 16u64 + 0x17u64, 0x7FFF_FFFFu32)),
+        67u64 => bad("unknown cartridge type", set32(d, span_of(d, "NDSC").at + 16u64 + 0x8Eu64, 0x999u32)),
+        68u64 => bad("slot-2 cartridge type 1", set32(d, span_of(d, "GBAC").at + 16u64, 1u32)),
+        69u64 => fine("file header reserved word set", set8(d, 12u64, 0x5Au8)),
+        70u64 => fine("ARM9 section reserved bytes set", set8(d, span_of(d, "ARM9").at + 8u64, 0x5Au8)),
+        _ => fine("bool LagFrameFlag = 2", set32(d, body + 0x101_8330u64, 2u32)),
+    }
+}

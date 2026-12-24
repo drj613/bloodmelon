@@ -1,0 +1,61 @@
+/// `ARM9`, `ARM7` and `CP15`.
+namespace savestate;
+
+pub const ITCM_LEN: u64 = 0x8000
+pub const DTCM_LEN: u64 = 0x4000
+
+pub struct Arm {
+    cycles: i32 = 0,
+    halted: u32 = 0,
+    r: [u32; 16] = [0u32; 16],
+    cpsr: u32 = 0,
+    r_fiq: [u32; 8] = [0u32; 8],
+    r_svc: [u32; 3] = [0u32; 3],
+    r_abt: [u32; 3] = [0u32; 3],
+    r_irq: [u32; 3] = [0u32; 3],
+    r_und: [u32; 3] = [0u32; 3],
+    cur_instr: u32 = 0,
+    next_instr: [u32; 2] = [0u32; 2],
+    exception_base: u32 = 0,
+}
+
+pub struct Cp15 {
+    control: u32 = 0,
+    dtcm_setting: u32 = 0,
+    itcm_setting: u32 = 0,
+    pu_code_cacheable: u32 = 0,
+    pu_data_cacheable: u32 = 0,
+    pu_data_cache_write: u32 = 0,
+    pu_code_rw: u32 = 0,
+    pu_data_rw: u32 = 0,
+    pu_region: [u32; 8] = [0u32; 8],
+}
+
+pub fn walk_arm(mut c: Codec, mut a: Arm) {
+    c.i32("Cycles", mut a.cycles)
+    let _ = c.u32("Halted", mut a.halted)
+    c.u32s("R", mut a.r)
+    let _ = c.u32("CPSR", mut a.cpsr)
+    c.u32s("R_FIQ", mut a.r_fiq)
+    c.u32s("R_SVC", mut a.r_svc)
+    c.u32s("R_ABT", mut a.r_abt)
+    c.u32s("R_IRQ", mut a.r_irq)
+    c.u32s("R_UND", mut a.r_und)
+    let _ = c.u32("CurInstr", mut a.cur_instr)
+    c.u32s("NextInstr", mut a.next_instr)
+    let _ = c.u32("ExceptionBase", mut a.exception_base)
+}
+
+pub fn walk_cp15(mut c: Codec, mut p: Cp15, mut itcm: [u8], mut dtcm: [u8]) {
+    let _ = c.u32("CP15Control", mut p.control)
+    let _ = c.u32("DTCMSetting", mut p.dtcm_setting)
+    let _ = c.u32("ITCMSetting", mut p.itcm_setting)
+    c.u8s("ITCM", mut itcm)
+    c.u8s("DTCM", mut dtcm)
+    let _ = c.u32("PU_CodeCacheable", mut p.pu_code_cacheable)
+    let _ = c.u32("PU_DataCacheable", mut p.pu_data_cacheable)
+    let _ = c.u32("PU_DataCacheWrite", mut p.pu_data_cache_write)
+    let _ = c.u32("PU_CodeRW", mut p.pu_code_rw)
+    let _ = c.u32("PU_DataRW", mut p.pu_data_rw)
+    c.u32s("PU_Region", mut p.pu_region)
+}

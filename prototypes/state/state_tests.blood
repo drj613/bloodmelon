@@ -1,0 +1,204 @@
+/// Tests build their own states, so no file is needed.
+namespace savestate;
+
+/// Deterministic filler (xorshift).
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    x
+}
+
+/// A console whose saved form has random bytes in every field the loader does not range-check.
+/// Sections are filled with noise, then the fields that steer layout or index something are
+/// put back in range.
+fn noisy_state(cart_type: u32, seed: u64) -> Vec<u8> fails { LoadError } {
+    let n: Console = Console.new()
+    n.regs.cart.cart_type = cart_type
+    if is_retail(cart_type) {
+        n.regs.cart_state.sram_length = 8192
+        n.mem.sram = std.bytes.Bytes.zeroed(8192).into_vec()
+    }
+    let d: Vec<u8> = n.save()
+    let all: Vec<Span> = spans(d)
+    let x: u64 = seed
+    for k in 0..all.len() {
+        for i in all[k].at + 16u64..all[k].at + all[k].len {
+            d[i] = next(mut x).to_u8()
+        }
+    }
+    repair(mut d, cart_type)
+    d
+}
+
+fn put(mut d: Vec<u8>, at: u64, x: u32) {
+    std.bytes.store_u32_le_slice(mut d, at, x)
+}
+
+fn repair(mut d: Vec<u8>, cart_type: u32) {
+    let body: u64 = span_of(d, "NDSG").at + 16u64
+    put(mut d, body, 0)
+    for f in 0..2u64 {
+        for w in 0..3u64 { put(mut d, body + 0x101_803Au64 + f * 0x4Cu64 + w * 4u64, 1) }
+    }
+    for i in 0..25u64 { put(mut d, body + 0x101_815Cu64 + i * 16u64 + 8u64, 2) }
+    let ndsc: u64 = span_of(d, "NDSC").at + 16u64
+    put(mut d, ndsc + 0x8Eu64, cart_type)
+    if is_retail(cart_type) { put(mut d, span_of(d, "NDCS").at + 16u64 + 0x17u64, 8192) }
+    put(mut d, span_of(d, "GBAC").at + 16u64, 0)
+    let g: u64 = span_of(d, "GP3D").at + 16u64
+    for w in 0..3u64 {
+        put(mut d, g + w * 4u64, 3)
+        put(mut d, g + 0x80Cu64 + w * 4u64, 3)
+        put(mut d, g + 0x17_DCE1u64 + w * 4u64, 3)
+    }
+    put(mut d, g + 0x9EBu64, 32)
+    put(mut d, g + 0x1CC5u64, 0xFFFF_FFFFu32)
+    put(mut d, g + 0x1CC9u64, 1)
+    put(mut d, g + 0x1CCDu64, 6144)
+    put(mut d, g + 0x1CD1u64, 2048)
+    put(mut d, g + 0x1CD5u64, 2048)
+    for p in 0..4096u64 {
+        let at: u64 = g + 0xC_1CE1u64 + p * 188u64
+        for v in 0..10u64 { put(mut d, at + v * 4u64, (p + v).to_u32()) }
+        put(mut d, at + 0x28u64, 10)
+    }
+    put(mut d, g + 0x17_DF01u64, 2048)
+    for i in 0..2048u64 { put(mut d, g + 0x17_DF05u64 + i * 4u64, i.to_u32()) }
+}
+
+/// Loads `d` into `n` and returns the save.
+fn reload(mut n: Console, d: [u8]) -> Vec<u8> fails { LoadError } {
+    let _ = n.load(std.slice.to_vec(d))?
+    n.save()
+}
+
+fn round_trips(cart_type: u32, seed: u64) -> bool fails { LoadError } {
+    let d: Vec<u8> = noisy_state(cart_type, seed)?
+    let n: Console = Console.new()
+    let out: Vec<u8> = reload(mut n, d)?
+    std.slice.eq(out.view_of(), d.view_of())
+}
+
+test "round trip: retail cartridge" { assert round_trips(CART_RETAIL, 1)? }
+test "round trip: retail infrared" { assert round_trips(CART_RETAIL_IR, 2)? }
+test "round trip: retail NAND" { assert round_trips(CART_RETAIL_NAND, 3)? }
+test "round trip: retail Bluetooth" { assert round_trips(CART_RETAIL_BT, 4)? }
+test "round trip: unlicensed R4" { assert round_trips(CART_R4, 5)? }
+test "round trip: generic cartridge" { assert round_trips(CART_GENERIC, 6)? }
+test "round trip: homebrew" { assert round_trips(CART_HOMEBREW, 7)? }
+test "round trip: no cartridge, no NDCS" { assert round_trips(CART_NONE, 8)? }
+
+test "every section accounts for every byte, none opaque" {
+    let d: Vec<u8> = noisy_state(CART_RETAIL, 9)?
+    let size: u64 = d.len()
+    let n: Console = Console.new()
+    let report: LoadReport = n.load(move d)?
+    let total: u64 = 0
+    for i in 0..report.sections.len() {
+        assert report.sections[i].opaque() == 0u64
+        total += report.sections[i].total
+    }
+    assert total == size
+    assert report.sections.len() == SECTION_COUNT + 1u64
+}
+
+test "snapshot and restore are exact" {
+    let a: Console = Console.new()
+    let b: Console = Console.new()
+    let snap: Console = Console.new()
+    let da: Vec<u8> = noisy_state(CART_RETAIL, 10)?
+    let db: Vec<u8> = noisy_state(CART_RETAIL, 11)?
+    let _ = a.load(da.clone())?
+    let _ = b.load(db.clone())?
+    snap.copy_from(a)
+    a.copy_from(b)
+    let now_b: Vec<u8> = a.save()
+    assert std.slice.eq(now_b.view_of(), db.view_of())
+    a.copy_from(snap)
+    let back: Vec<u8> = a.save()
+    assert std.slice.eq(back.view_of(), da.view_of())
+    // The derived deep copy agrees with the in-place one.
+    let c: Console = a.clone()
+    let cloned: Vec<u8> = c.save()
+    assert std.slice.eq(cloned.view_of(), da.view_of())
+}
+
+test "two consoles are independent" {
+    let a: Console = Console.new()
+    let b: Console = Console.new()
+    a.regs.arm9.r[0] = 1
+    a.mem.main_ram[0] = 2
+    a.mem.vram[8][5] = 3
+    assert b.regs.arm9.r[0] == 0u32
+    assert b.mem.main_ram[0] == 0u8
+    assert b.mem.vram[8][5] == 0u8
+}
+
+test "bad files are refused and leave the console alone" {
+    let good: Vec<u8> = noisy_state(CART_RETAIL, 12)?
+    let held: Vec<u8> = noisy_state(CART_RETAIL, 13)?
+    let n: Console = Console.new()
+    let _ = n.load(held.clone())?
+    for i in 0..CASE_COUNT {
+        let c: Case = make_case(good.view_of(), i)
+        let ok: bool = true
+        let message: str = ""
+        try {
+            let _ = n.load(c.data.clone())?
+        } catch {
+            LoadError.Refused { section, offset, reason } => {
+                ok = false
+                message = refusal(section, offset, reason)
+            },
+        }
+        assert ok == c.accepted
+        if ok {
+            let _ = n.load(held.clone())?
+        } else {
+            assert message.starts_with("savestate: ")
+            assert message.contains(" at 0x")
+        }
+    }
+    let after: Vec<u8> = n.save()
+    assert std.slice.eq(after.view_of(), held.view_of())
+}
+
+fn message_for(d: [u8]) -> str {
+    let n: Console = Console.new()
+    try {
+        let _ = n.load(std.slice.to_vec(d))?
+        "accepted"
+    } catch {
+        LoadError.Refused { section, offset, reason } => refusal(section, offset, reason),
+    }
+}
+
+test "messages name the section, the offset and the reason" {
+    let d: Vec<u8> = noisy_state(CART_RETAIL, 14)?
+    let magic: Case = make_case(d.view_of(), 0)
+    assert message_for(magic.data) == "savestate: header at 0x0: bad magic 58 45 4C 4E, expected \"MELN\""
+    let config: Case = make_case(d.view_of(), 4)
+    assert message_for(config.data) == "savestate: NDSG at 0x20: state has console config 0x1, this machine has 0x0"
+    let length: Case = make_case(d.view_of(), 53)
+    assert message_for(length.data).ends_with("section ARM9 has length 189, expected 188")
+    let gone: Case = make_case(d.view_of(), 49)
+    assert message_for(gone.data).ends_with("section DMA3 is missing; got \"DMA4\"")
+}
+
+test "a changed byte shows in the dump" {
+    let d: Vec<u8> = noisy_state(CART_RETAIL, 15)?
+    let n: Console = Console.new()
+    let _ = n.load(d.clone())?
+    let base: std.bytes.Bytes = n.dump()
+    let all: Vec<Span> = spans(d)
+    for k in 0..all.len() {
+        // The last byte of each section is a plain value in every layout.
+        let v: Vec<u8> = d.clone()
+        let at: u64 = all[k].at + all[k].len - 1u64
+        v[at] = v[at] ^ 1u8
+        let _ = n.load(move v)?
+        let other: std.bytes.Bytes = n.dump()
+        assert !std.slice.eq(base.view_of(), other.view_of())
+    }
+}
