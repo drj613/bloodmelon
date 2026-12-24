@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Reads a cpufuzz vector file with fixed offsets only (FORMAT.md) and prints
+// totals. `cpufuzz totals FILE` prints the same line from the C++ side.
+//
+//   BLOOD_QUERY_V2_COLD=1 blood run examples/read.blood -- vectors.bin
+
+struct Totals {
+    vectors: u64,
+    arm7: u64,
+    thumb: u64,
+    exceptions: u64,
+    cycles: u64,
+    pc_sum: u64,
+    pre_words: u64,
+    post_words: u64,
+}
+
+fn u32_at(d: Vec<u8>, at: u64) -> u32 {
+    std.bytes.load_u32_le(d, at)
+}
+
+// Adds up one 704-byte vector record.
+@overflow(wrap)
+fn add(d: Vec<u8>, at: u64, mut t: Totals) {
+    t.vectors = t.vectors + 1u64
+    if d[at] == 7u8 { t.arm7 = t.arm7 + 1u64 }
+    t.thumb = t.thumb + d[at + 1u64].to_u64()
+    if d[at + 3u64] != 0u8 { t.exceptions = t.exceptions + 1u64 }
+    t.cycles = t.cycles + u32_at(d, at + 16u64).to_u64()
+    t.pre_words = t.pre_words + u32_at(d, at + 32u64).to_u64()
+    t.post_words = t.post_words + u32_at(d, at + 36u64).to_u64()
+    t.pc_sum = t.pc_sum + u32_at(d, at + 220u64 + 15u64 * 4u64).to_u64()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let path: str = std.os.args()[0]
+    try {
+        let d: Vec<u8> = std.sys.Fs.read(path)?
+        // "CPUVEC01", then the sizes this reader was written for.
+        if d.len() < 64u64 || u32_at(d, 0u64) != 0x56555043u32 || u32_at(d, 4u64) != 0x31304345u32
+            || u32_at(d, 8u64) != 64u32 || u32_at(d, 16u64) != 32u32 || u32_at(d, 24u64) != 128u32
+            || u32_at(d, 32u64) != 704u32 {
+            std.sys.Stdio.eprintln("not a vector file of this format")
+            return 1
+        }
+        let handlers: u64 = u32_at(d, 12u64).to_u64()
+        let profiles: u64 = u32_at(d, 20u64).to_u64()
+        let count: u64 = u32_at(d, 28u64).to_u64()
+        let first: u64 = 64u64 + handlers * 32u64 + profiles * 128u64
+        if d.len() != first + count * 704u64 {
+            std.sys.Stdio.eprintln("file size does not match the header")
+            return 1
+        }
+        let t = Totals { vectors: 0, arm7: 0, thumb: 0, exceptions: 0, cycles: 0, pc_sum: 0, pre_words: 0, post_words: 0 }
+        let i: u64 = 0u64
+        while i < count {
+            add(d, first + i * 704u64, mut t)
+            i = i + 1u64
+        }
+        std.sys.Stdio.write_out("vectors=${t.vectors} arm7=${t.arm7} thumb=${t.thumb} exceptions=${t.exceptions} cycles=${t.cycles} pc_sum=${t.pc_sum} pre_words=${t.pre_words} post_words=${t.post_words}\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read $path")
+            1
+        },
+    }
+}
