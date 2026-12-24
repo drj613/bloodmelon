@@ -1,0 +1,51 @@
+Counts executed ARM instructions per console thread, for linkrun's measurements.
+Interpreter only. Applied to a private copy of the core by -DLINKCORE_COUNT=ON.
+
+--- a/src/ARM.cpp
++++ b/src/ARM.cpp
+@@ -29,6 +29,9 @@
+ #include "GPU.h"
+ #include "ARMJIT_Memory.h"
+ 
++// linkcore: instructions executed by this thread's console, [0] ARM9, [1] ARM7
++thread_local unsigned long long lk_insns[2];
++
+ namespace melonDS
+ {
+ using Platform::Log;
+@@ -678,6 +681,8 @@
+                 if (R[15] & 0x2) { NextInstr[1] >>= 16; CodeCycles = 0; }
+                 else             NextInstr[1] = CodeRead32(R[15], false);
+ 
++                lk_insns[0]++;
++
+                 // actually execute
+                 u32 icode = (CurInstr >> 6) & 0x3FF;
+                 ARMInterpreter::THUMBInstrTable[icode](this);
+@@ -695,6 +700,8 @@
+                 NextInstr[0] = NextInstr[1];
+                 NextInstr[1] = CodeRead32(R[15], false);
+ 
++                lk_insns[0]++;
++
+                 // actually execute
+                 if (CheckCondition(CurInstr >> 28))
+                 {
+@@ -818,6 +825,8 @@
+                 NextInstr[0] = NextInstr[1];
+                 NextInstr[1] = CodeRead16(R[15]);
+ 
++                lk_insns[1]++;
++
+                 // actually execute
+                 u32 icode = (CurInstr >> 6);
+                 ARMInterpreter::THUMBInstrTable[icode](this);
+@@ -833,6 +842,8 @@
+                 NextInstr[0] = NextInstr[1];
+                 NextInstr[1] = CodeRead32(R[15]);
+ 
++                lk_insns[1]++;
++
+                 // actually execute
+                 if (CheckCondition(CurInstr >> 28))
+                 {
