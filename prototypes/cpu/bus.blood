@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, CP15.cpp, ARM.cpp). Copyright 2016-2026 melonDS team.
+
+/// Memory accesses. RAM, BIOS and the TCMs are here; every other access is answered from
+/// the oracle log.
+namespace cpu;
+
+pub const REC: u64 = 24
+
+pub const K_TURN: u8 = 1
+pub const K_END: u8 = 2
+pub const K_READ: u8 = 3
+pub const K_WRITE: u8 = 4
+pub const K_SET: u8 = 5
+pub const K_RAMW: u8 = 6
+pub const K_FRAME: u8 = 7
+
+pub const FAIL_LOG_END: u32 = 1
+pub const FAIL_KIND: u32 = 2
+pub const FAIL_WIDTH: u32 = 3
+pub const FAIL_ADDR: u32 = 4
+pub const FAIL_TS: u32 = 5
+pub const FAIL_VALUE: u32 = 6
+pub const FAIL_FIELD: u32 = 7
+pub const FAIL_HALT: u32 = 8
+pub const FAIL_TURN_TS: u32 = 9
+pub const FAIL_END_TS: u32 = 10
+pub const FAIL_END_COUNT: u32 = 11
+pub const FAIL_FRAME: u32 = 12
+pub const FAIL_BAD_VECTOR: u32 = 13
+
+pub fn fail_name(f: u32) -> str {
+    match f {
+        1u32 => "log ends inside a frame",
+        2u32 => "record kind or CPU",
+        3u32 => "access width",
+        4u32 => "access address",
+        5u32 => "CPU timestamp at an access",
+        6u32 => "value written",
+        7u32 => "unknown field or width",
+        8u32 => "halt state at the start of a turn",
+        9u32 => "CPU timestamp at the start of a turn",
+        10u32 => "CPU timestamp at the end of a turn",
+        11u32 => "instructions in the turn",
+        12u32 => "frame number",
+        _ => "exception region not executable",
+    }
+}
+
+/// Keeps the first failure and ends the running turn.
+pub fn diverge(mut c: Cpu, mut m: Mem, what: u32, expected: u64, got: u64) {
+    if m.fail == 0u32 {
+        m.fail = what
+        m.fail_expected = expected
+        m.fail_got = got
+    }
+    c.target = 0u64
+}
+
+pub fn log_has(m: Mem) -> bool { m.log_pos + REC <= m.log.len() }
+pub fn log_kind(m: Mem) -> u8 { m.log[m.log_pos] }
+pub fn log_cpu(m: Mem) -> u32 { m.log[m.log_pos + 1u64].to_u32() }
+pub fn log_arg(m: Mem) -> u32 { m.log[m.log_pos + 2u64].to_u32() }
+pub fn log_flags(m: Mem) -> u32 { m.log[m.log_pos + 3u64].to_u32() }
+pub fn log_addr(m: Mem) -> u32 { std.bytes.load_u32_le(m.log, m.log_pos + 4u64) }
+pub fn log_ts(m: Mem) -> u64 { std.bytes.load_u64_le(m.log, m.log_pos + 8u64) }
+pub fn log_val(m: Mem) -> u64 { std.bytes.load_u64_le(m.log, m.log_pos + 16u64) }
+
+/// Takes the access record this instruction must be at, then whatever follows it.
+@cold
+fn log_access(mut c: Cpu, mut m: Mem, kind: u8, bits: u32, addr: u32, value: u32) -> u32 {
+    if m.fail != 0u32 || m.open_bus { return 0u32 }
+    if !log_has(m) { diverge(mut c, mut m, FAIL_LOG_END, 0u64, 0u64); return 0u32 }
+    if log_kind(m) != kind || log_cpu(m) != c.num {
+        diverge(mut c, mut m, FAIL_KIND, log_kind(m).to_u64(), kind.to_u64())
+        return 0u32
+    }
+    let got: u32 = log_val(m).to_u32()
+    if m.log_check {
+        if log_arg(m) != bits { diverge(mut c, mut m, FAIL_WIDTH, log_arg(m).to_u64(), bits.to_u64()) }
+        if log_addr(m) != addr { diverge(mut c, mut m, FAIL_ADDR, log_addr(m).to_u64(), addr.to_u64()) }
+        if log_ts(m) != c.ts { diverge(mut c, mut m, FAIL_TS, log_ts(m), c.ts) }
+        if kind == K_WRITE && log_val(m) != value.to_u64() {
+            diverge(mut c, mut m, FAIL_VALUE, log_val(m), value.to_u64())
+        }
+    }
+    m.log_pos += REC
+    effects(mut c, mut m)
+    got
+}
+
+/// RAM writes and changes that belong to the access just taken.
+fn effects(mut c: Cpu, mut m: Mem) {
+    while log_has(m) {
+        let kind: u8 = log_kind(m)
+        if kind == K_RAMW {
+            ram_write(mut c, mut m)
+        } else if kind == K_SET {
+            let field: u32 = log_arg(m)
+            let val: u64 = log_val(m)
+            m.log_pos += REC
+            apply_set(mut c, mut m, field, val)
+        } else {
+            break
+        }
+    }
+}
+
+@overflow(wrap)
+fn apply_set(mut c: Cpu, mut m: Mem, field: u32, val: u64) {
+    match field {
+        1u32 => c.irq = (val & 0xFFu64).to_u32(),
+        2u32 => c.halted = (val & 0xFFu64).to_u32(),
+        3u32 => c.target = val,
+        4u32 => c.ts = val,
+        5u32 => map_swram(mut m, (val & 0xFFu64).to_u32()),
+        6u32 => {
+            let old: u32 = m.exmemcnt0
+            m.exmemcnt0 = (val & 0xFFFFu64).to_u32()
+            m.exmemcnt1 = ((val >> 16u64) & 0xFFFFu64).to_u32()
+            if ((old ^ m.exmemcnt0) & 0xFFu32) != 0u32 { set_gba_timings(mut m) }
+        },
+        7u32 => {
+            m.wifiwaitcnt = (val & 0xFFFFu64).to_u32()
+            update_wifi_timings(mut m)
+        },
+        8u32 => {
+            let change: u32 = m.powcnt2 ^ (val & 0xFFFFu64).to_u32()
+            m.powcnt2 = (val & 0xFFFFu64).to_u32()
+            if (change & 2u32) != 0u32 { update_wifi_timings(mut m) }
+        },
+        9u32 => m.biosprot = (val & 0xFFFFu64).to_u32(),
+        _ => diverge(mut c, mut m, FAIL_FIELD, field.to_u64(), 0u64),
+    }
+}
+
+/// A device's write into RAM: apply the record at the cursor.
+pub fn ram_write(mut c: Cpu, mut m: Mem) {
+    let cpu: u32 = log_cpu(m)
+    let bits: u32 = log_arg(m)
+    let addr: u32 = log_addr(m)
+    let val: u32 = log_val(m).to_u32()
+    m.log_pos += REC
+    if bits != 8u32 && bits != 16u32 && bits != 32u32 {
+        diverge(mut c, mut m, FAIL_FIELD, bits.to_u64(), 0u64)
+        return
+    }
+    let size: u32 = bits >> 3u32
+    let top: u32 = addr >> 24u32
+    if top == 2u32 {
+        let at: u64 = (addr & 0x3F_FFFFu32 & ~(size - 1u32)).to_u64()
+        store(mut m.main, at, size, val)
+    } else if top == 3u32 {
+        if cpu == 0u32 {
+            if m.sw9_on {
+                let at: u64 = m.sw9_base + (addr & m.sw9_mask & ~(size - 1u32)).to_u64()
+                store(mut m.swram, at, size, val)
+            }
+        } else if (addr & 0x0080_0000u32) == 0u32 && m.sw7_on {
+            let at: u64 = m.sw7_base + (addr & m.sw7_mask & ~(size - 1u32)).to_u64()
+            store(mut m.swram, at, size, val)
+        } else {
+            let at: u64 = (addr & 0xFFFFu32 & ~(size - 1u32)).to_u64()
+            store(mut m.wram7, at, size, val)
+        }
+    }
+}
+
+fn store(mut ram: Vec<u8>, at: u64, size: u32, val: u32) {
+    match size {
+        1u32 => ram[at] = val.to_u8(),
+        2u32 => std.bytes.store_u16_le_slice(mut ram, at, val.to_u16()),
+        _ => std.bytes.store_u32_le_slice(mut ram, at, val),
+    }
+}
+
+fn load(ram: Vec<u8>, at: u64, size: u32) -> u32 {
+    match size {
+        1u32 => ram[at].to_u32(),
+        2u32 => std.bytes.load_u16_le(ram, at).to_u32(),
+        _ => std.bytes.load_u32_le(ram, at),
+    }
+}
+
+// ---- ARM9 bus -------------------------------------------------------------
+
+/// `addr` is as the CPU passes it: aligned for 16 and 32 bits.
+@overflow(wrap)
+@inline
+fn bus9_read(mut c: Cpu, mut m: Mem, addr: u32, size: u32) -> u32 {
+    let al: u32 = ~(size - 1u32)
+    if (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32 {
+        return load(m.bios9, (addr & 0xFFFu32 & al).to_u64(), size)
+    }
+    let top: u32 = addr >> 24u32
+    if top == 2u32 { return load(m.main, (addr & 0x3F_FFFFu32 & al).to_u64(), size) }
+    if top == 3u32 {
+        if !m.sw9_on { return 0u32 }
+        return load(m.swram, m.sw9_base + (addr & m.sw9_mask & al).to_u64(), size)
+    }
+    log_access(mut c, mut m, K_READ, size << 3u32, addr, 0u32)
+}
+
+@overflow(wrap)
+@inline
+fn bus9_write(mut c: Cpu, mut m: Mem, addr: u32, size: u32, val: u32) {
+    let al: u32 = ~(size - 1u32)
+    let top: u32 = addr >> 24u32
+    if top == 2u32 {
+        store(mut m.main, (addr & 0x3F_FFFFu32 & al).to_u64(), size, val)
+    } else if top == 3u32 {
+        if m.sw9_on {
+            let at: u64 = m.sw9_base + (addr & m.sw9_mask & al).to_u64()
+            store(mut m.swram, at, size, val)
+        }
+    } else {
+        let _ = log_access(mut c, mut m, K_WRITE, size << 3u32, addr, val)
+    }
+}
+
+pub fn bus9_read8(mut c: Cpu, mut m: Mem, addr: u32) -> u32 { bus9_read(mut c, mut m, addr, 1u32) }
+pub fn bus9_read16(mut c: Cpu, mut m: Mem, addr: u32) -> u32 { bus9_read(mut c, mut m, addr, 2u32) }
+pub fn bus9_read32(mut c: Cpu, mut m: Mem, addr: u32) -> u32 { bus9_read(mut c, mut m, addr, 4u32) }
+pub fn bus9_write8(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { bus9_write(mut c, mut m, addr, 1u32, v & 0xFFu32) }
+pub fn bus9_write16(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { bus9_write(mut c, mut m, addr, 2u32, v & 0xFFFFu32) }
+pub fn bus9_write32(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { bus9_write(mut c, mut m, addr, 4u32, v) }
+
+// ---- ARM7 bus -------------------------------------------------------------
+
+@overflow(wrap)
+@inline
+fn bus7_read(mut c: Cpu, mut m: Mem, addr: u32, size: u32) -> u32 {
+    let al: u32 = ~(size - 1u32)
+    if addr < 0x4000u32 {
+        let pc: u32 = c.r[15u64]
+        if pc >= 0x4000u32 || (addr < m.biosprot && pc >= m.biosprot) {
+            return 0xFFFF_FFFFu32 >> (32u32 - (size << 3u32))
+        }
+        return load(m.bios7, (addr & al).to_u64(), size)
+    }
+    let top: u32 = addr >> 24u32
+    if top == 2u32 { return load(m.main, (addr & 0x3F_FFFFu32 & al).to_u64(), size) }
+    if top == 3u32 {
+        if (addr & 0x0080_0000u32) == 0u32 && m.sw7_on {
+            return load(m.swram, m.sw7_base + (addr & m.sw7_mask & al).to_u64(), size)
+        }
+        return load(m.wram7, (addr & 0xFFFFu32 & al).to_u64(), size)
+    }
+    log_access(mut c, mut m, K_READ, size << 3u32, addr, 0u32)
+}
+
+@overflow(wrap)
+@inline
+fn bus7_write(mut c: Cpu, mut m: Mem, addr: u32, size: u32, val: u32) {
+    let al: u32 = ~(size - 1u32)
+    let top: u32 = addr >> 24u32
+    if top == 2u32 {
+        store(mut m.main, (addr & 0x3F_FFFFu32 & al).to_u64(), size, val)
+    } else if top == 3u32 {
+        if (addr & 0x0080_0000u32) == 0u32 && m.sw7_on {
+            let at: u64 = m.sw7_base + (addr & m.sw7_mask & al).to_u64()
+            store(mut m.swram, at, size, val)
+        } else {
+            store(mut m.wram7, (addr & 0xFFFFu32 & al).to_u64(), size, val)
+        }
+    } else {
+        let _ = log_access(mut c, mut m, K_WRITE, size << 3u32, addr, val)
+    }
+}
+
+pub fn bus7_read8(mut c: Cpu, mut m: Mem, addr: u32) -> u32 { bus7_read(mut c, mut m, addr, 1u32) }
+pub fn bus7_read16(mut c: Cpu, mut m: Mem, addr: u32) -> u32 { bus7_read(mut c, mut m, addr, 2u32) }
+pub fn bus7_read32(mut c: Cpu, mut m: Mem, addr: u32) -> u32 { bus7_read(mut c, mut m, addr, 4u32) }
+pub fn bus7_write8(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { bus7_write(mut c, mut m, addr, 1u32, v & 0xFFu32) }
+pub fn bus7_write16(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { bus7_write(mut c, mut m, addr, 2u32, v & 0xFFFFu32) }
+pub fn bus7_write32(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { bus7_write(mut c, mut m, addr, 4u32, v) }
+
+// ---- data accesses --------------------------------------------------------
+//
+// Reads return the value, or `ABORTED` when the ARM9 protection unit refused and the
+// destination must stay as it is.
+
+pub const ABORTED: u64 = 0x1_0000_0000
+
+/// Whether a read at `addr` with its own PU check may go on; aborts if not.
+fn allowed(mut c: Cpu, mut m: Mem, addr: u32, bit: u8) -> bool {
+    if (pu_bits(c, m, addr) & bit) != 0u8 { return true }
+    data_abort(mut c, mut m)
+    false
+}
+
+/// `size` 1, 2 or 4: `DataRead8`, `DataRead16`, `DataRead32`.
+@overflow(wrap)
+@inline
+fn data_read(mut c: Cpu, mut m: Mem, target: u32, size: u32) -> u64 {
+    let addr: u32 = target
+    if c.num == 0u32 {
+        if !allowed(mut c, mut m, addr, 1u8) { return ABORTED }
+        c.data_region = addr
+        addr &= ~(size - 1u32)
+        if addr < m.itcm_size {
+            c.data_cycles = 1i32
+            return load(m.itcm, (addr & 0x7FFFu32).to_u64(), size).to_u64()
+        }
+        if (addr & m.dtcm_mask) == m.dtcm_base {
+            c.data_cycles = 1i32
+            return load(m.dtcm, (addr & 0x3FFFu32).to_u64(), size).to_u64()
+        }
+        let v: u32 = bus9_read(mut c, mut m, addr, size)
+        let k: u64 = if size == 4u32 { 2u64 } else { 1u64 }
+        c.data_cycles = m.mt9[(addr >> 12u32).to_u64() * 4u64 + k].to_u32().to_i32()
+        v.to_u64()
+    } else {
+        addr &= ~(size - 1u32)
+        let v: u32 = bus7_read(mut c, mut m, addr, size)
+        c.data_region = addr
+        c.data_cycles = t7(c, m, (addr >> 15u32).to_i32(), if size == 4u32 { 2u64 } else { 0u64 })
+        v.to_u64()
+    }
+}
+
+/// `DataRead32S`: the following word of a block transfer.
+@overflow(wrap)
+pub fn read32s(mut c: Cpu, mut m: Mem, target: u32) -> u32 {
+    let addr: u32 = target & ~3u32
+    if c.num == 0u32 {
+        if addr < m.itcm_size {
+            c.data_cycles += 1i32
+            return load(m.itcm, (addr & 0x7FFFu32).to_u64(), 4u32)
+        }
+        if (addr & m.dtcm_mask) == m.dtcm_base {
+            c.data_cycles += 1i32
+            return load(m.dtcm, (addr & 0x3FFFu32).to_u64(), 4u32)
+        }
+        let v: u32 = bus9_read(mut c, mut m, addr, 4u32)
+        c.data_cycles += m.mt9[(addr >> 12u32).to_u64() * 4u64 + 3u64].to_u32().to_i32()
+        v
+    } else {
+        let v: u32 = bus7_read(mut c, mut m, addr, 4u32)
+        c.data_cycles += t7(c, m, (addr >> 15u32).to_i32(), 3u64)
+        v
+    }
+}
+
+/// `DataWrite8`, `DataWrite16`, `DataWrite32`.
+@overflow(wrap)
+@inline
+fn data_write(mut c: Cpu, mut m: Mem, target: u32, size: u32, val: u32) {
+    let addr: u32 = target
+    if c.num == 0u32 {
+        if !allowed(mut c, mut m, addr, 2u8) { return }
+        c.data_region = addr
+        addr &= ~(size - 1u32)
+        if addr < m.itcm_size {
+            c.data_cycles = 1i32
+            store(mut m.itcm, (addr & 0x7FFFu32).to_u64(), size, val)
+            return
+        }
+        if (addr & m.dtcm_mask) == m.dtcm_base {
+            c.data_cycles = 1i32
+            store(mut m.dtcm, (addr & 0x3FFFu32).to_u64(), size, val)
+            return
+        }
+        bus9_write(mut c, mut m, addr, size, val)
+        let k: u64 = if size == 4u32 { 2u64 } else { 1u64 }
+        c.data_cycles = m.mt9[(addr >> 12u32).to_u64() * 4u64 + k].to_u32().to_i32()
+    } else {
+        addr &= ~(size - 1u32)
+        bus7_write(mut c, mut m, addr, size, val)
+        c.data_region = addr
+        c.data_cycles = t7(c, m, (addr >> 15u32).to_i32(), if size == 4u32 { 2u64 } else { 0u64 })
+    }
+}
+
+@overflow(wrap)
+pub fn write32s(mut c: Cpu, mut m: Mem, target: u32, val: u32) {
+    let addr: u32 = target & ~3u32
+    if c.num == 0u32 {
+        if addr < m.itcm_size {
+            c.data_cycles += 1i32
+            store(mut m.itcm, (addr & 0x7FFFu32).to_u64(), 4u32, val)
+            return
+        }
+        if (addr & m.dtcm_mask) == m.dtcm_base {
+            c.data_cycles += 1i32
+            store(mut m.dtcm, (addr & 0x3FFFu32).to_u64(), 4u32, val)
+            return
+        }
+        bus9_write(mut c, mut m, addr, 4u32, val)
+        c.data_cycles += m.mt9[(addr >> 12u32).to_u64() * 4u64 + 3u64].to_u32().to_i32()
+    } else {
+        bus7_write(mut c, mut m, addr, 4u32, val)
+        c.data_cycles += t7(c, m, (addr >> 15u32).to_i32(), 3u64)
+    }
+}
+
+pub fn read8(mut c: Cpu, mut m: Mem, addr: u32) -> u64 { data_read(mut c, mut m, addr, 1u32) }
+pub fn read16(mut c: Cpu, mut m: Mem, addr: u32) -> u64 { data_read(mut c, mut m, addr, 2u32) }
+pub fn read32(mut c: Cpu, mut m: Mem, addr: u32) -> u64 { data_read(mut c, mut m, addr, 4u32) }
+pub fn write8(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { data_write(mut c, mut m, addr, 1u32, v & 0xFFu32) }
+pub fn write16(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { data_write(mut c, mut m, addr, 2u32, v & 0xFFFFu32) }
+pub fn write32(mut c: Cpu, mut m: Mem, addr: u32, v: u32) { data_write(mut c, mut m, addr, 4u32, v) }
+
+/// Stores a loaded value, unless the read aborted.
+pub fn set_reg(mut c: Cpu, i: u32, v: u64) {
+    if v < ABORTED { c.r[(i & 15u32).to_u64()] = v.to_u32() }
+}

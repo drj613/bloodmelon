@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_ALU.cpp). Copyright 2016-2026 melonDS team.
+
+/// The barrel shifter. `_imm` takes the 5-bit amount of the instruction (0 means 32 for
+/// right shifts, and RRX for rotates), `_reg` the low byte of a register. The `_s` forms
+/// also set C.
+namespace cpu;
+
+@overflow(wrap)
+pub fn lsl_imm(x: u32, s: u32) -> u32 { x << s }
+
+@overflow(wrap)
+pub fn lsr_imm(x: u32, s: u32) -> u32 { if s == 0u32 { 0u32 } else { x >> s } }
+
+@overflow(wrap)
+pub fn asr_imm(x: u32, s: u32) -> u32 {
+    let n: u32 = if s == 0u32 { 31u32 } else { s }
+    (x.to_i32() >> n.to_i32()).to_u32()
+}
+
+@overflow(wrap)
+pub fn ror_imm(cpsr: u32, x: u32, s: u32) -> u32 {
+    if s == 0u32 { (x >> 1u32) | ((cpsr & FLAG_C) << 2u32) } else { x.rotate_right(s) }
+}
+
+@overflow(wrap)
+pub fn lsl_imm_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s == 0u32 { return x }
+    set_c(mut c, (x & (1u32 << (32u32 - s))) != 0u32)
+    x << s
+}
+
+@overflow(wrap)
+pub fn lsr_imm_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s == 0u32 {
+        set_c(mut c, (x >> 31u32) != 0u32)
+        return 0u32
+    }
+    set_c(mut c, (x & (1u32 << (s - 1u32))) != 0u32)
+    x >> s
+}
+
+@overflow(wrap)
+pub fn asr_imm_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s == 0u32 {
+        set_c(mut c, (x >> 31u32) != 0u32)
+    } else {
+        set_c(mut c, (x & (1u32 << (s - 1u32))) != 0u32)
+    }
+    asr_imm(x, s)
+}
+
+@overflow(wrap)
+pub fn ror_imm_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s == 0u32 {
+        let carry: u32 = x & 1u32
+        let out: u32 = (x >> 1u32) | ((c.cpsr & FLAG_C) << 2u32)
+        set_c(mut c, carry != 0u32)
+        return out
+    }
+    set_c(mut c, (x & (1u32 << (s - 1u32))) != 0u32)
+    x.rotate_right(s)
+}
+
+@overflow(wrap)
+pub fn lsl_reg(x: u32, s: u32) -> u32 { if s > 31u32 { 0u32 } else { x << s } }
+
+@overflow(wrap)
+pub fn lsr_reg(x: u32, s: u32) -> u32 { if s > 31u32 { 0u32 } else { x >> s } }
+
+@overflow(wrap)
+pub fn asr_reg(x: u32, s: u32) -> u32 {
+    let n: u32 = if s > 31u32 { 31u32 } else { s }
+    (x.to_i32() >> n.to_i32()).to_u32()
+}
+
+pub fn ror_reg(x: u32, s: u32) -> u32 { x.rotate_right(s & 31u32) }
+
+@overflow(wrap)
+pub fn lsl_reg_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s > 31u32 {
+        set_c(mut c, s == 32u32 && (x & 1u32) != 0u32)
+        return 0u32
+    }
+    if s == 0u32 { return x }
+    set_c(mut c, (x & (1u32 << (32u32 - s))) != 0u32)
+    x << s
+}
+
+@overflow(wrap)
+pub fn lsr_reg_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s > 31u32 {
+        set_c(mut c, s == 32u32 && (x >> 31u32) != 0u32)
+        return 0u32
+    }
+    if s == 0u32 { return x }
+    set_c(mut c, (x & (1u32 << (s - 1u32))) != 0u32)
+    x >> s
+}
+
+@overflow(wrap)
+pub fn asr_reg_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s > 31u32 {
+        set_c(mut c, (x >> 31u32) != 0u32)
+    } else if s > 0u32 {
+        set_c(mut c, (x & (1u32 << (s - 1u32))) != 0u32)
+    }
+    asr_reg(x, s)
+}
+
+/// The C test shifts by `s - 1` even for amounts above 32, where x86 keeps the low 5 bits.
+@overflow(wrap)
+pub fn ror_reg_s(mut c: Cpu, x: u32, s: u32) -> u32 {
+    if s > 0u32 { set_c(mut c, (x & (1u32 << ((s - 1u32) & 31u32))) != 0u32) }
+    x.rotate_right(s & 31u32)
+}

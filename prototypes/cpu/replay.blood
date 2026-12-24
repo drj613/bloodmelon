@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Runs logged frames: the turns come from the oracle log, not from a scheduler.
+namespace cpu;
+
+/// Runs the turn whose record is at the cursor and takes its end record.
+fn run_turn(mut c: Cpu, mut m: Mem) {
+    let arg: u32 = log_arg(m)
+    let flags: u32 = log_flags(m)
+    let ts: u64 = log_ts(m)
+    let target: u64 = log_val(m)
+    m.log_pos += REC
+    if (flags & 8u32) != 0u32 {
+        c.ts = ts
+    } else if m.log_check && c.ts != ts {
+        diverge(mut c, mut m, FAIL_TURN_TS, ts, c.ts)
+        return
+    }
+    // between turns a device can only put a running or woken CPU into halt state 2
+    if m.log_check && arg != c.halted && !(arg == 2u32 && c.halted == 0u32) {
+        diverge(mut c, mut m, FAIL_HALT, arg.to_u64(), c.halted.to_u64())
+        return
+    }
+    c.halted = arg
+    c.irq = flags & 1u32
+    c.wake = (flags & 2u32) != 0u32
+    c.ime = (flags & 4u32) != 0u32
+    c.target = target
+
+    let before: u64 = c.count
+    if c.num == 0u32 { execute9(mut c, mut m) } else { execute7(mut c, mut m) }
+
+    if m.fail != 0u32 { return }
+    if !log_has(m) { diverge(mut c, mut m, FAIL_LOG_END, 0u64, 0u64); return }
+    if log_kind(m) != K_END || log_cpu(m) != c.num {
+        diverge(mut c, mut m, FAIL_KIND, log_kind(m).to_u64(), K_END.to_u64())
+        return
+    }
+    let end_ts: u64 = log_ts(m)
+    let ran: u64 = log_addr(m).to_u64()
+    m.log_pos += REC
+    if m.log_check {
+        if end_ts != c.ts { diverge(mut c, mut m, FAIL_END_TS, end_ts, c.ts) }
+        if ran != c.count - before { diverge(mut c, mut m, FAIL_END_COUNT, ran, c.count - before) }
+    }
+}
+
+/// One logged frame. False when it diverged; `m.fail` says how.
+pub fn run_frame(mut c9: Cpu, mut c7: Cpu, mut m: Mem, frame: u64) -> bool {
+    loop {
+        if !log_has(m) {
+            diverge(mut c9, mut m, FAIL_LOG_END, 0u64, 0u64)
+            return false
+        }
+        let kind: u8 = log_kind(m)
+        let cpu: u32 = log_cpu(m)
+        if kind == K_FRAME {
+            let got: u64 = log_addr(m).to_u64()
+            m.log_pos += REC
+            if got != (frame & 0xFFFF_FFFFu64) {
+                diverge(mut c9, mut m, FAIL_FRAME, got, frame)
+                return false
+            }
+            return true
+        }
+        if kind == K_RAMW {
+            ram_write(mut c9, mut m)
+        } else if kind == K_TURN && cpu == 0u32 {
+            run_turn(mut c9, mut m)
+        } else if kind == K_TURN && cpu == 1u32 {
+            run_turn(mut c7, mut m)
+        } else {
+            diverge(mut c9, mut m, FAIL_KIND, kind.to_u64(), K_TURN.to_u64())
+        }
+        if m.fail != 0u32 { return false }
+    }
+}

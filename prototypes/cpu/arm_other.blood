@@ -1,0 +1,530 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter*.cpp). Copyright 2016-2026 melonDS team.
+
+/// The ARM handlers that are not generated: multiplies, saturating arithmetic, swaps,
+/// block transfers, status and coprocessor moves, branches and exceptions.
+namespace cpu;
+
+fn f0(c: Cpu) -> u32 { c.r[(c.cur & 15u32).to_u64()] }
+fn f8(c: Cpu) -> u32 { c.r[((c.cur >> 8u32) & 15u32).to_u64()] }
+fn f12(c: Cpu) -> u32 { c.r[((c.cur >> 12u32) & 15u32).to_u64()] }
+fn f16(c: Cpu) -> u32 { c.r[((c.cur >> 16u32) & 15u32).to_u64()] }
+fn i12(c: Cpu) -> u64 { ((c.cur >> 12u32) & 15u32).to_u64() }
+fn i16(c: Cpu) -> u64 { ((c.cur >> 16u32) & 15u32).to_u64() }
+fn s_bit(c: Cpu) -> bool { (c.cur & 0x10_0000u32) != 0u32 }
+
+// ---- multiplies ---------------------------------------------------------------
+
+/// ARM7 early termination for signed multipliers: 1 to 4.
+fn mul_steps_signed(rs: u32) -> i32 {
+    if (rs & 0xFFFF_FF00u32) == 0u32 || (rs & 0xFFFF_FF00u32) == 0xFFFF_FF00u32 { 1i32 }
+    else if (rs & 0xFFFF_0000u32) == 0u32 || (rs & 0xFFFF_0000u32) == 0xFFFF_0000u32 { 2i32 }
+    else if (rs & 0xFF00_0000u32) == 0u32 || (rs & 0xFF00_0000u32) == 0xFF00_0000u32 { 3i32 }
+    else { 4i32 }
+}
+
+fn mul_steps_unsigned(rs: u32) -> i32 {
+    if (rs & 0xFFFF_FF00u32) == 0u32 { 1i32 }
+    else if (rs & 0xFFFF_0000u32) == 0u32 { 2i32 }
+    else if (rs & 0xFF00_0000u32) == 0u32 { 3i32 }
+    else { 4i32 }
+}
+
+fn arm9_mul_cycles(c: Cpu) -> i32 { if s_bit(c) { 3i32 } else { 1i32 } }
+
+@overflow(wrap)
+pub fn a_mul(mut c: Cpu, mut m: Mem) {
+    let rm: u32 = f0(c)
+    let rs: u32 = f8(c)
+    let res: u32 = rm * rs
+    c.r[i16(c)] = res
+    if s_bit(c) {
+        set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+        if c.num == 1u32 { set_c(mut c, false) }
+    }
+    let cycles: i32 = if c.num == 0u32 { arm9_mul_cycles(c) } else { mul_steps_signed(rs) }
+    add_ci(mut c, m, cycles)
+}
+
+@overflow(wrap)
+pub fn a_mla(mut c: Cpu, mut m: Mem) {
+    let rm: u32 = f0(c)
+    let rs: u32 = f8(c)
+    let rn: u32 = f12(c)
+    let res: u32 = rm * rs + rn
+    c.r[i16(c)] = res
+    if s_bit(c) {
+        set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+        if c.num == 1u32 { set_c(mut c, false) }
+    }
+    let cycles: i32 = if c.num == 0u32 { arm9_mul_cycles(c) } else { mul_steps_signed(rs) + 1i32 }
+    add_ci(mut c, m, cycles)
+}
+
+/// The 64-bit multiplies share their writeback and flags.
+@overflow(wrap)
+fn long_result(mut c: Cpu, mut m: Mem, res: u64, steps: i32) {
+    c.r[i12(c)] = res.to_u32()
+    c.r[i16(c)] = (res >> 32u64).to_u32()
+    if s_bit(c) {
+        set_nz(mut c, (res >> 63u64) != 0u64, res == 0u64)
+        if c.num == 1u32 { set_c(mut c, false) }
+    }
+    let cycles: i32 = if c.num == 0u32 { arm9_mul_cycles(c) } else { steps + 1i32 }
+    add_ci(mut c, m, cycles)
+}
+
+fn accumulator(c: Cpu) -> u64 { f12(c).to_u64() | (f16(c).to_u64() << 32u64) }
+
+@overflow(wrap)
+fn smul(a: u32, b: u32) -> u64 { (a.to_i32().to_i64() * b.to_i32().to_i64()).to_u64() }
+
+@overflow(wrap)
+pub fn a_umull(mut c: Cpu, mut m: Mem) {
+    let rs: u32 = f8(c)
+    let res: u64 = f0(c).to_u64() * rs.to_u64()
+    long_result(mut c, mut m, res, mul_steps_unsigned(rs))
+}
+
+@overflow(wrap)
+pub fn a_umlal(mut c: Cpu, mut m: Mem) {
+    let rs: u32 = f8(c)
+    let res: u64 = f0(c).to_u64() * rs.to_u64() + accumulator(c)
+    long_result(mut c, mut m, res, mul_steps_unsigned(rs))
+}
+
+@overflow(wrap)
+pub fn a_smull(mut c: Cpu, mut m: Mem) {
+    let rs: u32 = f8(c)
+    let res: u64 = smul(f0(c), rs)
+    long_result(mut c, mut m, res, mul_steps_signed(rs))
+}
+
+@overflow(wrap)
+pub fn a_smlal(mut c: Cpu, mut m: Mem) {
+    let rs: u32 = f8(c)
+    let res: u64 = smul(f0(c), rs) + accumulator(c)
+    long_result(mut c, mut m, res, mul_steps_signed(rs))
+}
+
+// ---- ARMv5 DSP instructions, ARM9 only -----------------------------------------
+
+/// The signed 16-bit half of `v` that bit `bit` of the instruction selects.
+@overflow(wrap)
+fn half(c: Cpu, v: u32, bit: u32) -> u32 {
+    let h: u32 = if (c.cur & (1u32 << bit)) != 0u32 { v >> 16u32 } else { v & 0xFFFFu32 }
+    h.to_u16().to_i16().to_i32().to_u32()
+}
+
+@overflow(wrap)
+fn wide_by_half(a: u32, h: u32) -> u32 {
+    ((a.to_i32().to_i64() * h.to_i32().to_i64()) >> 16i64).to_u64().to_u32()
+}
+
+fn set_q(mut c: Cpu) { c.cpsr |= FLAG_Q }
+
+@overflow(wrap)
+pub fn a_smlaxy(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { return }
+    let a: u32 = half(c, f0(c), 5u32)
+    let b: u32 = half(c, f8(c), 6u32)
+    let rn: u32 = f12(c)
+    let prod: u32 = a * b
+    c.r[i16(c)] = prod + rn
+    if ovf_add(prod, rn) { set_q(mut c) }
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_smlawy(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { return }
+    let b: u32 = half(c, f8(c), 6u32)
+    let rn: u32 = f12(c)
+    let prod: u32 = wide_by_half(f0(c), b)
+    c.r[i16(c)] = prod + rn
+    if ovf_add(prod, rn) { set_q(mut c) }
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_smulxy(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { return }
+    let a: u32 = half(c, f0(c), 5u32)
+    let b: u32 = half(c, f8(c), 6u32)
+    c.r[i16(c)] = a * b
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_smulwy(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { return }
+    let b: u32 = half(c, f8(c), 6u32)
+    c.r[i16(c)] = wide_by_half(f0(c), b)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_smlalxy(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { return }
+    let a: u32 = half(c, f0(c), 5u32)
+    let b: u32 = half(c, f8(c), 6u32)
+    let res: u64 = smul(a, b) + accumulator(c)
+    c.r[i12(c)] = res.to_u32()
+    c.r[i16(c)] = (res >> 32u64).to_u32()
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_clz(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { a_unk(mut c, mut m); return }
+    c.r[i12(c)] = f0(c).leading_zeros()
+    add_c(mut c, m)
+}
+
+/// Saturates an overflowed sum or difference: the sign of the wrong result says which way.
+fn saturate(mut c: Cpu, res: u32) -> u32 {
+    set_q(mut c)
+    if (res >> 31u32) != 0u32 { 0x7FFF_FFFFu32 } else { 0x8000_0000u32 }
+}
+
+@overflow(wrap)
+fn double_sat(mut c: Cpu, v: u32) -> u32 {
+    if ovf_add(v, v) {
+        set_q(mut c)
+        return if (v >> 31u32) != 0u32 { 0x8000_0000u32 } else { 0x7FFF_FFFFu32 }
+    }
+    v << 1u32
+}
+
+@overflow(wrap)
+fn q_store(mut c: Cpu, mut m: Mem, a: u32, b: u32, subtract: bool) {
+    let res: u32 = if subtract { a - b } else { a + b }
+    let over: bool = if subtract { ovf_sub(a, b) } else { ovf_add(a, b) }
+    if over { res = saturate(mut c, res) }
+    c.r[i12(c)] = res
+    add_c(mut c, m)
+}
+
+pub fn a_qadd(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { a_unk(mut c, mut m); return }
+    let a: u32 = f0(c)
+    let b: u32 = f16(c)
+    q_store(mut c, mut m, a, b, false)
+}
+
+pub fn a_qsub(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { a_unk(mut c, mut m); return }
+    let a: u32 = f0(c)
+    let b: u32 = f16(c)
+    q_store(mut c, mut m, a, b, true)
+}
+
+pub fn a_qdadd(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { a_unk(mut c, mut m); return }
+    let a: u32 = f0(c)
+    let n: u32 = f16(c)
+    let b: u32 = double_sat(mut c, n)
+    q_store(mut c, mut m, a, b, false)
+}
+
+pub fn a_qdsub(mut c: Cpu, mut m: Mem) {
+    if c.num != 0u32 { a_unk(mut c, mut m); return }
+    let a: u32 = f0(c)
+    let n: u32 = f16(c)
+    let b: u32 = double_sat(mut c, n)
+    q_store(mut c, mut m, a, b, true)
+}
+
+// ---- swaps ----------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn a_swp(mut c: Cpu, mut m: Mem) {
+    let base: u32 = f16(c)
+    let rm: u32 = f0(c)
+    let v: u64 = read32(mut c, mut m, base)
+    if v < ABORTED {
+        c.r[i12(c)] = v.to_u32().rotate_right((base & 3u32) << 3u32)
+    }
+    let n: i32 = c.data_cycles
+    write32(mut c, mut m, base, rm)
+    c.data_cycles += n
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_swpb(mut c: Cpu, mut m: Mem) {
+    let base: u32 = f16(c)
+    let rm: u32 = f0(c) & 0xFFu32
+    let v: u64 = read8(mut c, mut m, base)
+    set_reg(mut c, c.cur >> 12u32, v)
+    let n: i32 = c.data_cycles
+    write8(mut c, mut m, base, rm)
+    c.data_cycles += n
+    add_cdi(mut c, m)
+}
+
+// ---- block transfers ----------------------------------------------------------
+
+/// The mode `LDM` and `STM` with the S bit use for their registers.
+fn as_user(cpsr: u32) -> u32 { (cpsr & ~0x1Fu32) | 0x10u32 }
+
+@overflow(wrap)
+pub fn a_ldm(mut c: Cpu, mut m: Mem) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let base: u32 = c.r[baseid.to_u64()]
+    let wbbase: u32 = 0u32
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let writeback: bool = (insn & 0x20_0000u32) != 0u32
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    let has_pc: bool = (insn & 0x8000u32) != 0u32
+    let first: bool = true
+
+    if !up {
+        base -= 4u32 * (insn & 0xFFFFu32).popcount()
+        if writeback { wbbase = base }
+        preinc = !preinc
+    }
+    if s && !has_pc { update_mode(mut c, c.cpsr, as_user(c.cpsr), true) }
+
+    for i in 0u32..15u32 {
+        if (insn & (1u32 << i)) != 0u32 {
+            if preinc { base += 4u32 }
+            let v: u64 = block_read(mut c, mut m, base, first)
+            set_reg(mut c, i, v)
+            first = false
+            if !preinc { base += 4u32 }
+        }
+    }
+
+    let pc: u32 = 0u32
+    if has_pc {
+        if preinc { base += 4u32 }
+        let v: u64 = block_read(mut c, mut m, base, first)
+        if v < ABORTED { pc = v.to_u32() }
+        if !preinc { base += 4u32 }
+        if c.num == 1u32 { pc &= ~1u32 }
+    }
+
+    if writeback {
+        if up { wbbase = base }
+        if (insn & (1u32 << baseid)) != 0u32 {
+            // ARM9: written back when the base is the only register or not the last
+            if c.num == 0u32 {
+                let list: u32 = insn & 0xFFFFu32
+                if (list & ~(1u32 << baseid)) == 0u32 || (list & ~((2u32 << baseid) - 1u32)) != 0u32 {
+                    c.r[baseid.to_u64()] = wbbase
+                }
+            }
+        } else {
+            c.r[baseid.to_u64()] = wbbase
+        }
+    }
+
+    if s && !has_pc { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if has_pc { jump_to(mut c, mut m, pc, s) }
+    add_cdi(mut c, m)
+}
+
+fn block_write(mut c: Cpu, mut m: Mem, addr: u32, v: u32, first: bool) {
+    if first { write32(mut c, mut m, addr, v) } else { write32s(mut c, mut m, addr, v) }
+}
+
+@overflow(wrap)
+pub fn a_stm(mut c: Cpu, mut m: Mem) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let base: u32 = c.r[baseid.to_u64()]
+    let oldbase: u32 = base
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let writeback: bool = (insn & 0x20_0000u32) != 0u32
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    let first: bool = true
+
+    if !up {
+        base -= 4u32 * (insn & 0xFFFFu32).popcount()
+        if writeback { c.r[baseid.to_u64()] = base }
+        preinc = !preinc
+    }
+
+    let banked: bool = false
+    if s {
+        let mode: u32 = c.cpsr & 0x1Fu32
+        if mode == 0x11u32 {
+            banked = baseid >= 8u32 && baseid < 15u32
+        } else if mode != 0x10u32 && mode != 0x1Fu32 {
+            banked = baseid >= 13u32 && baseid < 15u32
+        }
+        update_mode(mut c, c.cpsr, as_user(c.cpsr), true)
+    }
+
+    for i in 0u32..16u32 {
+        if (insn & (1u32 << i)) != 0u32 {
+            if preinc { base += 4u32 }
+            let v: u32 = if i == baseid && !banked {
+                if c.num == 0u32 || (insn & ((1u32 << i) - 1u32)) == 0u32 { oldbase } else { base }
+            } else {
+                c.r[i.to_u64()]
+            }
+            block_write(mut c, mut m, base, v, first)
+            first = false
+            if !preinc { base += 4u32 }
+        }
+    }
+
+    if s { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if up && writeback { c.r[baseid.to_u64()] = base }
+    add_cd(mut c, m)
+}
+
+// ---- status registers ----------------------------------------------------------
+
+/// Which saved status register the mode has: 0 for none.
+fn spsr_slot(mode: u32) -> u32 {
+    match mode {
+        0x11u32 => 1u32,
+        0x12u32 => 2u32,
+        0x13u32 => 3u32,
+        0x14u32 | 0x15u32 | 0x16u32 | 0x17u32 => 4u32,
+        0x18u32 | 0x19u32 | 0x1Au32 | 0x1Bu32 => 5u32,
+        _ => 0u32,
+    }
+}
+
+fn spsr_get(c: Cpu, slot: u32) -> u32 {
+    match slot {
+        1u32 => c.r_fiq[7u64],
+        2u32 => c.r_irq[2u64],
+        3u32 => c.r_svc[2u64],
+        4u32 => c.r_abt[2u64],
+        5u32 => c.r_und[2u64],
+        _ => c.cpsr,
+    }
+}
+
+fn spsr_set(mut c: Cpu, slot: u32, v: u32) {
+    match slot {
+        1u32 => c.r_fiq[7u64] = v,
+        2u32 => c.r_irq[2u64] = v,
+        3u32 => c.r_svc[2u64] = v,
+        4u32 => c.r_abt[2u64] = v,
+        5u32 => c.r_und[2u64] = v,
+        _ => c.cpsr = v,
+    }
+}
+
+@overflow(wrap)
+fn msr(mut c: Cpu, mut m: Mem, value: u32) {
+    let spsr: bool = (c.cur & 0x40_0000u32) != 0u32
+    let slot: u32 = 0u32
+    if spsr {
+        slot = spsr_slot(c.cpsr & 0x1Fu32)
+        if slot == 0u32 {
+            add_c(mut c, m)
+            return
+        }
+    }
+    let old: u32 = spsr_get(c, slot)
+    let mask: u32 = 0u32
+    if (c.cur & 0x1_0000u32) != 0u32 { mask |= 0x0000_00FFu32 }
+    if (c.cur & 0x2_0000u32) != 0u32 { mask |= 0x0000_FF00u32 }
+    if (c.cur & 0x4_0000u32) != 0u32 { mask |= 0x00FF_0000u32 }
+    if (c.cur & 0x8_0000u32) != 0u32 { mask |= 0xFF00_0000u32 }
+    if !spsr { mask &= 0xFFFF_FFDFu32 }
+    if (c.cpsr & 0x1Fu32) == 0x10u32 { mask &= 0xFFFF_FF00u32 }
+    let val: u32 = value | 0x10u32
+    let new: u32 = (old & ~mask) | (val & mask)
+    spsr_set(mut c, slot, new)
+    if !spsr { update_mode(mut c, old, c.cpsr, false) }
+    add_c(mut c, m)
+}
+
+pub fn a_msr_imm(mut c: Cpu, mut m: Mem) {
+    let v: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    msr(mut c, mut m, v)
+}
+
+pub fn a_msr_reg(mut c: Cpu, mut m: Mem) {
+    let v: u32 = f0(c)
+    msr(mut c, mut m, v)
+}
+
+pub fn a_mrs(mut c: Cpu, mut m: Mem) {
+    let psr: u32 = if (c.cur & 0x40_0000u32) != 0u32 { spsr_get(c, spsr_slot(c.cpsr & 0x1Fu32)) } else { c.cpsr }
+    c.r[i12(c)] = psr
+    add_c(mut c, m)
+}
+
+// ---- coprocessor moves -----------------------------------------------------------
+
+/// `cn`, `cm` and the second opcode, as `CP15Write` numbers its registers.
+fn cp_id(c: Cpu) -> u32 {
+    (((c.cur >> 16u32) & 0xFu32) << 8u32) | ((c.cur & 0xFu32) << 4u32) | ((c.cur >> 5u32) & 7u32)
+}
+
+pub fn a_mcr(mut c: Cpu, mut m: Mem) {
+    if (c.cpsr & 0x1Fu32) == 0x10u32 { a_unk(mut c, mut m); return }
+    let cp: u32 = (c.cur >> 8u32) & 0xFu32
+    if c.num == 0u32 && cp == 15u32 {
+        let v: u32 = f12(c)
+        cp15_write(mut c, mut m, cp_id(c), v)
+    } else if !(c.num == 1u32 && cp == 14u32) {
+        a_unk(mut c, mut m)
+        return
+    }
+    add_ci(mut c, m, 2i32)
+}
+
+pub fn a_mrc(mut c: Cpu, mut m: Mem) {
+    if (c.cpsr & 0x1Fu32) == 0x10u32 { a_unk(mut c, mut m); return }
+    let cp: u32 = (c.cur >> 8u32) & 0xFu32
+    if c.num == 0u32 && cp == 15u32 {
+        let v: u32 = cp15_read(m, cp_id(c))
+        c.r[i12(c)] = v
+    } else if !(c.num == 1u32 && cp == 14u32) {
+        a_unk(mut c, mut m)
+        return
+    }
+    add_ci(mut c, m, 3i32)
+}
+
+// ---- branches and exceptions -----------------------------------------------------
+
+/// The signed word offset of `B` and `BL`.
+@overflow(wrap)
+fn branch_offset(c: Cpu) -> u32 { ((c.cur << 8u32).to_i32() >> 6i32).to_u32() }
+
+@overflow(wrap)
+pub fn a_b(mut c: Cpu, mut m: Mem) {
+    jump_to(mut c, mut m, c.r[15u64] + branch_offset(c), false)
+}
+
+@overflow(wrap)
+pub fn a_bl(mut c: Cpu, mut m: Mem) {
+    let off: u32 = branch_offset(c)
+    c.r[14u64] = c.r[15u64] - 4u32
+    jump_to(mut c, mut m, c.r[15u64] + off, false)
+}
+
+@overflow(wrap)
+pub fn a_blx_imm(mut c: Cpu, mut m: Mem) {
+    let off: u32 = branch_offset(c)
+    if (c.cur & 0x100_0000u32) != 0u32 { off += 2u32 }
+    c.r[14u64] = c.r[15u64] - 4u32
+    jump_to(mut c, mut m, c.r[15u64] + off + 1u32, false)
+}
+
+pub fn a_bx(mut c: Cpu, mut m: Mem) { jump_to(mut c, mut m, f0(c), false) }
+
+@overflow(wrap)
+pub fn a_blx_reg(mut c: Cpu, mut m: Mem) {
+    let lr: u32 = c.r[15u64] - 4u32
+    jump_to(mut c, mut m, f0(c), false)
+    c.r[14u64] = lr
+}
+
+pub fn a_svc(mut c: Cpu, mut m: Mem) { software_interrupt(mut c, mut m, 4u32) }
+
+pub fn a_unk(mut c: Cpu, mut m: Mem) { undefined(mut c, mut m, 4u32) }

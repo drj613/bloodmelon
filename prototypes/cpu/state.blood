@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Load order and its quirks follow melonDS (NDS.cpp, ARM.cpp, CP15.cpp).
+// Copyright 2016-2026 melonDS team.
+
+/// Reads what the CPUs and their memories need out of a savestate (version 14).
+namespace cpu;
+
+fn get32(d: [u8], at: u64) -> u32 { std.bytes.load_u32_le(d, at) }
+fn get16(d: [u8], at: u64) -> u32 { std.bytes.load_u16_le(d, at).to_u32() }
+
+/// Offset of the body of the section called `tag`, or 0.
+fn section(d: [u8], a: u8, b: u8, e: u8, f: u8) -> u64 {
+    let at: u64 = 16u64
+    while at + 16u64 <= d.len() {
+        if d[at] == a && d[at + 1u64] == b && d[at + 2u64] == e && d[at + 3u64] == f { return at + 16u64 }
+        let len: u64 = get32(d, at + 4u64).to_u64()
+        if len < 16u64 { return 0u64 }
+        at += len
+    }
+    0u64
+}
+
+fn copy_into(mut dst: [u8], d: [u8], at: u64) {
+    let n: u64 = dst.len()
+    for i in 0u64..n {
+        dst[i] = d[at + i]
+    }
+}
+
+/// The CP15 writes of melonDS's direct boot, which the state load does not undo.
+fn direct_boot_cp15(mut c: Cpu, mut m: Mem) {
+    cp15_write(mut c, mut m, 0x100u32, 0x0005_2078u32)
+    cp15_write(mut c, mut m, 0x200u32, 0x42u32)
+    cp15_write(mut c, mut m, 0x201u32, 0x42u32)
+    cp15_write(mut c, mut m, 0x300u32, 0x2u32)
+    cp15_write(mut c, mut m, 0x502u32, 0x1511_1011u32)
+    cp15_write(mut c, mut m, 0x503u32, 0x0510_0011u32)
+    cp15_write(mut c, mut m, 0x600u32, 0x0400_0033u32)
+    cp15_write(mut c, mut m, 0x601u32, 0x0400_0033u32)
+    cp15_write(mut c, mut m, 0x610u32, 0x0200_002Bu32)
+    cp15_write(mut c, mut m, 0x611u32, 0x0200_002Bu32)
+    cp15_write(mut c, mut m, 0x620u32, 0u32)
+    cp15_write(mut c, mut m, 0x621u32, 0u32)
+    cp15_write(mut c, mut m, 0x630u32, 0x0800_0035u32)
+    cp15_write(mut c, mut m, 0x631u32, 0x0800_0035u32)
+    cp15_write(mut c, mut m, 0x640u32, 0x0300_001Bu32)
+    cp15_write(mut c, mut m, 0x641u32, 0x0300_001Bu32)
+    cp15_write(mut c, mut m, 0x650u32, 0u32)
+    cp15_write(mut c, mut m, 0x651u32, 0u32)
+    cp15_write(mut c, mut m, 0x660u32, 0xFFFF_001Du32)
+    cp15_write(mut c, mut m, 0x661u32, 0xFFFF_001Du32)
+    cp15_write(mut c, mut m, 0x670u32, 0x027F_F017u32)
+    cp15_write(mut c, mut m, 0x671u32, 0x027F_F017u32)
+    cp15_write(mut c, mut m, 0x910u32, 0x0300_000Au32)
+    cp15_write(mut c, mut m, 0x911u32, 0x20u32)
+}
+
+/// Registers, banks and pipeline of one CPU. The loader forces bit 4 of CPSR and the SPSRs.
+fn load_cpu(mut c: Cpu, d: [u8], at: u64) {
+    c.cycles = get32(d, at).to_i32()
+    c.halted = get32(d, at + 4u64)
+    for i in 0u64..16u64 { c.r[i] = get32(d, at + 8u64 + i * 4u64) }
+    c.cpsr = get32(d, at + 72u64) | 0x10u32
+    for i in 0u64..8u64 { c.r_fiq[i] = get32(d, at + 76u64 + i * 4u64) }
+    for i in 0u64..3u64 {
+        c.r_svc[i] = get32(d, at + 108u64 + i * 4u64)
+        c.r_abt[i] = get32(d, at + 120u64 + i * 4u64)
+        c.r_irq[i] = get32(d, at + 132u64 + i * 4u64)
+        c.r_und[i] = get32(d, at + 144u64 + i * 4u64)
+    }
+    c.r_fiq[7u64] |= 0x10u32
+    c.r_svc[2u64] |= 0x10u32
+    c.r_abt[2u64] |= 0x10u32
+    c.r_irq[2u64] |= 0x10u32
+    c.r_und[2u64] |= 0x10u32
+    c.cur = get32(d, at + 156u64)
+    c.next0 = get32(d, at + 160u64)
+    c.next1 = get32(d, at + 164u64)
+    c.exc_base = get32(d, at + 168u64)
+    c.irq = 0u32
+}
+
+/// False when the file is not a state this loader knows.
+pub fn load_state(d: [u8], mut c9: Cpu, mut c7: Cpu, mut m: Mem) -> bool {
+    if d.len() < 16u64 || get32(d, 0u64) != 0x4E4C_454Du32 || get16(d, 4u64) != 14u32 { return false }
+    let nds: u64 = section(d, 0x4Eu8, 0x44u8, 0x53u8, 0x47u8)    // NDSG
+    let arm9: u64 = section(d, 0x41u8, 0x52u8, 0x4Du8, 0x39u8)   // ARM9
+    let cp15: u64 = section(d, 0x43u8, 0x50u8, 0x31u8, 0x35u8)   // CP15
+    let arm7: u64 = section(d, 0x41u8, 0x52u8, 0x4Du8, 0x37u8)   // ARM7
+    if nds == 0u64 || arm9 == 0u64 || cp15 == 0u64 || arm7 == 0u64 { return false }
+
+    c9.num = 0u32
+    c7.num = 1u32
+
+    // what the console is after direct boot, before the state goes over it
+    init_timings(mut m)
+    update_pu_regions(mut m, true)
+    direct_boot_cp15(mut c9, mut m)
+    map_swram(mut m, 3u32)
+
+    // console section
+    copy_into(mut m.main.view_of_mut(), d, nds + 4u64)
+    copy_into(mut m.swram.view_of_mut(), d, nds + 0x100_0004u64)
+    copy_into(mut m.wram7.view_of_mut(), d, nds + 0x100_8004u64)
+    m.exmemcnt0 = get16(d, nds + 0x101_8004u64)
+    m.exmemcnt1 = get16(d, nds + 0x101_8006u64)
+    m.wifiwaitcnt = get16(d, nds + 0x101_8008u64)
+    m.powcnt2 = get16(d, nds + 0x101_802Eu64)
+    m.biosprot = get16(d, nds + 0x101_8030u64)
+    c9.ts = std.bytes.load_u64_le(d, nds + 0x101_82F0u64)
+    c7.ts = std.bytes.load_u64_le(d, nds + 0x101_8300u64)
+    // loading writes the field first, so MapSharedWRAM sees no change and the mapping stays
+    m.wramcnt = d[nds + 0x101_833Au64].to_u32()
+    init_timings(mut m)
+    set_gba_timings(mut m)
+    update_wifi_timings(mut m)
+
+    // ARM9 section: its code timing is read under the old protection setup
+    load_cpu(mut c9, d, arm9)
+    c9.code_cycles = 0i32
+    c9.data_region = 0u32
+    c9.data_cycles = 0i32
+    setup_code_mem(mut c9, m, c9.r[15u64])
+    c9.region_code_cycles = m.mt9[(c9.r[15u64] >> 12u32).to_u64() * 4u64].to_u32().to_i32()
+    c9.user_map = (c9.cpsr & 0x1Fu32) == 0x10u32
+
+    // CP15 section
+    m.control = get32(d, cp15)
+    m.dtcm_setting = get32(d, cp15 + 4u64)
+    m.itcm_setting = get32(d, cp15 + 8u64)
+    copy_into(mut m.itcm.view_of_mut(), d, cp15 + 12u64)
+    copy_into(mut m.dtcm.view_of_mut(), d, cp15 + 0x800Cu64)
+    m.pu_code_cacheable = get32(d, cp15 + 0xC00Cu64)
+    m.pu_data_cacheable = get32(d, cp15 + 0xC010u64)
+    m.pu_data_cache_write = get32(d, cp15 + 0xC014u64)
+    m.pu_code_rw = get32(d, cp15 + 0xC018u64)
+    m.pu_data_rw = get32(d, cp15 + 0xC01Cu64)
+    for i in 0u64..8u64 { m.pu_region[i] = get32(d, cp15 + 0xC020u64 + i * 4u64) }
+    update_dtcm(mut m)
+    update_itcm(mut m)
+    update_pu_regions(mut m, true)
+
+    load_cpu(mut c7, d, arm7)
+    c7.code_region = c7.r[15u64] >> 24u32
+    c7.code_cycles = (c7.r[15u64] >> 15u32).to_i32()
+    c7.data_region = 0u32
+    c7.data_cycles = 0i32
+    true
+}

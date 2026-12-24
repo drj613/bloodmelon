@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Runs the single-instruction test vectors of tools/cpufuzz (layout: its FORMAT.md).
+///
+/// Each vector goes through the same `execute9` or `execute7` loop a replay uses: the cycle
+/// counter starts at `BIAS` and the loop's target at 1, so the loop stops after one
+/// instruction, one that costs no cycles included.
+namespace cpu;
+
+const BIAS: i32 = 100000
+const HEAD: u64 = 64
+const NAME_BYTES: u64 = 32
+const PROFILE_BYTES: u64 = 128
+const VECTOR_BYTES: u64 = 704
+const SCAN_EVERY: u64 = 512
+const EXAMPLES: u64 = 3
+
+// which "after" fields differ
+const D_REG: u32 = 1
+const D_CPSR: u32 = 2
+const D_BANK: u32 = 4
+const D_PIPE: u32 = 8
+const D_CODE: u32 = 0x10
+const D_DATA: u32 = 0x20
+const D_CP15: u32 = 0x40
+const D_CYCLES: u32 = 0x80
+const D_HALT: u32 = 0x100
+const D_RAISED: u32 = 0x200
+const D_MEM: u32 = 0x400
+const D_MEM_ELSEWHERE: u32 = 0x800
+
+/// One kind of failure: a handler on one CPU with one set of differing fields.
+struct Group {
+    handler: u32 = 0,
+    cpu: u32 = 0,
+    fields: u32 = 0,
+    n: u64 = 0,
+    first: u64 = 0,
+}
+
+struct Result {
+    fields: u32 = 0,
+    reg_mask: u32 = 0,
+    halted: u32 = 0,
+    cycles: u32 = 0,
+}
+
+fn word(d: Vec<u8>, at: u64) -> u32 { std.bytes.load_u32_le(d, at) }
+
+/// What every memory holds before a vector's own words are written into it.
+@overflow(wrap)
+fn background(id: u32, off: u32) -> u32 {
+    let h: u32 = (off / 4u32 + id * 0x10_0000u32) * 0x9E37_79B1u32
+    h ^= h >> 15u32
+    h *= 0x85EB_CA6Bu32
+    h ^= h >> 13u32
+    h
+}
+
+fn mem_bytes(id: u32) -> u64 {
+    match id {
+        0u32 => 0x40_0000u64,
+        1u32 => 0x8000u64,
+        2u32 => 0x1_0000u64,
+        3u32 => 0x8000u64,
+        4u32 => 0x4000u64,
+        5u32 => 0x1000u64,
+        _ => 0x4000u64,
+    }
+}
+
+fn peek(m: Mem, id: u32, off: u64) -> u32 {
+    match id {
+        0u32 => std.bytes.load_u32_le(m.main, off),
+        1u32 => std.bytes.load_u32_le(m.swram, off),
+        2u32 => std.bytes.load_u32_le(m.wram7, off),
+        3u32 => std.bytes.load_u32_le(m.itcm, off),
+        4u32 => std.bytes.load_u32_le(m.dtcm, off),
+        5u32 => std.bytes.load_u32_le(m.bios9, off),
+        _ => std.bytes.load_u32_le(m.bios7, off),
+    }
+}
+
+fn poke(mut m: Mem, id: u32, off: u64, v: u32) {
+    match id {
+        0u32 => std.bytes.store_u32_le_slice(mut m.main[0u64..0x40_0000u64], off, v),
+        1u32 => std.bytes.store_u32_le_slice(mut m.swram[0u64..0x8000u64], off, v),
+        2u32 => std.bytes.store_u32_le_slice(mut m.wram7[0u64..0x1_0000u64], off, v),
+        3u32 => std.bytes.store_u32_le_slice(mut m.itcm[0u64..0x8000u64], off, v),
+        4u32 => std.bytes.store_u32_le_slice(mut m.dtcm[0u64..0x4000u64], off, v),
+        5u32 => std.bytes.store_u32_le_slice(mut m.bios9[0u64..0x1000u64], off, v),
+        _ => std.bytes.store_u32_le_slice(mut m.bios7[0u64..0x4000u64], off, v),
+    }
+}
+
+@overflow(wrap)
+fn restore_word(mut m: Mem, where_: u32) {
+    let id: u32 = where_ >> 24u32
+    let off: u32 = where_ & 0xFF_FFFFu32
+    poke(mut m, id, off.to_u64(), background(id, off))
+}
+
+@overflow(wrap)
+fn fill_memories(mut m: Mem) {
+    for id in 0u32..7u32 {
+        let off: u64 = 0u64
+        while off < mem_bytes(id) {
+            poke(mut m, id, off, background(id, off.to_u32()))
+            off += 4u64
+        }
+    }
+}
+
+/// Words of the writable memories that differ from the background; puts them back.
+@overflow(wrap)
+fn scan_memories(mut m: Mem) -> u64 {
+    let dirty: u64 = 0u64
+    for id in 0u32..5u32 {
+        let off: u64 = 0u64
+        while off < mem_bytes(id) {
+            let want: u32 = background(id, off.to_u32())
+            if peek(m, id, off) != want {
+                dirty += 1u64
+                poke(mut m, id, off, want)
+            }
+            off += 4u64
+        }
+    }
+    dirty
+}
+
+/// The machine configuration of the profile at `p`.
+fn apply_profile(d: Vec<u8>, p: u64, mut m: Mem) {
+    let k: u64 = p + 16u64
+    m.control = word(d, k)
+    m.dtcm_setting = word(d, k + 4u64)
+    m.itcm_setting = word(d, k + 8u64)
+    m.pu_code_cacheable = word(d, k + 12u64)
+    m.pu_data_cacheable = word(d, k + 16u64)
+    m.pu_data_cache_write = word(d, k + 20u64)
+    m.pu_code_rw = word(d, k + 24u64)
+    m.pu_data_rw = word(d, k + 28u64)
+    for i in 0u64..8u64 { m.pu_region[i] = word(d, k + 32u64 + i * 4u64) }
+    m.trace_process_id = word(d, k + 80u64)
+    m.wramcnt = 0xFFu32   // the mapping is only redone when the value changes
+    map_swram(mut m, word(d, p + 100u64))
+    m.biosprot = word(d, p + 104u64)
+    update_dtcm(mut m)
+    update_itcm(mut m)
+    update_pu_regions(mut m, true)
+}
+
+@overflow(wrap)
+fn load_cpu_state(d: Vec<u8>, s: u64, mut c: Cpu) {
+    for i in 0u64..16u64 { c.r[i] = word(d, s + i * 4u64) }
+    c.cpsr = word(d, s + 64u64)
+    for i in 0u64..8u64 { c.r_fiq[i] = word(d, s + 68u64 + i * 4u64) }
+    for i in 0u64..3u64 {
+        c.r_svc[i] = word(d, s + 100u64 + i * 4u64)
+        c.r_abt[i] = word(d, s + 112u64 + i * 4u64)
+        c.r_irq[i] = word(d, s + 124u64 + i * 4u64)
+        c.r_und[i] = word(d, s + 136u64 + i * 4u64)
+    }
+    c.cur = word(d, s + 148u64)
+    c.next0 = word(d, s + 152u64)
+    c.next1 = word(d, s + 156u64)
+    c.code_cycles = word(d, s + 160u64).to_i32()
+    c.code_region = word(d, s + 164u64)
+    c.data_cycles = word(d, s + 168u64).to_i32()
+    c.data_region = word(d, s + 172u64)
+    c.region_code_cycles = word(d, s + 176u64).to_i32()
+}
+
+/// The differences between the CPU and the "after" state at `s`.
+@overflow(wrap)
+fn diff_cpu(d: Vec<u8>, s: u64, c: Cpu, ignore: u32, mut res: Result) {
+    for i in 0u64..16u64 {
+        if (ignore & (1u32 << i.to_u32())) == 0u32 && c.r[i] != word(d, s + i * 4u64) {
+            res.fields |= D_REG
+            res.reg_mask |= 1u32 << i.to_u32()
+        }
+    }
+    if c.cpsr != word(d, s + 64u64) { res.fields |= D_CPSR }
+    for i in 0u64..8u64 {
+        if c.r_fiq[i] != word(d, s + 68u64 + i * 4u64) { res.fields |= D_BANK }
+    }
+    for i in 0u64..3u64 {
+        if c.r_svc[i] != word(d, s + 100u64 + i * 4u64) || c.r_abt[i] != word(d, s + 112u64 + i * 4u64)
+            || c.r_irq[i] != word(d, s + 124u64 + i * 4u64) || c.r_und[i] != word(d, s + 136u64 + i * 4u64) {
+            res.fields |= D_BANK
+        }
+    }
+    if c.cur != word(d, s + 148u64) || c.next0 != word(d, s + 152u64) || c.next1 != word(d, s + 156u64) {
+        res.fields |= D_PIPE
+    }
+    if c.code_cycles != word(d, s + 160u64).to_i32() || c.code_region != word(d, s + 164u64)
+        || (c.num == 0u32 && c.region_code_cycles != word(d, s + 176u64).to_i32()) {
+        res.fields |= D_CODE
+    }
+    if c.data_cycles != word(d, s + 168u64).to_i32() || c.data_region != word(d, s + 172u64) {
+        res.fields |= D_DATA
+    }
+}
+
+fn cp15_same(d: Vec<u8>, k: u64, m: Mem, exc_base: u32) -> bool {
+    for i in 0u64..8u64 {
+        if m.pu_region[i] != word(d, k + 32u64 + i * 4u64) { return false }
+    }
+    m.control == word(d, k) && m.dtcm_setting == word(d, k + 4u64) && m.itcm_setting == word(d, k + 8u64)
+        && m.pu_code_cacheable == word(d, k + 12u64) && m.pu_data_cacheable == word(d, k + 16u64)
+        && m.pu_data_cache_write == word(d, k + 20u64) && m.pu_code_rw == word(d, k + 24u64)
+        && m.pu_data_rw == word(d, k + 28u64) && m.itcm_size == word(d, k + 64u64)
+        && m.dtcm_base == word(d, k + 68u64) && m.dtcm_mask == word(d, k + 72u64)
+        && exc_base == word(d, k + 76u64) && m.trace_process_id == word(d, k + 80u64)
+}
+
+fn is_mcr(d: Vec<u8>, handler: u32) -> bool {
+    if handler == 0xFFFFu32 { return false }
+    let at: u64 = HEAD + handler.to_u64() * NAME_BYTES
+    d[at] == 65u8 && d[at + 1u64] == 95u8 && d[at + 2u64] == 77u8 && d[at + 3u64] == 67u8
+        && d[at + 4u64] == 82u8 && d[at + 5u64] == 0u8
+}
+
+/// Runs the vector at `at`. The memories are the background before and after, unless the
+/// instruction wrote where it should not have.
+@overflow(wrap)
+fn run_one(d: Vec<u8>, at: u64, profile_at: u64, mut c9: Cpu, mut c7: Cpu, mut m: Mem) -> Result {
+    let res: Result = Result {}
+    let arm9: bool = d[at] == 9u8
+    let ignore: u32 = word(d, at + 24u64)
+    let npre: u64 = word(d, at + 32u64).to_u64()
+    let npost: u64 = word(d, at + 36u64).to_u64()
+    for i in 0u64..npre {
+        let where_: u32 = word(d, at + 484u64 + i * 8u64)
+        poke(mut m, where_ >> 24u32, (where_ & 0xFF_FFFFu32).to_u64(), word(d, at + 488u64 + i * 8u64))
+    }
+    let exc_base: u32 = word(d, profile_at + 16u64 + 76u64)
+    let address: u32 = word(d, at + 12u64)
+    c9.exc_base = exc_base
+    if arm9 {
+        load_cpu_state(d, at + 40u64, mut c9)
+        c9.user_map = (c9.cpsr & 0x1Fu32) == 0x10u32
+        setup_code_mem(mut c9, m, address)
+        c9.halted = 0u32
+        c9.raised = 0u32
+        c9.cycles = BIAS
+        c9.ts = 0u64
+        c9.target = 1u64
+        execute9(mut c9, mut m)
+        res.halted = c9.halted
+        res.cycles = if c9.halted != 0u32 { (c9.cycles - BIAS).to_i64().to_u64().to_u32() }
+            else { (c9.ts - BIAS.to_i64().to_u64()).to_u32() }
+        diff_cpu(d, at + 220u64, c9, ignore, mut res)
+        if c9.raised != d[at + 3u64].to_u32() { res.fields |= D_RAISED }
+    } else {
+        load_cpu_state(d, at + 40u64, mut c7)
+        c7.halted = 0u32
+        c7.raised = 0u32
+        c7.cycles = BIAS
+        c7.ts = 0u64
+        c7.target = 1u64
+        execute7(mut c7, mut m)
+        res.halted = c7.halted
+        res.cycles = if c7.halted != 0u32 { (c7.cycles - BIAS).to_i64().to_u64().to_u32() }
+            else { (c7.ts - BIAS.to_i64().to_u64()).to_u32() }
+        diff_cpu(d, at + 220u64, c7, ignore, mut res)
+        if c7.raised != d[at + 3u64].to_u32() { res.fields |= D_RAISED }
+    }
+    if res.cycles != word(d, at + 16u64) { res.fields |= D_CYCLES }
+    if res.halted != word(d, at + 20u64) { res.fields |= D_HALT }
+    if !cp15_same(d, at + 400u64, m, c9.exc_base) { res.fields |= D_CP15 }
+
+    for i in 0u64..npost {
+        let where_: u32 = word(d, at + 548u64 + i * 8u64)
+        if peek(m, where_ >> 24u32, (where_ & 0xFF_FFFFu32).to_u64()) != word(d, at + 552u64 + i * 8u64) {
+            res.fields |= D_MEM
+        }
+    }
+    // a word set beforehand and not listed afterwards must still hold what was set
+    for i in 0u64..npre {
+        let where_: u32 = word(d, at + 484u64 + i * 8u64)
+        let listed: bool = false
+        for j in 0u64..npost {
+            if word(d, at + 548u64 + j * 8u64) == where_ { listed = true }
+        }
+        if !listed && peek(m, where_ >> 24u32, (where_ & 0xFF_FFFFu32).to_u64()) != word(d, at + 488u64 + i * 8u64) {
+            res.fields |= D_MEM
+        }
+    }
+    for i in 0u64..npost { restore_word(mut m, word(d, at + 548u64 + i * 8u64)) }
+    for i in 0u64..npre { restore_word(mut m, word(d, at + 484u64 + i * 8u64)) }
+    m.fail = 0u32
+    res
+}
+
+fn hex8(mut out: std.bytes.Bytes, v: u32) {
+    let k: u32 = 8u32
+    while k > 0u32 {
+        k -= 1u32
+        let n: u32 = (v >> (k * 4u32)) & 0xFu32
+        out.push_byte(if n < 10u32 { 48u8 + n.to_u8() } else { 87u8 + n.to_u8() })
+    }
+}
+
+fn push_name(mut out: std.bytes.Bytes, d: Vec<u8>, handler: u32) {
+    if handler == 0xFFFFu32 { out.push_str("(condition failed)"); return }
+    let at: u64 = HEAD + handler.to_u64() * NAME_BYTES
+    for i in 0u64..NAME_BYTES {
+        if d[at + i] == 0u8 { break }
+        out.push_byte(d[at + i])
+    }
+}
+
+fn add_group(mut groups: Vec<Group>, handler: u32, cpu: u32, fields: u32, index: u64) {
+    for i in 0u64..groups.len() {
+        if groups[i].handler == handler && groups[i].cpu == cpu && groups[i].fields == fields {
+            groups[i].n += 1u64
+            return
+        }
+    }
+    groups.push(Group { handler: handler, cpu: cpu, fields: fields, n: 1u64, first: index })
+}
+
+/// Prints every failing group and the totals. 0 when every vector matches.
+pub fn run_vectors(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let d: Vec<u8> = std.sys.Fs.read(path)?
+    if d.len() < HEAD || word(d, 0u64) != 0x5655_5043u32 || word(d, 4u64) != 0x3130_4345u32
+        || word(d, 8u64) != 64u32 || word(d, 16u64) != 32u32 || word(d, 24u64) != 128u32 || word(d, 32u64) != 704u32 {
+        std.sys.Stdio.eprintln("cpu: $path is not a vector file of this format")
+        return 1u8
+    }
+    let handlers: u64 = word(d, 12u64).to_u64()
+    let profiles: u64 = word(d, 20u64).to_u64()
+    let count: u64 = word(d, 28u64).to_u64()
+    let first_profile: u64 = HEAD + handlers * NAME_BYTES
+    let first: u64 = first_profile + profiles * PROFILE_BYTES
+    if d.len() != first + count * VECTOR_BYTES {
+        std.sys.Stdio.eprintln("cpu: $path does not have the size its header gives")
+        return 1u8
+    }
+
+    let m: Mem = Mem {}
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu {}
+    c7.num = 1u32
+    m.open_bus = true
+    fill_memories(mut m)
+    init_timings(mut m)
+    set_gba_timings(mut m)
+    update_wifi_timings(mut m)
+
+    let groups: Vec<Group> = Vec.new()
+    let passed: u64 = 0u64
+    let ran: u64 = 0u64
+    for p in 0u64..profiles {
+        let profile_at: u64 = first_profile + p * PROFILE_BYTES
+        apply_profile(d, profile_at, mut m)
+        // the vectors of this profile run since the last scan of the memories
+        let block: Vec<u64> = Vec.new()
+        for v in 0u64..count {
+            let at: u64 = first + v * VECTOR_BYTES
+            if d[at + 2u64].to_u64() != p { continue }
+            let handler: u32 = std.bytes.load_u16_le(d, at + 4u64).to_u32()
+            let res: Result = run_one(d, at, profile_at, mut c9, mut c7, mut m)
+            ran += 1u64
+            if res.fields == 0u32 { passed += 1u64 } else { add_group(mut groups, handler, d[at].to_u32(), res.fields, v) }
+            let mcr: bool = is_mcr(d, handler)
+            if mcr || (res.fields & D_CP15) != 0u32 || !cp15_same(d, profile_at + 16u64, m, word(d, profile_at + 92u64)) {
+                apply_profile(d, profile_at, mut m)
+            }
+            block.push(v)
+            if block.len() == SCAN_EVERY {
+                check_block(d, first, profile_at, block, mut c9, mut c7, mut m, mut groups, mut passed)
+                block.clear()
+            }
+        }
+        check_block(d, first, profile_at, block, mut c9, mut c7, mut m, mut groups, mut passed)
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0u64..groups.len() {
+        let g: u64 = i
+        let n: u64 = groups[g].n
+        let v: u64 = groups[g].first
+        let at: u64 = first + v * VECTOR_BYTES
+        let cpu: u32 = groups[g].cpu
+        let fields: u32 = groups[g].fields
+        out.push_str("FAIL ARM$cpu ")
+        push_name(mut out, d, groups[g].handler)
+        out.push_str(" n=$n first=$v fields=0x")
+        hex8(mut out, fields)
+        out.push_str(" opcode=")
+        hex8(mut out, word(d, at + 8u64))
+        out.push_str(" at=")
+        hex8(mut out, word(d, at + 12u64))
+        out.push_str("\n")
+    }
+    let failed: u64 = ran - passed
+    out.push_str("vectors=$count ran=$ran passed=$passed failed=$failed groups=${groups.len()}\n")
+    std.sys.Stdio.write_out(out.view_of())?
+    if passed == count { 0u8 } else { 4u8 }
+}
+
+/// Looks for writes no vector listed. If there are any, reruns the block one vector at a
+/// time to name them.
+fn check_block(d: Vec<u8>, first: u64, profile_at: u64, block: Vec<u64>, mut c9: Cpu, mut c7: Cpu, mut m: Mem,
+               mut groups: Vec<Group>, mut passed: u64) {
+    if scan_memories(mut m) == 0u64 { return }
+    for i in 0u64..block.len() {
+        let v: u64 = block[i]
+        let at: u64 = first + v * VECTOR_BYTES
+        let res: Result = run_one(d, at, profile_at, mut c9, mut c7, mut m)
+        let stray: u64 = scan_memories(mut m)
+        apply_profile(d, profile_at, mut m)
+        if stray != 0u64 {
+            if res.fields == 0u32 { passed -= 1u64 }
+            add_group(mut groups, std.bytes.load_u16_le(d, at + 4u64).to_u32(), d[at].to_u32(), res.fields | D_MEM_ELSEWHERE, v)
+        }
+    }
+}

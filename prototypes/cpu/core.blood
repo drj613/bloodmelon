@@ -1,0 +1,544 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARM.cpp, ARM.h). Copyright 2016-2026 melonDS team.
+
+/// The two processors: registers, flags, mode banks, exceptions, jumps, cycle counting.
+namespace cpu;
+
+pub struct Cpu {
+    num: u32 = 0,            // 0 = ARM9, 1 = ARM7
+    cycles: i32 = 0,
+    halted: u32 = 0,
+    irq: u32 = 0,
+    wake: bool = false,      // a halted CPU is woken at the start of this turn
+    ime: bool = false,
+    ts: u64 = 0,
+    target: u64 = 0,
+    count: u64 = 0,          // instructions executed
+    raised: u32 = 0,         // exceptions entered: RAISED_* bits, for the test vectors
+
+    r: [u32; 16] = [0u32; 16],
+    cpsr: u32 = 0xD3,
+    r_fiq: [u32; 8] = [0u32; 8],
+    r_svc: [u32; 3] = [0u32; 3],
+    r_abt: [u32; 3] = [0u32; 3],
+    r_irq: [u32; 3] = [0u32; 3],
+    r_und: [u32; 3] = [0u32; 3],
+    cur: u32 = 0,
+    next0: u32 = 0,
+    next1: u32 = 0,
+    exc_base: u32 = 0,
+
+    code_region: u32 = 0,    // ARM7
+    code_cycles: i32 = 0,    // ARM9: of the last fetch. ARM7: index into its timing table
+    data_region: u32 = 0,
+    data_cycles: i32 = 0,
+
+    region_code_cycles: i32 = 0,   // ARM9
+    code_kind: u32 = 0,            // ARM9 direct code memory: 0 none, 1 main, 2 shared, 3 BIOS
+    code_base: u64 = 0,
+    code_mask: u32 = 0,
+    user_map: bool = false,        // ARM9 protection map in use
+
+    // the hash of the per-instruction records of the current frame
+    tr_on: bool = false,
+    tr_index: u64 = 0,
+    tr_n: u64 = 0,
+    h1: u64 = 0,
+    h2: u64 = 0,
+    h3: u64 = 0,
+    h4: u64 = 0,
+}
+
+pub const COND: [u16; 16] = [
+    0xF0F0u16, 0x0F0Fu16, 0xCCCCu16, 0x3333u16, 0xFF00u16, 0x00FFu16, 0xAAAAu16, 0x5555u16,
+    0x0C0Cu16, 0xF3F3u16, 0xAA55u16, 0x55AAu16, 0x0A05u16, 0xF5FAu16, 0xFFFFu16, 0x0000u16,
+]
+
+pub const FLAG_T: u32 = 0x20
+pub const FLAG_C: u32 = 0x2000_0000
+pub const FLAG_Q: u32 = 0x0800_0000
+
+pub const RAISED_UNDEFINED: u32 = 1
+pub const RAISED_SWI: u32 = 2
+pub const RAISED_DATA_ABORT: u32 = 4
+pub const RAISED_PREFETCH_ABORT: u32 = 8
+
+@overflow(wrap)
+pub fn check_cond(cpsr: u32, cond: u32) -> bool {
+    (COND[(cond & 15u32).to_u64()].to_u32() >> (cpsr >> 28u32)) & 1u32 != 0u32
+}
+
+pub fn set_c(mut c: Cpu, v: bool) {
+    if v { c.cpsr |= FLAG_C } else { c.cpsr &= ~FLAG_C }
+}
+
+pub fn set_nz(mut c: Cpu, n: bool, z: bool) {
+    let v: u32 = c.cpsr & ~0xC000_0000u32
+    let nb: u32 = if n { 0x8000_0000u32 } else { 0u32 }
+    let zb: u32 = if z { 0x4000_0000u32 } else { 0u32 }
+    c.cpsr = v | nb | zb
+}
+
+pub fn set_nzcv(mut c: Cpu, n: bool, z: bool, cf: bool, vf: bool) {
+    let v: u32 = c.cpsr & ~0xF000_0000u32
+    let nb: u32 = if n { 0x8000_0000u32 } else { 0u32 }
+    let zb: u32 = if z { 0x4000_0000u32 } else { 0u32 }
+    let cb: u32 = if cf { 0x2000_0000u32 } else { 0u32 }
+    let vb: u32 = if vf { 0x1000_0000u32 } else { 0u32 }
+    c.cpsr = v | nb | zb | cb | vb
+}
+
+@overflow(wrap)
+pub fn carry_add(a: u32, b: u32) -> bool { (0xFFFF_FFFFu32 - a) < b }
+
+pub fn carry_sub(a: u32, b: u32) -> bool { a >= b }
+
+@overflow(wrap)
+pub fn ovf_add(a: u32, b: u32) -> bool {
+    let res: u32 = a + b
+    ((~(a ^ b)) & (a ^ res)) >> 31u32 != 0u32
+}
+
+@overflow(wrap)
+pub fn ovf_sub(a: u32, b: u32) -> bool {
+    let res: u32 = a - b
+    ((a ^ b) & (a ^ res)) >> 31u32 != 0u32
+}
+
+@overflow(wrap)
+pub fn ovf_adc(a: u32, b: u32, carry: u32) -> bool {
+    let full: i64 = a.to_i32().to_i64() + b.to_i32().to_i64() + carry.to_u64().to_i64()
+    let res: u32 = a + b + carry
+    res.to_i32().to_i64() != full
+}
+
+@overflow(wrap)
+pub fn ovf_sbc(a: u32, b: u32, carry: u32) -> bool {
+    let full: i64 = a.to_i32().to_i64() - b.to_i32().to_i64() - carry.to_u64().to_i64()
+    let res: u32 = a - b - carry
+    res.to_i32().to_i64() != full
+}
+
+// ---- modes ----------------------------------------------------------------
+
+fn swap_r(mut c: Cpu, reg: u64, mode: u32, slot: u64) {
+    let a: u32 = c.r[reg]
+    match mode {
+        0x11u32 => { let b: u32 = c.r_fiq[slot]; c.r[reg] = b; c.r_fiq[slot] = a },
+        0x12u32 => { let b: u32 = c.r_irq[slot]; c.r[reg] = b; c.r_irq[slot] = a },
+        0x13u32 => { let b: u32 = c.r_svc[slot]; c.r[reg] = b; c.r_svc[slot] = a },
+        0x17u32 => { let b: u32 = c.r_abt[slot]; c.r[reg] = b; c.r_abt[slot] = a },
+        _ => { let b: u32 = c.r_und[slot]; c.r[reg] = b; c.r_und[slot] = a },
+    }
+}
+
+fn swap_bank(mut c: Cpu, mode: u32) {
+    match mode {
+        0x11u32 => {
+            swap_r(mut c, 8u64, mode, 0u64)
+            swap_r(mut c, 9u64, mode, 1u64)
+            swap_r(mut c, 10u64, mode, 2u64)
+            swap_r(mut c, 11u64, mode, 3u64)
+            swap_r(mut c, 12u64, mode, 4u64)
+            swap_r(mut c, 13u64, mode, 5u64)
+            swap_r(mut c, 14u64, mode, 6u64)
+        },
+        0x12u32 | 0x13u32 | 0x17u32 | 0x1Bu32 => {
+            swap_r(mut c, 13u64, mode, 0u64)
+            swap_r(mut c, 14u64, mode, 1u64)
+        },
+        _ => {},
+    }
+}
+
+pub fn update_mode(mut c: Cpu, oldmode: u32, newmode: u32, phony: bool) {
+    if (oldmode & 0x1Fu32) == (newmode & 0x1Fu32) { return }
+    swap_bank(mut c, oldmode & 0x1Fu32)
+    swap_bank(mut c, newmode & 0x1Fu32)
+    if !phony && c.num == 0u32 {
+        c.user_map = (newmode & 0x1Fu32) == 0x10u32
+    }
+}
+
+pub fn restore_cpsr(mut c: Cpu) {
+    let old: u32 = c.cpsr
+    let mode: u32 = c.cpsr & 0x1Fu32
+    match mode {
+        0x11u32 => c.cpsr = c.r_fiq[7u64],
+        0x12u32 => c.cpsr = c.r_irq[2u64],
+        0x13u32 => c.cpsr = c.r_svc[2u64],
+        0x14u32 | 0x15u32 | 0x16u32 | 0x17u32 => c.cpsr = c.r_abt[2u64],
+        0x18u32 | 0x19u32 | 0x1Au32 | 0x1Bu32 => c.cpsr = c.r_und[2u64],
+        _ => {},
+    }
+    c.cpsr |= 0x10u32
+    update_mode(mut c, old, c.cpsr, false)
+}
+
+// ---- jumps ----------------------------------------------------------------
+
+/// `GetCodeMemRegion`: which memory the ARM9 can fetch from directly.
+pub fn setup_code_mem(mut c: Cpu, m: Mem, addr: u32) {
+    let top: u32 = addr & 0xFF00_0000u32
+    if top == 0x0200_0000u32 {
+        c.code_kind = 1u32
+        c.code_base = 0u64
+        c.code_mask = 0x3F_FFFFu32
+    } else if top == 0x0300_0000u32 && m.sw9_on {
+        c.code_kind = 2u32
+        c.code_base = m.sw9_base
+        c.code_mask = m.sw9_mask
+    } else if (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32 {
+        c.code_kind = 3u32
+        c.code_base = 0u64
+        c.code_mask = 0xFFFu32
+    } else {
+        c.code_kind = 0u32
+    }
+}
+
+@overflow(wrap)
+pub fn code_read32_9(mut c: Cpu, mut m: Mem, addr: u32, branch: bool) -> u32 {
+    if addr < m.itcm_size {
+        c.code_cycles = 1i32
+        return std.bytes.load_u32_le(m.itcm, (addr & 0x7FFCu32).to_u64())
+    }
+    let cc: i32 = c.region_code_cycles
+    c.code_cycles = if cc == 0xFFi32 {
+        if branch || (addr & 0x1Fu32) == 0u32 { 3i32 } else { 1i32 }
+    } else {
+        cc
+    }
+    let off: u64 = (addr & c.code_mask & ~3u32).to_u64()
+    match c.code_kind {
+        1u32 => std.bytes.load_u32_le(m.main, off),
+        2u32 => std.bytes.load_u32_le(m.swram, c.code_base + off),
+        3u32 => std.bytes.load_u32_le(m.bios9, off),
+        _ => bus9_read32(mut c, mut m, addr),
+    }
+}
+
+pub fn jump_to(mut c: Cpu, mut m: Mem, addr: u32, restore: bool) {
+    if c.num == 0u32 { jump9(mut c, mut m, addr, restore) } else { jump7(mut c, mut m, addr, restore) }
+}
+
+@overflow(wrap)
+fn jump9(mut c: Cpu, mut m: Mem, target: u32, restore: bool) {
+    let addr: u32 = target
+    if restore {
+        restore_cpsr(mut c)
+        if (c.cpsr & FLAG_T) != 0u32 { addr |= 1u32 } else { addr &= ~1u32 }
+    }
+    let oldregion: u32 = c.r[15u64] >> 24u32
+    let newregion: u32 = addr >> 24u32
+    c.region_code_cycles = m.mt9[(addr >> 12u32).to_u64() * 4u64].to_u32().to_i32()
+
+    if (addr & 1u32) != 0u32 {
+        addr &= ~1u32
+        c.r[15u64] = addr + 2u32
+        if newregion != oldregion { setup_code_mem(mut c, m, addr) }
+        // two opcodes per fetch; the upper half of next0 may be garbage
+        if (addr & 2u32) != 0u32 {
+            let a: u32 = code_read32_9(mut c, mut m, addr - 2u32, true)
+            c.next0 = a >> 16u32
+            c.cycles += c.code_cycles
+            let b: u32 = code_read32_9(mut c, mut m, addr + 2u32, false)
+            c.next1 = b
+            c.cycles += c.code_cycles
+        } else {
+            let a: u32 = code_read32_9(mut c, mut m, addr, true)
+            c.next0 = a
+            c.next1 = a >> 16u32
+            c.cycles += c.code_cycles
+        }
+        c.cpsr |= FLAG_T
+    } else {
+        addr &= ~3u32
+        c.r[15u64] = addr + 4u32
+        if newregion != oldregion { setup_code_mem(mut c, m, addr) }
+        let a: u32 = code_read32_9(mut c, mut m, addr, true)
+        c.next0 = a
+        c.cycles += c.code_cycles
+        let b: u32 = code_read32_9(mut c, mut m, addr + 4u32, false)
+        c.next1 = b
+        c.cycles += c.code_cycles
+        c.cpsr &= ~FLAG_T
+    }
+
+    if (pu_bits(c, m, addr) & 4u8) == 0u8 { prefetch_abort(mut c, mut m) }
+}
+
+@overflow(wrap)
+fn jump7(mut c: Cpu, mut m: Mem, target: u32, restore: bool) {
+    let addr: u32 = target
+    if restore {
+        restore_cpsr(mut c)
+        if (c.cpsr & FLAG_T) != 0u32 { addr |= 1u32 } else { addr &= ~1u32 }
+    }
+    c.code_region = addr >> 24u32
+    c.code_cycles = (addr >> 15u32).to_i32()
+
+    if (addr & 1u32) != 0u32 {
+        addr &= ~1u32
+        c.r[15u64] = addr + 2u32
+        let a: u32 = bus7_read16(mut c, mut m, addr)
+        c.next0 = a
+        let b: u32 = bus7_read16(mut c, mut m, addr + 2u32)
+        c.next1 = b
+        c.cycles += t7(c, m, c.code_cycles, 0u64) + t7(c, m, c.code_cycles, 1u64)
+        c.cpsr |= FLAG_T
+    } else {
+        addr &= ~3u32
+        c.r[15u64] = addr + 4u32
+        let a: u32 = bus7_read32(mut c, mut m, addr)
+        c.next0 = a
+        let b: u32 = bus7_read32(mut c, mut m, addr + 4u32)
+        c.next1 = b
+        c.cycles += t7(c, m, c.code_cycles, 2u64) + t7(c, m, c.code_cycles, 3u64)
+        c.cpsr &= ~FLAG_T
+    }
+}
+
+pub fn t7(c: Cpu, m: Mem, index: i32, k: u64) -> i32 {
+    m.t7[index.to_u64() * 4u64 + k].to_u32().to_i32()
+}
+
+pub fn pu_bits(c: Cpu, m: Mem, addr: u32) -> u8 {
+    let page: u64 = (addr >> 12u32).to_u64()
+    if c.user_map { m.pu_user[page] } else { m.pu_priv[page] }
+}
+
+// ---- exceptions -----------------------------------------------------------
+
+@overflow(wrap)
+pub fn trigger_irq(mut c: Cpu, mut m: Mem) {
+    if (c.cpsr & 0x80u32) != 0u32 { return }
+    let old: u32 = c.cpsr
+    c.cpsr &= ~0xFFu32
+    c.cpsr |= 0xD2u32
+    update_mode(mut c, old, c.cpsr, false)
+    c.r_irq[2u64] = old
+    c.r[14u64] = c.r[15u64] + (if (old & FLAG_T) != 0u32 { 2u32 } else { 0u32 })
+    jump_to(mut c, mut m, c.exc_base + 0x18u32, false)
+}
+
+@overflow(wrap)
+pub fn prefetch_abort(mut c: Cpu, mut m: Mem) {
+    c.raised |= RAISED_PREFETCH_ABORT
+    let old: u32 = c.cpsr
+    c.cpsr &= ~0xBFu32
+    c.cpsr |= 0x97u32
+    update_mode(mut c, old, c.cpsr, false)
+    if (pu_bits(c, m, c.exc_base) & 4u8) == 0u8 {
+        diverge(mut c, mut m, FAIL_BAD_VECTOR, 0u64, c.exc_base.to_u64())
+        return
+    }
+    c.r_abt[2u64] = old
+    c.r[14u64] = c.r[15u64] + (if (old & FLAG_T) != 0u32 { 2u32 } else { 0u32 })
+    jump_to(mut c, mut m, c.exc_base + 0x0Cu32, false)
+}
+
+@overflow(wrap)
+pub fn data_abort(mut c: Cpu, mut m: Mem) {
+    c.raised |= RAISED_DATA_ABORT
+    let old: u32 = c.cpsr
+    c.cpsr &= ~0xBFu32
+    c.cpsr |= 0x97u32
+    update_mode(mut c, old, c.cpsr, false)
+    c.r_abt[2u64] = old
+    c.r[14u64] = c.r[15u64] + (if (old & FLAG_T) != 0u32 { 4u32 } else { 0u32 })
+    jump_to(mut c, mut m, c.exc_base + 0x10u32, false)
+}
+
+/// `UNK` for both instruction sets: `back` is 4 for ARM and 2 for Thumb.
+@overflow(wrap)
+pub fn undefined(mut c: Cpu, mut m: Mem, back: u32) {
+    c.raised |= RAISED_UNDEFINED
+    let old: u32 = c.cpsr
+    c.cpsr &= ~0xBFu32
+    c.cpsr |= 0x9Bu32
+    update_mode(mut c, old, c.cpsr, false)
+    c.r_und[2u64] = old
+    c.r[14u64] = c.r[15u64] - back
+    jump_to(mut c, mut m, c.exc_base + 0x04u32, false)
+}
+
+@overflow(wrap)
+pub fn software_interrupt(mut c: Cpu, mut m: Mem, back: u32) {
+    c.raised |= RAISED_SWI
+    let old: u32 = c.cpsr
+    c.cpsr &= ~0xBFu32
+    c.cpsr |= 0x93u32
+    update_mode(mut c, old, c.cpsr, false)
+    c.r_svc[2u64] = old
+    c.r[14u64] = c.r[15u64] - back
+    jump_to(mut c, mut m, c.exc_base + 0x08u32, false)
+}
+
+// ---- cycles ---------------------------------------------------------------
+
+@overflow(wrap)
+pub fn add_c(mut c: Cpu, m: Mem) {
+    if c.num == 0u32 {
+        c.cycles += if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }
+    } else {
+        c.cycles += t7(c, m, c.code_cycles, if (c.cpsr & FLAG_T) != 0u32 { 1u64 } else { 3u64 })
+    }
+}
+
+@overflow(wrap)
+pub fn add_ci(mut c: Cpu, m: Mem, num: i32) {
+    if c.num == 0u32 {
+        c.cycles += (if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }) + num
+    } else {
+        c.cycles += t7(c, m, c.code_cycles, if (c.cpsr & FLAG_T) != 0u32 { 0u64 } else { 2u64 }) + num
+    }
+}
+
+fn imax(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+@overflow(wrap)
+pub fn add_cdi(mut c: Cpu, m: Mem) {
+    let d: i32 = c.data_cycles
+    if c.num == 0u32 {
+        let n: i32 = if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }
+        c.cycles += imax(n + d - 6i32, imax(n, d))
+        return
+    }
+    let n: i32 = t7(c, m, c.code_cycles, if (c.cpsr & FLAG_T) != 0u32 { 0u64 } else { 2u64 })
+    if (c.data_region >> 24u32) == 2u32 {
+        if c.code_region == 2u32 {
+            c.cycles += n + d
+        } else {
+            n += 1i32
+            c.cycles += imax(n + d - 3i32, imax(n, d))
+        }
+    } else if c.code_region == 2u32 {
+        d += 1i32
+        c.cycles += imax(n + d - 3i32, imax(n, d))
+    } else {
+        c.cycles += n + d + 1i32
+    }
+}
+
+@overflow(wrap)
+pub fn add_cd(mut c: Cpu, m: Mem) {
+    let d: i32 = c.data_cycles
+    if c.num == 0u32 {
+        let n: i32 = if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }
+        c.cycles += imax(n + d - 6i32, imax(n, d))
+        return
+    }
+    let n: i32 = t7(c, m, c.code_cycles, if (c.cpsr & FLAG_T) != 0u32 { 0u64 } else { 2u64 })
+    if (c.data_region >> 24u32) == 2u32 {
+        if c.code_region == 2u32 {
+            c.cycles += n + d
+        } else {
+            c.cycles += imax(n + d - 3i32, imax(n, d))
+        }
+    } else if c.code_region == 2u32 {
+        c.cycles += imax(n + d - 3i32, imax(n, d))
+    } else {
+        c.cycles += n + d
+    }
+}
+
+// ---- the run loops --------------------------------------------------------
+
+/// What both `Execute` functions do before their loop. False: the turn is over.
+fn enter(mut c: Cpu, mut m: Mem) -> bool {
+    if c.halted == 0u32 { return true }
+    if c.halted == 2u32 {
+        c.halted = 0u32
+    } else if c.wake && (c.num != 0u32 || c.ime) {
+        c.halted = 0u32
+        if c.ime { trigger_irq(mut c, mut m) }
+    } else {
+        c.ts = c.target
+        return false
+    }
+    true
+}
+
+/// The ARM9 interpreter loop.
+@overflow(wrap)
+pub fn execute9(mut c: Cpu, mut m: Mem) {
+    if !enter(mut c, mut m) { return }
+    while c.ts < c.target {
+        if (c.cpsr & FLAG_T) != 0u32 {
+            c.r[15u64] += 2u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            if (c.r[15u64] & 2u32) != 0u32 {
+                c.next1 >>= 16u32
+                c.code_cycles = 0i32
+            } else {
+                let w: u32 = code_read32_9(mut c, mut m, c.r[15u64], false)
+                c.next1 = w
+            }
+            if c.tr_on { record(mut c, c.r[15u64] - 4u32, c.cur & 0xFFFFu32, 1u32) }
+            run_thumb((c.cur >> 6u32) & 0x3FFu32, mut c, mut m)
+        } else {
+            c.r[15u64] += 4u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            let w: u32 = code_read32_9(mut c, mut m, c.r[15u64], false)
+            c.next1 = w
+            if c.tr_on { record(mut c, c.r[15u64] - 8u32, c.cur, 0u32) }
+            if check_cond(c.cpsr, c.cur >> 28u32) {
+                run_arm(((c.cur >> 4u32) & 0xFu32) | ((c.cur >> 16u32) & 0xFF0u32), mut c, mut m)
+            } else if (c.cur & 0xFE00_0000u32) == 0xFA00_0000u32 {
+                a_blx_imm(mut c, mut m)
+            } else {
+                add_c(mut c, m)
+            }
+        }
+        c.count += 1u64
+        if c.halted != 0u32 {
+            if c.halted == 1u32 && c.ts < c.target { c.ts = c.target }
+            break
+        }
+        if c.irq != 0u32 { trigger_irq(mut c, mut m) }
+        c.ts += c.cycles.to_i64().to_u64()
+        c.cycles = 0i32
+    }
+    if c.halted == 2u32 { c.halted = 0u32 }
+}
+
+/// The ARM7 interpreter loop.
+@overflow(wrap)
+pub fn execute7(mut c: Cpu, mut m: Mem) {
+    if !enter(mut c, mut m) { return }
+    while c.ts < c.target {
+        if (c.cpsr & FLAG_T) != 0u32 {
+            c.r[15u64] += 2u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            let w: u32 = bus7_read16(mut c, mut m, c.r[15u64])
+            c.next1 = w
+            if c.tr_on { record(mut c, c.r[15u64] - 4u32, c.cur & 0xFFFFu32, 1u32) }
+            run_thumb((c.cur >> 6u32) & 0x3FFu32, mut c, mut m)
+        } else {
+            c.r[15u64] += 4u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            let w: u32 = bus7_read32(mut c, mut m, c.r[15u64])
+            c.next1 = w
+            if c.tr_on { record(mut c, c.r[15u64] - 8u32, c.cur, 0u32) }
+            if check_cond(c.cpsr, c.cur >> 28u32) {
+                run_arm(((c.cur >> 4u32) & 0xFu32) | ((c.cur >> 16u32) & 0xFF0u32), mut c, mut m)
+            } else {
+                add_c(mut c, m)
+            }
+        }
+        c.count += 1u64
+        if c.halted != 0u32 {
+            if c.halted == 1u32 && c.ts < c.target { c.ts = c.target }
+            break
+        }
+        if c.irq != 0u32 { trigger_irq(mut c, mut m) }
+        c.ts += c.cycles.to_i64().to_u64()
+        c.cycles = 0i32
+    }
+    if c.halted == 2u32 { c.halted = 0u32 }
+}

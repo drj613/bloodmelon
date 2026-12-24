@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_*.cpp). Copyright 2016-2026 melonDS team.
+
+/// The Thumb handlers. The instruction is the low 16 bits of `c.cur`.
+namespace cpu;
+
+fn rd0(c: Cpu) -> u64 { (c.cur & 7u32).to_u64() }
+fn rs3(c: Cpu) -> u32 { c.r[((c.cur >> 3u32) & 7u32).to_u64()] }
+fn rs6(c: Cpu) -> u32 { c.r[((c.cur >> 6u32) & 7u32).to_u64()] }
+fn rd8(c: Cpu) -> u64 { ((c.cur >> 8u32) & 7u32).to_u64() }
+fn hi_rd(c: Cpu) -> u64 { ((c.cur & 7u32) | ((c.cur >> 4u32) & 8u32)).to_u64() }
+fn hi_rs(c: Cpu) -> u64 { ((c.cur >> 3u32) & 15u32).to_u64() }
+
+fn nz(mut c: Cpu, res: u32) { set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32) }
+
+@overflow(wrap)
+fn flags_add(mut c: Cpu, a: u32, b: u32, res: u32) {
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+}
+
+@overflow(wrap)
+fn flags_sub(mut c: Cpu, a: u32, b: u32, res: u32) {
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+}
+
+// ---- shifts, add, subtract, immediates -------------------------------------
+
+pub fn t_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = rs3(c)
+    let s: u32 = (c.cur >> 6u32) & 31u32
+    let res: u32 = lsl_imm_s(mut c, x, s)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+pub fn t_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = rs3(c)
+    let s: u32 = (c.cur >> 6u32) & 31u32
+    let res: u32 = lsr_imm_s(mut c, x, s)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+pub fn t_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = rs3(c)
+    let s: u32 = (c.cur >> 6u32) & 31u32
+    let res: u32 = asr_imm_s(mut c, x, s)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_add_reg_(mut c: Cpu, mut m: Mem) {
+    let a: u32 = rs3(c)
+    let b: u32 = rs6(c)
+    let res: u32 = a + b
+    c.r[rd0(c)] = res
+    flags_add(mut c, a, b, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_sub_reg_(mut c: Cpu, mut m: Mem) {
+    let a: u32 = rs3(c)
+    let b: u32 = rs6(c)
+    let res: u32 = a - b
+    c.r[rd0(c)] = res
+    flags_sub(mut c, a, b, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_add_imm_(mut c: Cpu, mut m: Mem) {
+    let a: u32 = rs3(c)
+    let b: u32 = (c.cur >> 6u32) & 7u32
+    let res: u32 = a + b
+    c.r[rd0(c)] = res
+    flags_add(mut c, a, b, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_sub_imm_(mut c: Cpu, mut m: Mem) {
+    let a: u32 = rs3(c)
+    let b: u32 = (c.cur >> 6u32) & 7u32
+    let res: u32 = a - b
+    c.r[rd0(c)] = res
+    flags_sub(mut c, a, b, res)
+    add_c(mut c, m)
+}
+
+pub fn t_mov_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = c.cur & 0xFFu32
+    c.r[rd8(c)] = b
+    set_nz(mut c, false, b == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_cmp_imm(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd8(c)]
+    let b: u32 = c.cur & 0xFFu32
+    flags_sub(mut c, a, b, a - b)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_add_imm(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd8(c)]
+    let b: u32 = c.cur & 0xFFu32
+    let res: u32 = a + b
+    c.r[rd8(c)] = res
+    flags_add(mut c, a, b, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_sub_imm(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd8(c)]
+    let b: u32 = c.cur & 0xFFu32
+    let res: u32 = a - b
+    c.r[rd8(c)] = res
+    flags_sub(mut c, a, b, res)
+    add_c(mut c, m)
+}
+
+// ---- register ALU -----------------------------------------------------------
+
+pub fn t_and_reg(mut c: Cpu, mut m: Mem) {
+    let res: u32 = c.r[rd0(c)] & rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+pub fn t_eor_reg(mut c: Cpu, mut m: Mem) {
+    let res: u32 = c.r[rd0(c)] ^ rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+pub fn t_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = lsl_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(mut c, m, 1i32)
+}
+
+pub fn t_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = lsr_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(mut c, m, 1i32)
+}
+
+pub fn t_asr_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = asr_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(mut c, m, 1i32)
+}
+
+pub fn t_ror_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = ror_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn t_adc_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    c.r[rd0(c)] = res
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32,
+        carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_sbc_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    c.r[rd0(c)] = res
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32,
+        carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_c(mut c, m)
+}
+
+pub fn t_tst_reg(mut c: Cpu, mut m: Mem) {
+    let res: u32 = c.r[rd0(c)] & rs3(c)
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_neg_reg(mut c: Cpu, mut m: Mem) {
+    let b: u32 = rs3(c)
+    let res: u32 = 0u32 - b
+    c.r[rd0(c)] = res
+    flags_sub(mut c, 0u32, b, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_cmp_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    flags_sub(mut c, a, b, a - b)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_cmn_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    flags_add(mut c, a, b, a + b)
+    add_c(mut c, m)
+}
+
+pub fn t_orr_reg(mut c: Cpu, mut m: Mem) {
+    let res: u32 = c.r[rd0(c)] | rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_mul_reg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[rd0(c)]
+    let res: u32 = a * rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    let cycles: i32 = 3i32
+    if c.num != 0u32 {
+        set_c(mut c, false)
+        cycles = if (a & 0xFF00_0000u32) != 0u32 { 4i32 }
+            else if (a & 0x00FF_0000u32) != 0u32 { 3i32 }
+            else if (a & 0x0000_FF00u32) != 0u32 { 2i32 }
+            else { 1i32 }
+    }
+    add_ci(mut c, m, cycles)
+}
+
+pub fn t_bic_reg(mut c: Cpu, mut m: Mem) {
+    let res: u32 = c.r[rd0(c)] & ~rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+pub fn t_mvn_reg(mut c: Cpu, mut m: Mem) {
+    let res: u32 = ~rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(mut c, m)
+}
+
+// ---- high registers, PC and SP ----------------------------------------------
+
+@overflow(wrap)
+pub fn t_add_hireg(mut c: Cpu, mut m: Mem) {
+    let rd: u64 = hi_rd(c)
+    let a: u32 = c.r[rd]
+    let b: u32 = c.r[hi_rs(c)]
+    add_c(mut c, m)
+    if rd == 15u64 {
+        jump_to(mut c, mut m, (a + b) | 1u32, false)
+    } else {
+        c.r[rd] = a + b
+    }
+}
+
+@overflow(wrap)
+pub fn t_cmp_hireg(mut c: Cpu, mut m: Mem) {
+    let a: u32 = c.r[hi_rd(c)]
+    let b: u32 = c.r[hi_rs(c)]
+    flags_sub(mut c, a, b, a - b)
+    add_c(mut c, m)
+}
+
+pub fn t_mov_hireg(mut c: Cpu, mut m: Mem) {
+    let rd: u64 = hi_rd(c)
+    let v: u32 = c.r[hi_rs(c)]
+    add_c(mut c, m)
+    if rd == 15u64 {
+        jump_to(mut c, mut m, v | 1u32, false)
+    } else {
+        c.r[rd] = v
+    }
+}
+
+@overflow(wrap)
+pub fn t_add_pcrel(mut c: Cpu, mut m: Mem) {
+    let v: u32 = (c.r[15u64] & ~2u32) + ((c.cur & 0xFFu32) << 2u32)
+    c.r[rd8(c)] = v
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_add_sprel(mut c: Cpu, mut m: Mem) {
+    let v: u32 = c.r[13u64] + ((c.cur & 0xFFu32) << 2u32)
+    c.r[rd8(c)] = v
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_add_sp(mut c: Cpu, mut m: Mem) {
+    let off: u32 = (c.cur & 0x7Fu32) << 2u32
+    let v: u32 = if (c.cur & 0x80u32) != 0u32 { c.r[13u64] - off } else { c.r[13u64] + off }
+    c.r[13u64] = v
+    add_c(mut c, m)
+}
+
+// ---- loads and stores --------------------------------------------------------
+
+@overflow(wrap)
+pub fn t_ldr_pcrel(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = (c.r[15u64] & ~2u32) + ((c.cur & 0xFFu32) << 2u32)
+    let v: u64 = read32(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 8u32) & 7u32, v)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_str_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u32 = c.r[rd0(c)]
+    write32(mut c, mut m, addr, v)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_strb_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u32 = c.r[rd0(c)]
+    write8(mut c, mut m, addr, v)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_strh_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u32 = c.r[rd0(c)]
+    write16(mut c, mut m, addr, v)
+    add_cd(mut c, m)
+}
+
+/// A word load whose value is rotated by the low address bits.
+fn load_rot(mut c: Cpu, mut m: Mem, addr: u32) {
+    let v: u64 = read32(mut c, mut m, addr)
+    if v < ABORTED {
+        c.r[rd0(c)] = v.to_u32().rotate_right((addr & 3u32) << 3u32)
+    }
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldr_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    load_rot(mut c, mut m, addr)
+}
+
+@overflow(wrap)
+pub fn t_ldrb_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read8(mut c, mut m, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldrh_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(mut c, m)
+}
+
+/// Sign-extends what the load left in `rd`, the old value if it aborted.
+@overflow(wrap)
+pub fn sext8(mut c: Cpu, i: u64) {
+    let v: u32 = c.r[i].to_u8().to_i8().to_i32().to_u32()
+    c.r[i] = v
+}
+
+@overflow(wrap)
+pub fn sext16(mut c: Cpu, i: u64) {
+    let v: u32 = c.r[i].to_u16().to_i16().to_i32().to_u32()
+    c.r[i] = v
+}
+
+@overflow(wrap)
+pub fn t_ldrsb_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read8(mut c, mut m, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    sext8(mut c, rd0(c))
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldrsh_reg(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    sext16(mut c, rd0(c))
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_str_imm(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur >> 4u32) & 0x7Cu32) + rs3(c)
+    let v: u32 = c.r[rd0(c)]
+    write32(mut c, mut m, addr, v)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldr_imm(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur >> 4u32) & 0x7Cu32) + rs3(c)
+    load_rot(mut c, mut m, addr)
+}
+
+@overflow(wrap)
+pub fn t_strb_imm(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur >> 6u32) & 0x1Fu32) + rs3(c)
+    let v: u32 = c.r[rd0(c)]
+    write8(mut c, mut m, addr, v)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldrb_imm(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur >> 6u32) & 0x1Fu32) + rs3(c)
+    let v: u64 = read8(mut c, mut m, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_strh_imm(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur >> 5u32) & 0x3Eu32) + rs3(c)
+    let v: u32 = c.r[rd0(c)]
+    write16(mut c, mut m, addr, v)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldrh_imm(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur >> 5u32) & 0x3Eu32) + rs3(c)
+    let v: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_str_sprel(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur << 2u32) & 0x3FCu32) + c.r[13u64]
+    let v: u32 = c.r[rd8(c)]
+    write32(mut c, mut m, addr, v)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldr_sprel(mut c: Cpu, mut m: Mem) {
+    let addr: u32 = ((c.cur << 2u32) & 0x3FCu32) + c.r[13u64]
+    let v: u64 = read32(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 8u32) & 7u32, v)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_push(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[13u64] - ((list & 0x1FFu32).popcount() << 2u32)
+    c.r[13u64] = base
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u32 = c.r[i.to_u64()]
+            if first { write32(mut c, mut m, base, v) } else { write32s(mut c, mut m, base, v) }
+            first = false
+            base += 4u32
+        }
+    }
+    if (list & 0x100u32) != 0u32 {
+        let v: u32 = c.r[14u64]
+        if first { write32(mut c, mut m, base, v) } else { write32s(mut c, mut m, base, v) }
+    }
+    add_cd(mut c, m)
+}
+
+/// One word of a block load: the first access of the block, or a following one.
+pub fn block_read(mut c: Cpu, mut m: Mem, addr: u32, first: bool) -> u64 {
+    if first { read32(mut c, mut m, addr) } else { read32s(mut c, mut m, addr).to_u64() }
+}
+
+@overflow(wrap)
+pub fn t_pop(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[13u64]
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u64 = block_read(mut c, mut m, base, first)
+            set_reg(mut c, i, v)
+            first = false
+            base += 4u32
+        }
+    }
+    if (list & 0x100u32) != 0u32 {
+        let v: u64 = block_read(mut c, mut m, base, first)
+        let pc: u32 = if v < ABORTED { v.to_u32() } else { 0u32 }
+        if c.num == 1u32 { pc |= 1u32 }
+        jump_to(mut c, mut m, pc, false)
+        base += 4u32
+    }
+    c.r[13u64] = base
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_stmia(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[rd8(c)]
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u32 = c.r[i.to_u64()]
+            if first { write32(mut c, mut m, base, v) } else { write32s(mut c, mut m, base, v) }
+            first = false
+            base += 4u32
+        }
+    }
+    c.r[rd8(c)] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldmia(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[rd8(c)]
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u64 = block_read(mut c, mut m, base, first)
+            set_reg(mut c, i, v)
+            first = false
+            base += 4u32
+        }
+    }
+    if (list & (1u32 << ((list >> 8u32) & 7u32))) == 0u32 {
+        c.r[rd8(c)] = base
+    }
+    add_cdi(mut c, m)
+}
+
+// ---- branches and the rest ---------------------------------------------------
+
+@overflow(wrap)
+pub fn t_bcond(mut c: Cpu, mut m: Mem) {
+    if check_cond(c.cpsr, (c.cur >> 8u32) & 0xFu32) {
+        let off: u32 = ((c.cur << 24u32).to_i32() >> 23i32).to_u32()
+        jump_to(mut c, mut m, c.r[15u64] + off + 1u32, false)
+    } else {
+        add_c(mut c, m)
+    }
+}
+
+pub fn t_bx(mut c: Cpu, mut m: Mem) {
+    jump_to(mut c, mut m, c.r[hi_rs(c)], false)
+}
+
+@overflow(wrap)
+pub fn t_blx_reg(mut c: Cpu, mut m: Mem) {
+    if c.num == 1u32 { return }   // no cycles either, as in the original
+    let lr: u32 = c.r[15u64] - 1u32
+    jump_to(mut c, mut m, c.r[hi_rs(c)], false)
+    c.r[14u64] = lr
+}
+
+@overflow(wrap)
+pub fn t_b(mut c: Cpu, mut m: Mem) {
+    let off: u32 = (((c.cur & 0x7FFu32) << 21u32).to_i32() >> 20i32).to_u32()
+    jump_to(mut c, mut m, c.r[15u64] + off + 1u32, false)
+}
+
+@overflow(wrap)
+pub fn t_bl_long_1(mut c: Cpu, mut m: Mem) {
+    let off: u32 = (((c.cur & 0x7FFu32) << 21u32).to_i32() >> 9i32).to_u32()
+    c.r[14u64] = c.r[15u64] + off
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_bl_long_2(mut c: Cpu, mut m: Mem) {
+    let pc: u32 = c.r[14u64] + ((c.cur & 0x7FFu32) << 1u32)
+    if c.num == 1u32 || (c.cur & 0x1000u32) != 0u32 {
+        pc |= 1u32
+    } else {
+        if (c.cur & 1u32) != 0u32 { undefined(mut c, mut m, 2u32); return }
+        pc &= ~1u32
+    }
+    c.r[14u64] = (c.r[15u64] - 2u32) | 1u32
+    jump_to(mut c, mut m, pc, false)
+}
+
+pub fn t_svc(mut c: Cpu, mut m: Mem) { software_interrupt(mut c, mut m, 2u32) }
+
+pub fn t_unk(mut c: Cpu, mut m: Mem) { undefined(mut c, mut m, 2u32) }

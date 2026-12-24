@@ -1,0 +1,6 @@
+Package {
+    name: "cpu"
+    version: "0.1.0"
+    entry: "cpu.main"
+    ffi: Ffi { symbols: ["syscall", "read"] }
+}

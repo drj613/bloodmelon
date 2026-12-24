@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// XXH64, seed 0: of a whole buffer, and of the per-instruction trace records as they
+/// are made.
+namespace cpu;
+
+pub const XX1: u64 = 0x9E37_79B1_85EB_CA87
+pub const XX2: u64 = 0xC2B2_AE3D_27D4_EB4F
+pub const XX3: u64 = 0x1656_67B1_9E37_79F9
+pub const XX4: u64 = 0x85EB_CA77_C2B2_AE63
+pub const XX5: u64 = 0x27D4_EB2F_1656_67C5
+
+@overflow(wrap)
+@inline
+fn xx_round(acc: u64, input: u64) -> u64 {
+    (acc + input * XX2).rotate_left(31u64) * XX1
+}
+
+@overflow(wrap)
+fn xx_merge(h: u64, v: u64) -> u64 {
+    (h ^ xx_round(0u64, v)) * XX1 + XX4
+}
+
+@overflow(wrap)
+fn xx_avalanche(x: u64) -> u64 {
+    let h: u64 = x ^ (x >> 33u64)
+    h *= XX2
+    h ^= h >> 29u64
+    h *= XX3
+    h ^ (h >> 32u64)
+}
+
+@overflow(wrap)
+fn xx_fold(v1: u64, v2: u64, v3: u64, v4: u64) -> u64 {
+    let h: u64 = v1.rotate_left(1u64) + v2.rotate_left(7u64) + v3.rotate_left(12u64) + v4.rotate_left(18u64)
+    h = xx_merge(h, v1)
+    h = xx_merge(h, v2)
+    h = xx_merge(h, v3)
+    xx_merge(h, v4)
+}
+
+@overflow(wrap)
+pub fn xxh64(data: [u8]) -> u64 {
+    let len: u64 = data.len()
+    let at: u64 = 0u64
+    let h: u64 = XX5
+    if len >= 32u64 {
+        let v1: u64 = XX1 + XX2
+        let v2: u64 = XX2
+        let v3: u64 = 0u64
+        let v4: u64 = 0u64 - XX1
+        while at + 32u64 <= len {
+            v1 = xx_round(v1, std.bytes.load_u64_le(data, at))
+            v2 = xx_round(v2, std.bytes.load_u64_le(data, at + 8u64))
+            v3 = xx_round(v3, std.bytes.load_u64_le(data, at + 16u64))
+            v4 = xx_round(v4, std.bytes.load_u64_le(data, at + 24u64))
+            at += 32u64
+        }
+        h = xx_fold(v1, v2, v3, v4)
+    }
+    h += len
+    while at + 8u64 <= len {
+        h ^= xx_round(0u64, std.bytes.load_u64_le(data, at))
+        h = h.rotate_left(27u64) * XX1 + XX4
+        at += 8u64
+    }
+    if at + 4u64 <= len {
+        h ^= std.bytes.load_u32_le(data, at).to_u64() * XX1
+        h = h.rotate_left(23u64) * XX2 + XX3
+        at += 4u64
+    }
+    while at < len {
+        h ^= data[at].to_u64() * XX5
+        h = h.rotate_left(11u64) * XX1
+        at += 1u64
+    }
+    xx_avalanche(h)
+}
+
+// ---- trace records --------------------------------------------------------
+
+@overflow(wrap)
+pub fn trace_reset(mut c: Cpu) {
+    c.tr_n = 0u64
+    c.h1 = XX1 + XX2
+    c.h2 = XX2
+    c.h3 = 0u64
+    c.h4 = 0u64 - XX1
+}
+
+fn pair(lo: u32, hi: u32) -> u64 { lo.to_u64() | (hi.to_u64() << 32u64) }
+
+/// One 96-byte record: index, timestamp, pc, opcode, r0-r15, cpsr, CPU and Thumb.
+@overflow(wrap)
+@cold
+pub fn record(mut c: Cpu, pc: u32, opcode: u32, thumb: u32) {
+    let cpu: u32 = if c.num == 0u32 { 9u32 } else { 7u32 }
+    let v1: u64 = xx_round(c.h1, c.tr_index)
+    let v2: u64 = xx_round(c.h2, c.ts)
+    let v3: u64 = xx_round(c.h3, pair(pc, opcode))
+    let v4: u64 = xx_round(c.h4, pair(c.r[0u64], c.r[1u64]))
+    v1 = xx_round(v1, pair(c.r[2u64], c.r[3u64]))
+    v2 = xx_round(v2, pair(c.r[4u64], c.r[5u64]))
+    v3 = xx_round(v3, pair(c.r[6u64], c.r[7u64]))
+    v4 = xx_round(v4, pair(c.r[8u64], c.r[9u64]))
+    v1 = xx_round(v1, pair(c.r[10u64], c.r[11u64]))
+    v2 = xx_round(v2, pair(c.r[12u64], c.r[13u64]))
+    v3 = xx_round(v3, pair(c.r[14u64], c.r[15u64]))
+    v4 = xx_round(v4, pair(c.cpsr, cpu | (thumb << 8u32)))
+    c.h1 = v1
+    c.h2 = v2
+    c.h3 = v3
+    c.h4 = v4
+    c.tr_index += 1u64
+    c.tr_n += 1u64
+}
+
+@overflow(wrap)
+pub fn trace_hash(c: Cpu) -> u64 {
+    if c.tr_n == 0u64 { return 0xEF46_DB37_51D8_E999u64 }
+    xx_avalanche(xx_fold(c.h1, c.h2, c.h3, c.h4) + c.tr_n * 96u64)
+}

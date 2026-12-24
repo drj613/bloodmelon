@@ -1,0 +1,2883 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_ALU.cpp). Copyright 2016-2026 melonDS team.
+// Written by gen.py; change that and run it again.
+
+/// Data processing: every operation with every second operand.
+namespace cpu;
+
+/// Rm of a shift by register: PC reads one word further on.
+@overflow(wrap)
+fn reg_late(c: Cpu, i: u32) -> u32 {
+    let v: u32 = c.r[(i & 15u32).to_u64()]
+    if i == 15u32 { v + 4u32 } else { v }
+}
+
+/// Rd of an instruction without the S bit: writing PC jumps, without interworking.
+fn write_rd(mut c: Cpu, mut m: Mem, res: u32) {
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    if rd == 15u32 {
+        jump_to(mut c, mut m, res & ~1u32, false)
+    } else {
+        c.r[rd.to_u64()] = res
+    }
+}
+
+/// Rd with the S bit: writing PC also restores CPSR.
+fn write_rd_s(mut c: Cpu, mut m: Mem, res: u32) {
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    if rd == 15u32 {
+        jump_to(mut c, mut m, res, true)
+    } else {
+        c.r[rd.to_u64()] = res
+    }
+}
+
+@overflow(wrap)
+pub fn a_adc_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b + ((c.cpsr >> 29u32) & 1u32)
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_cmn_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_cmp_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_eor_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let res: u32 = b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let res: u32 = b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let res: u32 = b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let res: u32 = b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let res: u32 = b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let res: u32 = b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let res: u32 = b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let res: u32 = b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let res: u32 = b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let res: u32 = b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let res: u32 = ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let res: u32 = ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let res: u32 = ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let res: u32 = ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let res: u32 = ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let res: u32 = ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let res: u32 = ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let res: u32 = ~b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let res: u32 = ~b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let res: u32 = ~b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a | b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a), ovf_sub(b, a))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = b - a - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = b - a
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(b, a) && carry_sub(tmp, carry), ovf_sbc(b, a, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b - (1u32 - ((c.cpsr >> 29u32) & 1u32))
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_imm_s(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_c(mut c, m)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_imm_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm(c.cpsr, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_c(mut c, m)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    add_ci(mut c, m, 1i32)
+    write_rd(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_reg_s(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg(x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    add_ci(mut c, m, 1i32)
+    write_rd_s(mut c, mut m, res)
+}
+
+@overflow(wrap)
+pub fn a_teq_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a ^ b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_tst_imm(mut c: Cpu, mut m: Mem) {
+    let b: u32 = (c.cur & 0xFFu32).rotate_right((c.cur >> 7u32) & 0x1Eu32)
+    if ((c.cur >> 7u32) & 0x1Eu32) != 0u32 { set_c(mut c, (b >> 31u32) != 0u32) }
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_asr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = asr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_asr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = asr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsl_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsl_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsl_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsl_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsr_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = lsr_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsr_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = lsr_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_ror_imm(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let b: u32 = ror_imm_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_c(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_ror_reg(mut c: Cpu, mut m: Mem) {
+    let x: u32 = reg_late(c, c.cur & 15u32)
+    let s: u32 = c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32
+    let b: u32 = ror_reg_s(mut c, x, s)
+    let a: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let res: u32 = a & b
+    set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32)
+    add_ci(mut c, m, 1i32)
+}

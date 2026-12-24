@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Command line. See README.md.
+namespace cpu;
+
+struct Log {
+    first_frame: u64 = 0,
+    insns9: u64 = 0,
+    insns7: u64 = 0,
+}
+
+fn push_hex(mut out: std.bytes.Bytes, v: u64, digits: u32) {
+    let k: u32 = digits
+    while k > 0u32 {
+        k -= 1u32
+        let d: u64 = (v >> (k * 4u32).to_u64()) & 0xFu64
+        let ch: u8 = if d < 10u64 { 48u8 + d.to_u8() } else { 87u8 + d.to_u8() }
+        out.push_byte(ch)
+    }
+}
+
+/// `%08X`.
+fn push_word(mut out: std.bytes.Bytes, v: u32) {
+    let k: u32 = 8u32
+    while k > 0u32 {
+        k -= 1u32
+        let d: u32 = (v >> (k * 4u32)) & 0xFu32
+        let ch: u8 = if d < 10u32 { 48u8 + d.to_u8() } else { 55u8 + d.to_u8() }
+        out.push_byte(ch)
+    }
+}
+
+fn put32(mut b: [u8], at: u64, v: u32) { std.bytes.store_u32_le_slice(mut b, at, v) }
+
+/// The four CPU columns: R15, CPSR, hash of R0-R15 and CPSR, hash of the banked registers.
+fn push_cpu(mut out: std.bytes.Bytes, c: Cpu) {
+    let regs: [u8; 68] = [0u8; 68]
+    for i in 0u64..16u64 { put32(mut regs, i * 4u64, c.r[i]) }
+    put32(mut regs, 64u64, c.cpsr)
+    let bank: [u8; 80] = [0u8; 80]
+    for i in 0u64..8u64 { put32(mut bank, i * 4u64, c.r_fiq[i]) }
+    for i in 0u64..3u64 {
+        put32(mut bank, 32u64 + i * 4u64, c.r_svc[i])
+        put32(mut bank, 44u64 + i * 4u64, c.r_abt[i])
+        put32(mut bank, 56u64 + i * 4u64, c.r_irq[i])
+        put32(mut bank, 68u64 + i * 4u64, c.r_und[i])
+    }
+    out.push_str("\t")
+    push_word(mut out, c.r[15u64])
+    out.push_str("\t")
+    push_word(mut out, c.cpsr)
+    out.push_str("\t")
+    push_hex(mut out, xxh64(regs), 16u32)
+    out.push_str("\t")
+    push_hex(mut out, xxh64(bank), 16u32)
+}
+
+fn push_ram(mut out: std.bytes.Bytes, m: Mem) {
+    out.push_str("\t")
+    push_hex(mut out, xxh64(m.main.view_of()), 16u32)
+    out.push_str("\t")
+    push_hex(mut out, xxh64(m.swram.view_of()), 16u32)
+    out.push_str("\t")
+    push_hex(mut out, xxh64(m.wram7.view_of()), 16u32)
+    out.push_str("\t")
+    push_hex(mut out, xxh64(m.itcm.view_of()), 16u32)
+    out.push_str("\t")
+    push_hex(mut out, xxh64(m.dtcm.view_of()), 16u32)
+}
+
+fn push_insns(mut out: std.bytes.Bytes, c: Cpu) {
+    let n: u64 = c.tr_n
+    out.push_str("\t$n\t")
+    push_hex(mut out, trace_hash(c), 16u32)
+}
+
+const HEADER: str = "# oracle-replay v1\nframe\tarm9_r15\tarm9_cpsr\tarm9_regs\tarm9_bank\tarm7_r15\tarm7_cpsr\tarm7_regs\tarm7_bank\tmainram\tswram\twram7\titcm\tdtcm\tarm9_insns_n\tarm9_insns\tarm7_insns_n\tarm7_insns\n"
+
+fn is_gzip(data: [u8]) -> bool {
+    data.len() >= 2u64 && data[0u64] == 0x1Fu8 && data[1u64] == 0x8Bu8
+}
+
+fn read_state(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path)?
+    if !is_gzip(raw.view_of()) { return raw }
+    try {
+        std.compress.gzip.decompress(raw, 0x1000_0000u64)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("cpu: cannot decompress $path: $e")
+            Vec.new()
+        },
+    }
+}
+
+fn read_bios(path: str, mut into: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path)?
+    if raw.len() != into.len() {
+        std.sys.Stdio.eprintln("cpu: $path has the wrong size")
+        return false
+    }
+    into = raw
+    true
+}
+
+fn usage() -> str {
+    "usage: cpu replay STATE LOG FRAMES BIOSDIR [--no-check]\n       cpu bench STATE LOG FRAMES BIOSDIR [--hash] [--no-check]\n       cpu vectors FILE"
+}
+
+fn has_flag(args: [str], name: str) -> bool {
+    for i in 5u64..args.len() {
+        if args[i] == name { return true }
+    }
+    false
+}
+
+/// Fills the console from the files named in `args` and leaves the log cursor at the
+/// first record. False, with a message printed, when a file is not what it should be.
+fn setup(args: [str], mut c9: Cpu, mut c7: Cpu, mut m: Mem) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let state_path: str = args[1u64]
+    let log_path: str = args[2u64]
+    let bios_dir: str = args[4u64]
+    if !(read_bios("$bios_dir/bios9.bin", mut m.bios9)?) { return false }
+    if !(read_bios("$bios_dir/bios7.bin", mut m.bios7)?) { return false }
+    let state: Vec<u8> = read_state(state_path)?
+    if !load_state(state.view_of(), mut c9, mut c7, mut m) {
+        std.sys.Stdio.eprintln("cpu: $state_path is not a savestate this loader knows")
+        return false
+    }
+    m.log = std.sys.Fs.read(log_path)?
+    if m.log.len() < 40u64 || std.bytes.load_u64_le(m.log, 0u64) != 0x3147_4F4C_524F_4352u64
+        || std.bytes.load_u32_le(m.log, 8u64) != 24u32 || std.bytes.load_u32_le(m.log, 12u64) != 1u32 {
+        std.sys.Stdio.eprintln("cpu: $log_path is not an oracle log")
+        return false
+    }
+    c9.tr_index = std.bytes.load_u64_le(m.log, 24u64)
+    c7.tr_index = std.bytes.load_u64_le(m.log, 32u64)
+    m.log_pos = 40u64
+    m.log_check = !has_flag(args, "--no-check")
+    true
+}
+
+fn report_failure(m: Mem, frame: u64) needs { std.sys.Stdio } {
+    let what: str = fail_name(m.fail)
+    let at: u64 = (m.log_pos - 40u64) / REC
+    std.sys.Stdio.eprintln("cpu: diverged near record $at (frame $frame): $what: log ${m.fail_expected}, core ${m.fail_got}")
+}
+
+/// Replays and prints the same lines as `refcore replay`.
+fn replay(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let frames: u64 = std.num.parse_u64(args[3u64]) ?? 0u64
+    let m: Mem = Mem {}
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu {}
+    if !(setup(args, mut c9, mut c7, mut m)?) { return 1u8 }
+    let first: u64 = std.bytes.load_u64_le(m.log, 16u64)
+    c9.tr_on = true
+    c7.tr_on = true
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(HEADER)
+    let done: u64 = 0u64
+    let status: u8 = 0u8
+    while done < frames && log_has(m) {
+        let frame: u64 = first + done
+        trace_reset(mut c9)
+        trace_reset(mut c7)
+        if !run_frame(mut c9, mut c7, mut m, frame) {
+            report_failure(m, frame)
+            status = 4u8
+            break
+        }
+        out.push_str("$frame")
+        push_cpu(mut out, c9)
+        push_cpu(mut out, c7)
+        push_ram(mut out, m)
+        push_insns(mut out, c9)
+        push_insns(mut out, c7)
+        out.push_str("\n")
+        done += 1u64
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    if status == 0u8 && done < frames {
+        std.sys.Stdio.eprintln("cpu: the log holds $done frames, $frames asked for")
+        status = 3u8
+    }
+    status
+}
+
+/// What it costs just to walk the records, to be taken off a measured run.
+fn scan(m: Mem) -> u64 {
+    let at: u64 = 40u64
+    let sum: u64 = 0u64
+    while at + REC <= m.log.len() {
+        sum ^= std.bytes.load_u64_le(m.log, at) ^ std.bytes.load_u64_le(m.log, at + 16u64)
+        at += REC
+    }
+    sum
+}
+
+/// Runs the frames with the counters around them and prints one line of totals.
+fn bench(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Perf } fails { std.sys.IoError } {
+    let frames: u64 = std.num.parse_u64(args[3u64]) ?? 0u64
+    let m: Mem = Mem {}
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu {}
+    if !(setup(args, mut c9, mut c7, mut m)?) { return 1u8 }
+    let first: u64 = std.bytes.load_u64_le(m.log, 16u64)
+    c9.tr_on = has_flag(args, "--hash")
+    c7.tr_on = c9.tr_on
+
+    let instr: i64 = open_counter(EV_INSTRUCTIONS)
+    let cycles: i64 = open_counter(EV_CYCLES)
+    let misses: i64 = open_counter(EV_BRANCH_MISSES)
+    let i0: u64 = counter(instr)
+    let c0: u64 = counter(cycles)
+    let b0: u64 = counter(misses)
+    let done: u64 = 0u64
+    while done < frames && log_has(m) {
+        trace_reset(mut c9)
+        trace_reset(mut c7)
+        if !run_frame(mut c9, mut c7, mut m, first + done) {
+            report_failure(m, first + done)
+            return 4u8
+        }
+        done += 1u64
+    }
+    let i1: u64 = counter(instr)
+    let c1: u64 = counter(cycles)
+    let b1: u64 = counter(misses)
+    let sum: u64 = scan(m)
+    let i2: u64 = counter(instr)
+    std.sys.Stdio.write_out("frames=$done arm9=${c9.count} arm7=${c7.count} instr=${i1 - i0} cycles=${c1 - c0} brmiss=${b1 - b0} scan=${i2 - i1} sum=$sum\n")?
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Perf } {
+        let args: Vec<str> = std.os.args()
+        let vectors: bool = args.len() == 2u64 && args[0u64] == "vectors"
+        if !vectors && (args.len() < 5u64 || (args[0u64] != "replay" && args[0u64] != "bench")) {
+            std.sys.Stdio.eprintln(usage())
+            return 2u8
+        }
+        try {
+            if vectors { run_vectors(args[1u64])? } else if args[0u64] == "replay" { replay(args.view_of())? } else { bench(args.view_of())? }
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("cpu: cannot open $path: $kind")
+                1u8
+            },
+        }
+    }
+}

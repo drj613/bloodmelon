@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_LoadStore.cpp). Copyright 2016-2026 melonDS team.
+// Written by gen.py; change that and run it again.
+
+/// Single loads and stores.
+namespace cpu;
+
+/// Writes what `LDR` read: rotated by the low address bits, and a jump for PC.
+fn ldr_result(mut c: Cpu, mut m: Mem, got: u64, addr: u32) {
+    if got >= ABORTED { return }
+    let v: u32 = got.to_u32().rotate_right((addr & 3u32) << 3u32)
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    if rd == 15u32 {
+        jump_to(mut c, mut m, if c.num == 1u32 { v & ~1u32 } else { v }, false)
+    } else {
+        c.r[rd.to_u64()] = v
+    }
+}
+
+@overflow(wrap)
+pub fn a_ldrb_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read8(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read8(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read8(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read8(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read8(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read8(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read8(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read8(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read8(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read8(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u64 = read32(mut c, mut m, addr)
+    set_reg(mut c, r, first)
+    let second: u32 = read32s(mut c, mut m, addr + 4u32)
+    c.r[(r + 1u32).to_u64()] = second
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u64 = read32(mut c, mut m, addr)
+    set_reg(mut c, r, first)
+    let second: u32 = read32s(mut c, mut m, addr + 4u32)
+    c.r[(r + 1u32).to_u64()] = second
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_post_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u64 = read32(mut c, mut m, addr)
+    set_reg(mut c, r, first)
+    let second: u32 = read32s(mut c, mut m, addr + 4u32)
+    c.r[(r + 1u32).to_u64()] = second
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u64 = read32(mut c, mut m, addr)
+    set_reg(mut c, r, first)
+    let second: u32 = read32s(mut c, mut m, addr + 4u32)
+    c.r[(r + 1u32).to_u64()] = second
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_post_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let got: u64 = read8(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext8(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let got: u64 = read8(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext8(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_post_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let got: u64 = read8(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext8(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let got: u64 = read8(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext8(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext16(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext16(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_post_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext16(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let got: u64 = read16(mut c, mut m, addr)
+    set_reg(mut c, (c.cur >> 12u32) & 15u32, got)
+    sext16(mut c, (((c.cur >> 12u32) & 15u32)).to_u64())
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_ldr_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read32(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read32(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read32(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read32(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read32(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let got: u64 = read32(mut c, mut m, addr)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read32(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read32(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read32(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let got: u64 = read32(mut c, mut m, addr)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cdi(mut c, m)
+    ldr_result(mut c, mut m, got, addr)
+}
+
+@overflow(wrap)
+pub fn a_strb_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write8(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strd_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u32 = c.r[r.to_u64()]
+    write32(mut c, mut m, addr, first)
+    let second: u32 = c.r[(r + 1u32).to_u64()]
+    write32s(mut c, mut m, addr + 4u32, second)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strd_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u32 = c.r[r.to_u64()]
+    write32(mut c, mut m, addr, first)
+    let second: u32 = c.r[(r + 1u32).to_u64()]
+    write32s(mut c, mut m, addr + 4u32, second)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strd_post_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u32 = c.r[r.to_u64()]
+    write32(mut c, mut m, addr, first)
+    let second: u32 = c.r[(r + 1u32).to_u64()]
+    write32s(mut c, mut m, addr + 4u32, second)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strd_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    if c.num != 0u32 { return }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    let r: u32 = ((c.cur >> 12u32) & 15u32) & 14u32
+    let first: u32 = c.r[r.to_u64()]
+    write32(mut c, mut m, addr, first)
+    let second: u32 = c.r[(r + 1u32).to_u64()]
+    write32s(mut c, mut m, addr + 4u32, second)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strh_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write16(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strh_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write16(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strh_post_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write16(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_strh_reg(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let v: u32 = c.r[((c.cur >> 12u32) & 15u32).to_u64()]
+    write16(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_post_imm(mut c: Cpu, mut m: Mem) {
+    let raw: u32 = c.cur & 0xFFFu32
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    c.r[((c.cur >> 16u32) & 15u32).to_u64()] = base
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_asr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = asr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_lsl(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsl_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_lsr(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = lsr_imm(x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_ror(mut c: Cpu, mut m: Mem) {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = ror_imm(c.cpsr, x, s)
+    let off: u32 = if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+    let addr: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()] + off
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    let held: u32 = c.r[rd.to_u64()]
+    let v: u32 = if rd == 15u32 { held + 4u32 } else { held }
+    write32(mut c, mut m, addr, v)
+    if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[((c.cur >> 16u32) & 15u32).to_u64()] = addr
+    }
+    add_cd(mut c, m)
+}

@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, CP15.cpp). Copyright 2016-2026 melonDS team.
+
+/// The memories the two CPUs have, the access timing tables, and what changes them.
+namespace cpu;
+
+fn zeros(n: u64) -> Vec<u8> { std.bytes.Bytes.zeroed(n).into_vec() }
+
+pub struct Mem {
+    main: Vec<u8> = zeros(0x40_0000u64),
+    swram: Vec<u8> = zeros(0x8000u64),
+    wram7: Vec<u8> = zeros(0x1_0000u64),
+    itcm: Vec<u8> = zeros(0x8000u64),
+    dtcm: Vec<u8> = zeros(0x4000u64),
+    bios9: Vec<u8> = zeros(0x1000u64),
+    bios7: Vec<u8> = zeros(0x4000u64),
+
+    // the shared WRAM as each CPU sees it
+    sw9_on: bool = false,
+    sw9_base: u64 = 0,
+    sw9_mask: u32 = 0,
+    sw7_on: bool = false,
+    sw7_base: u64 = 0,
+    sw7_mask: u32 = 0,
+    wramcnt: u32 = 0,
+
+    exmemcnt0: u32 = 0,
+    exmemcnt1: u32 = 0,
+    wifiwaitcnt: u32 = 0,
+    powcnt2: u32 = 0,
+    biosprot: u32 = 0,
+
+    // CP15
+    control: u32 = 0x2078,
+    dtcm_setting: u32 = 0,
+    itcm_setting: u32 = 0,
+    itcm_size: u32 = 0,
+    dtcm_base: u32 = 0xFFFF_FFFF,
+    dtcm_mask: u32 = 0,
+    pu_code_cacheable: u32 = 0,
+    pu_data_cacheable: u32 = 0,
+    pu_data_cache_write: u32 = 0,
+    pu_code_rw: u32 = 0,
+    pu_data_rw: u32 = 0,
+    pu_region: [u32; 8] = [0u32; 8],
+    trace_process_id: u32 = 0,
+
+    // per 4 KiB page
+    pu_priv: Vec<u8> = zeros(0x10_0000u64),
+    pu_user: Vec<u8> = zeros(0x10_0000u64),
+    mt9: Vec<u8> = zeros(0x40_0000u64),     // code, 8/16, 32, 32 seq
+    bus9: Vec<u8> = zeros(0x10_0000u64),    // per 16 KiB: N16, S16, N32, S32
+    t7: Vec<u8> = zeros(0x8_0000u64),       // per 32 KiB: N16, S16, N32, S32
+
+    // the oracle log
+    log: Vec<u8> = Vec.new(),
+    log_pos: u64 = 0,
+    log_check: bool = true,
+    open_bus: bool = false,     // no log: reads elsewhere give 0, writes go nowhere
+
+    fail: u32 = 0,
+    fail_expected: u64 = 0,
+    fail_got: u64 = 0,
+}
+
+// ---- access timing --------------------------------------------------------
+
+/// `SetARM9RegionTimings` for 4 KiB pages `start..end`. `width16`: a 16-bit bus.
+@overflow(wrap)
+pub fn set_arm9_region(mut m: Mem, start: u64, end: u64, main_ram: bool, width16: bool, nonseq: u32, seq: u32) {
+    let n16: u32 = nonseq
+    let s16: u32 = seq
+    let n32: u32 = if width16 { n16 + s16 } else { n16 }
+    let s32: u32 = if width16 { s16 + s16 } else { s16 }
+    let cpu_n: u32 = if main_ram { 0u32 } else { 3u32 }
+    for i in (start >> 2u64)..(end >> 2u64) {
+        m.bus9[i * 4u64] = (n16 + cpu_n).to_u8()
+        m.bus9[i * 4u64 + 1u64] = s16.to_u8()
+        m.bus9[i * 4u64 + 2u64] = (n32 + cpu_n).to_u8()
+        m.bus9[i * 4u64 + 3u64] = s32.to_u8()
+    }
+    update_region_timings(mut m, (start >> 2u64) << 2u64, (end >> 2u64) << 2u64)
+}
+
+/// `SetARM7RegionTimings`; `start` and `end` in the same units as the ARM9's.
+@overflow(wrap)
+pub fn set_arm7_region(mut m: Mem, start: u64, end: u64, width16: bool, nonseq: u32, seq: u32) {
+    let n16: u32 = nonseq
+    let s16: u32 = seq
+    let n32: u32 = if width16 { n16 + s16 } else { n16 }
+    let s32: u32 = if width16 { s16 + s16 } else { s16 }
+    for i in (start >> 3u64)..(end >> 3u64) {
+        m.t7[i * 4u64] = n16.to_u8()
+        m.t7[i * 4u64 + 1u64] = s16.to_u8()
+        m.t7[i * 4u64 + 2u64] = n32.to_u8()
+        m.t7[i * 4u64 + 3u64] = s32.to_u8()
+    }
+}
+
+pub fn init_timings(mut m: Mem) {
+    set_arm9_region(mut m, 0x00000u64, 0x100000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut m, 0xFFFF0u64, 0x100000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut m, 0x02000u64, 0x03000u64, true, true, 8u32, 1u32)
+    set_arm9_region(mut m, 0x03000u64, 0x04000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut m, 0x04000u64, 0x05000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut m, 0x05000u64, 0x06000u64, false, true, 1u32, 1u32)
+    set_arm9_region(mut m, 0x06000u64, 0x07000u64, false, true, 1u32, 1u32)
+    set_arm9_region(mut m, 0x07000u64, 0x08000u64, false, false, 1u32, 1u32)
+
+    set_arm7_region(mut m, 0x00000u64, 0x100000u64, false, 1u32, 1u32)
+    set_arm7_region(mut m, 0x00000u64, 0x00010u64, false, 1u32, 1u32)
+    set_arm7_region(mut m, 0x02000u64, 0x03000u64, true, 8u32, 1u32)
+    set_arm7_region(mut m, 0x03000u64, 0x04000u64, false, 1u32, 1u32)
+    set_arm7_region(mut m, 0x04000u64, 0x04800u64, false, 1u32, 1u32)
+    set_arm7_region(mut m, 0x06000u64, 0x07000u64, true, 1u32, 1u32)
+}
+
+fn ntiming(v: u32) -> u32 {
+    match v & 3u32 {
+        0u32 => 10u32,
+        1u32 => 8u32,
+        2u32 => 6u32,
+        _ => 18u32,
+    }
+}
+
+pub fn set_gba_timings(mut m: Mem) {
+    let curcpu: u32 = (m.exmemcnt0 >> 7u32) & 1u32
+    let cnt: u32 = if curcpu == 0u32 { m.exmemcnt0 } else { m.exmemcnt1 }
+    let ram_n: u32 = ntiming(cnt)
+    let rom_n: u32 = ntiming(cnt >> 2u32)
+    let rom_s: u32 = if (cnt & 0x10u32) != 0u32 { 4u32 } else { 6u32 }
+    if curcpu == 0u32 {
+        set_arm9_region(mut m, 0x08000u64, 0x0A000u64, false, true, rom_n, rom_s)
+        // an 8-bit bus: melonDS treats every width but 16 the same
+        set_arm9_region(mut m, 0x0A000u64, 0x0B000u64, false, false, ram_n, ram_n)
+        set_arm7_region(mut m, 0x08000u64, 0x0A000u64, false, 1u32, 1u32)
+        set_arm7_region(mut m, 0x0A000u64, 0x0B000u64, false, 1u32, 1u32)
+    } else {
+        set_arm9_region(mut m, 0x08000u64, 0x0A000u64, false, false, 1u32, 1u32)
+        set_arm9_region(mut m, 0x0A000u64, 0x0B000u64, false, false, 1u32, 1u32)
+        set_arm7_region(mut m, 0x08000u64, 0x0A000u64, true, rom_n, rom_s)
+        set_arm7_region(mut m, 0x0A000u64, 0x0B000u64, false, ram_n, ram_n)
+    }
+}
+
+pub fn update_wifi_timings(mut m: Mem) {
+    if (m.powcnt2 & 2u32) != 0u32 {
+        let v: u32 = m.wifiwaitcnt
+        let s0: u32 = if (v & 4u32) != 0u32 { 4u32 } else { 6u32 }
+        let s1: u32 = if (v & 0x20u32) != 0u32 { 4u32 } else { 10u32 }
+        set_arm7_region(mut m, 0x04800u64, 0x04808u64, true, ntiming(v), s0)
+        set_arm7_region(mut m, 0x04808u64, 0x04810u64, true, ntiming(v >> 3u32), s1)
+    } else {
+        set_arm7_region(mut m, 0x04800u64, 0x04808u64, false, 1u32, 1u32)
+        set_arm7_region(mut m, 0x04808u64, 0x04810u64, false, 1u32, 1u32)
+    }
+}
+
+/// `MapSharedWRAM`. Like the original, it does nothing when the value is unchanged.
+pub fn map_swram(mut m: Mem, val: u32) {
+    if val == m.wramcnt { return }
+    m.wramcnt = val
+    match val & 3u32 {
+        0u32 => {
+            m.sw9_on = true
+            m.sw9_base = 0u64
+            m.sw9_mask = 0x7FFFu32
+            m.sw7_on = false
+            m.sw7_base = 0u64
+            m.sw7_mask = 0u32
+        },
+        1u32 => {
+            m.sw9_on = true
+            m.sw9_base = 0x4000u64
+            m.sw9_mask = 0x3FFFu32
+            m.sw7_on = true
+            m.sw7_base = 0u64
+            m.sw7_mask = 0x3FFFu32
+        },
+        2u32 => {
+            m.sw9_on = true
+            m.sw9_base = 0u64
+            m.sw9_mask = 0x3FFFu32
+            m.sw7_on = true
+            m.sw7_base = 0x4000u64
+            m.sw7_mask = 0x3FFFu32
+        },
+        _ => {
+            m.sw9_on = false
+            m.sw9_base = 0u64
+            m.sw9_mask = 0u32
+            m.sw7_on = true
+            m.sw7_base = 0u64
+            m.sw7_mask = 0x7FFFu32
+        },
+    }
+}
+
+// ---- protection unit and TCMs ---------------------------------------------
+
+/// `UpdateRegionTimings`. The cache bits are the same in both protection maps, so the
+/// privileged one is read whatever the mode.
+@overflow(wrap)
+pub fn update_region_timings(mut m: Mem, start: u64, end: u64) {
+    for i in start..end {
+        let pu: u8 = m.pu_priv[i]
+        let b: u64 = (i >> 2u64) * 4u64
+        let at: u64 = i * 4u64
+        if (pu & 0x40u8) != 0u8 {
+            m.mt9[at] = 0xFFu8
+        } else {
+            let v: u8 = m.bus9[b + 2u64] << 1u8
+            m.mt9[at] = v
+        }
+        if (pu & 0x10u8) != 0u8 {
+            m.mt9[at + 1u64] = 3u8
+            m.mt9[at + 2u64] = 3u8
+            m.mt9[at + 3u64] = 1u8
+        } else {
+            let n16: u8 = m.bus9[b] << 1u8
+            let n32: u8 = m.bus9[b + 2u64] << 1u8
+            let s32: u8 = m.bus9[b + 3u64] << 1u8
+            m.mt9[at + 1u64] = n16
+            m.mt9[at + 2u64] = n32
+            m.mt9[at + 3u64] = s32
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn update_dtcm(mut m: Mem) {
+    if (m.control & 0x1_0000u32) != 0u32 {
+        let size: u32 = 0x200u32 << ((m.dtcm_setting >> 1u32) & 0x1Fu32)
+        if size < 0x1000u32 { size = 0x1000u32 }
+        let mask: u32 = 0xFFFF_F000u32 & ~(size - 1u32)
+        m.dtcm_mask = mask
+        m.dtcm_base = m.dtcm_setting & mask
+    } else {
+        m.dtcm_base = 0xFFFF_FFFFu32
+        m.dtcm_mask = 0u32
+    }
+}
+
+@overflow(wrap)
+pub fn update_itcm(mut m: Mem) {
+    if (m.control & 0x4_0000u32) != 0u32 {
+        m.itcm_size = 0x200u32 << ((m.itcm_setting >> 1u32) & 0x1Fu32)
+    } else {
+        m.itcm_size = 0u32
+    }
+}
+
+/// `UpdatePURegion`: one region's permissions and cache bits, over its pages.
+@overflow(wrap)
+pub fn update_pu_region(mut m: Mem, n: u32) {
+    if (m.control & 1u32) == 0u32 { return }
+    let coderw: u32 = (m.pu_code_rw >> (4u32 * n)) & 0xFu32
+    let datarw: u32 = (m.pu_data_rw >> (4u32 * n)) & 0xFu32
+    let codecache: u32 = if (m.control & 0x1000u32) != 0u32 { (m.pu_code_cacheable >> n) & 1u32 } else { 0u32 }
+    let datacache: u32 = 0u32
+    let datawrite: u32 = 0u32
+    if (m.control & 4u32) != 0u32 {
+        datacache = (m.pu_data_cacheable >> n) & 1u32
+        datawrite = (m.pu_data_cache_write >> n) & 1u32
+    }
+
+    let rgn: u32 = m.pu_region[(n & 7u32).to_u64()]
+    if (rgn & 1u32) == 0u32 { return }
+
+    let log: u32 = (rgn >> 1u32) & 0x1Fu32
+    let size: u32 = if log > 11u32 { log - 11u32 } else { 0u32 }
+    let start: u32 = ((rgn >> 12u32) >> size) << size
+    let end: u32 = start + (1u32 << size)
+
+    let user: u8 = 0u8
+    let priv_: u8 = 0u8
+    match datarw {
+        1u32 => priv_ |= 0x03u8,
+        2u32 => { priv_ |= 0x03u8; user |= 0x01u8 },
+        3u32 => { priv_ |= 0x03u8; user |= 0x03u8 },
+        5u32 => priv_ |= 0x01u8,
+        6u32 => { priv_ |= 0x01u8; user |= 0x01u8 },
+        _ => {},
+    }
+    match coderw {
+        1u32 | 5u32 => priv_ |= 0x04u8,
+        2u32 | 3u32 | 6u32 => { priv_ |= 0x04u8; user |= 0x04u8 },
+        _ => {},
+    }
+    if datacache != 0u32 {
+        priv_ |= 0x10u8
+        user |= 0x10u8
+        if datawrite != 0u32 {
+            priv_ |= 0x20u8
+            user |= 0x20u8
+        }
+    }
+    if codecache != 0u32 {
+        priv_ |= 0x40u8
+        user |= 0x40u8
+    }
+    // `end` wraps to 0 for a region that reaches the top of the address space
+    let last: u64 = if end <= start { 0x10_0000u64 } else { end.to_u64() }
+    for i in start.to_u64()..last {
+        m.pu_user[i] = user
+        m.pu_priv[i] = priv_
+    }
+    update_region_timings(mut m, start.to_u64(), last)
+}
+
+pub fn update_pu_regions(mut m: Mem, all: bool) {
+    if (m.control & 1u32) == 0u32 {
+        let mask: u8 = 0x07u8
+        if (m.control & 4u32) != 0u32 { mask |= 0x30u8 }
+        if (m.control & 0x1000u32) != 0u32 { mask |= 0x40u8 }
+        for i in 0u64..0x10_0000u64 {
+            m.pu_user[i] = mask
+            m.pu_priv[i] = mask
+        }
+        update_region_timings(mut m, 0u64, 0x10_0000u64)
+        return
+    }
+    if all {
+        for i in 0u64..0x10_0000u64 {
+            m.pu_user[i] = 0u8
+            m.pu_priv[i] = 0u8
+        }
+    }
+    for n in 0u32..8u32 {
+        update_pu_region(mut m, n)
+    }
+    if all { update_region_timings(mut m, 0u64, 0x10_0000u64) }
+}
