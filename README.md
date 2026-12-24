@@ -10,8 +10,10 @@ A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emul
 - [tools/refcore](tools/refcore): the melonDS core as a headless program, the reference side
 - [tools/testroms](tools/testroms): runs hardware test ROMs and compares the results with melonDS
 - [docs/blood-cheatsheet.md](docs/blood-cheatsheet.md): notes on Blood for emulator code
+- [prototypes](prototypes): small measured experiments for the interpreter, savestates, memory layout,
+  linked play, capture and a window. None of them is the emulator
 
-Next are prototypes that decide the interpreter, memory and interface designs.
+Next is a first scene running in lockstep with melonDS.
 
 ## Goals, in order
 
