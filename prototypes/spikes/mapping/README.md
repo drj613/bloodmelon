@@ -97,8 +97,7 @@ only" assumes something already knows which pages were written.
    freeze; only further branches of that frozen state are cheap.
 5. **Keep every main RAM write (CPU and DMA) going through one function**, so a written-page
    flag can be added. It costs 2 instructions per store (7 to 9 per load and store) and cuts a
-   restore after 128 pages from 0.3 ms to 0.04 ms. For reference, a measured workload wrote 40
-   to 170 of the 1024 pages over 300 frames.
+   restore after 128 pages from 0.3 ms to 0.04 ms.
 
 ## Not shown
 
