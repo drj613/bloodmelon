@@ -164,7 +164,9 @@ bool Machine::Setup(const Config& cfg, std::string& err)
     FirmwareImage.assign(args.Firmware.Buffer(), args.Firmware.Buffer() + args.Firmware.Length());
     FirmwareSha256 = Sha256Hex(FirmwareImage.data(), FirmwareImage.size());
 
-    Console = std::make_unique<NDS>(std::move(args), nullptr);
+    if (cfg.makeConsole) Console = cfg.makeConsole(std::move(args));
+    else Console = std::make_unique<NDS>(std::move(args), nullptr);
+    if (!Console) { err = "this build cannot make that console"; return false; }
     ClockSource = Console.get();
     Console->Reset();
     // The SPU constructor always starts with 16-bit output, whatever NDSArgs says.

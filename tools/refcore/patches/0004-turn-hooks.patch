@@ -1,0 +1,24 @@
+Reason: the oracle log needs to know when the scheduler runs each CPU and when the CPU gives control back. Observing only; compiled in the REFCORE_HOOKS build alone.
+
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -1007,7 +1007,9 @@
+                 }
+                 else
+                 {
++                    REFCORE_TURN(0, true);
+                     ARM9.Execute<cpuMode>();
++                    REFCORE_TURN(0, false);
+                 }
+ 
+                 RunTimers(0);
+@@ -1034,7 +1036,9 @@
+                     }
+                     else
+                     {
++                        REFCORE_TURN(1, true);
+                         ARM7.Execute<cpuMode>();
++                        REFCORE_TURN(1, false);
+                     }
+ 
+                     RunTimers(1);

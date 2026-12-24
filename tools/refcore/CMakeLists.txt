@@ -59,7 +59,8 @@ add_executable(refcore
     src/record.cpp
     src/measure.cpp
     src/memory.cpp
-    src/trace.cpp)
+    src/trace.cpp
+    src/oracle.cpp)
 set_target_properties(refcore PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # NDS.h layout depends on these; they must match how core was compiled.
 target_compile_definitions(refcore PRIVATE GDBSTUB_ENABLED)

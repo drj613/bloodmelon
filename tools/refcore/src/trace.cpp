@@ -18,6 +18,7 @@ namespace refcore_hooks
 void (*Insn)(melonDS::ARM*) = nullptr;
 void (*Event)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) = nullptr;
 void (*Audio)(int16_t, int16_t) = nullptr;
+void (*Turn)(uint32_t, bool) = nullptr;
 }
 #endif
 
@@ -31,6 +32,8 @@ void EnableRawAudio() {}
 void EnableFrameHashes(NDS&, bool, bool) {}
 void ResetFrameHashes() {}
 FrameHashes TakeFrameHashes() { return {}; }
+u64 InsnIndex(int) { return 0; }
+void SetInsnIndex(u64, u64) {}
 
 int CmdTrace(const Options&)
 {
@@ -201,6 +204,9 @@ FrameHashes TakeFrameHashes()
     H.frame.eventHash = XXH64_digest(H.state[2]);
     return H.frame;
 }
+
+u64 InsnIndex(int cpu) { return H.index[cpu]; }
+void SetInsnIndex(u64 arm9, u64 arm7) { H.index[0] = arm9; H.index[1] = arm7; }
 
 int CmdTrace(const Options& o)
 {

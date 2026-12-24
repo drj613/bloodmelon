@@ -18,12 +18,12 @@ Needs GCC, CMake, make and zlib; `profile` also needs `nm`, and the hooks build 
 
 The source tree is only read. The build uses the tree's own release flags (`cmake/DefaultBuildFlags.cmake`), with the JIT and the GDB stub compiled in and never enabled, and OpenGL off.
 
-A second build with `-DREFCORE_HOOKS=ON` adds `trace`, the event log and the `audioraw` hash. It applies `patches/` to a copy of the core inside the build directory. Use a separate build directory, and keep benchmarks on the plain build.
+A second build with `-DREFCORE_HOOKS=ON` adds `trace`, the event log, the oracle log (`run --oracle` and `replay`) and the `audioraw` hash. It applies `patches/` to a copy of the core inside the build directory. Use a separate build directory, and keep benchmarks on the plain build.
 
 ## Use
 
 ```
-refcore <run|bench|profile|mem|dumpstate|trace> --rom FILE [options]
+refcore <run|bench|profile|mem|dumpstate|trace|replay> --rom FILE [options]
 ```
 
 | Option | Meaning |
@@ -154,6 +154,83 @@ Binary output is little-endian: the 8 bytes `RCTRACE1`, u32 record size (96), u3
 
 Without `REFCORE_HOOKS` none of this is compiled. With it, an idle hook costs a null-pointer test.
 
+## Oracle log: `run --oracle` and `replay` (hooks build)
+
+The oracle log records what a core made of only the two CPUs, their memories and the access timing cannot work out for itself. With the log and the start state, such a core runs whole frames and reaches the same per-frame `insns` hashes (`tools/judge/PROTOCOL.md`). `replay` is that core, built from this one: it loads the state, fills the device state with junk, never steps the scheduler or a device, and only calls the two `Execute()` functions, one turn at a time, as the log says.
+
+```sh
+refcore run    ... --state S --frames 90 --oracle LOG [--oracle-from 30 --oracle-start START]
+refcore replay ... --state START --frames 60 --oracle LOG [--no-check] [--out FILE]
+```
+
+`--oracle` logs frames from `--oracle-from` (default 0) up to `--frames`. `--oracle-start` writes the savestate at the first logged frame; give it whenever that frame is not the state `run` loaded (a later window, or a start from direct boot). `replay` takes the usual `--rom` and `--save`, runs `--frames` logged frames and writes one line per frame with the CPU columns of `run`, the `mainram`, `swram`, `wram7`, `itcm` and `dtcm` hashes and the `insns` hashes.
+
+`replay` compares, as it goes, every access address, width and CPU timestamp, every value written, and each turn's timestamps and instruction count. `--no-check` turns these comparisons off and leaves only the order of records, so that the hashes alone decide. Exit status: 4 the replay diverged (the message names the record), 3 the log holds fewer frames than asked, 2 wrong usage or a build without hooks, 1 anything else.
+
+### What the replaying core has, and what the log carries
+
+The core has main RAM, shared WRAM, ARM7 WRAM, ITCM, DTCM, both BIOS images, CP15, the CPU registers and the access timing tables, all from the start state. It keeps those itself. An access is **local**, and not logged, when its address is in `0x02000000-0x03FFFFFF`, or when it is a read of the BIOS (ARM9 `0xFFFF0000-0xFFFF0FFF`, ARM7 below `0x4000`). The TCMs never reach the bus. Every other access by a CPU (IO registers, palette, VRAM, OAM, cart and GBA slot, unmapped addresses) is logged.
+
+What a device sees of a write is not modelled: replay checks the address, width, value and time of the write and drops it.
+
+### Format
+
+Little-endian. A 40-byte header, then 24-byte records.
+
+| Header offset | Type | Field |
+|---|---|---|
+| 0 | char[8] | `RCORLOG1` |
+| 8 | u32 | record size, 24 |
+| 12 | u32 | version, 1 |
+| 16 | u64 | number of the first logged frame |
+| 24 | u64[2] | instructions each CPU had executed before it (the indices used by the `insns` hash) |
+
+| Record offset | Type | Field |
+|---|---|---|
+| 0 | u8 | kind |
+| 1 | u8 | CPU: 0 ARM9, 1 ARM7 |
+| 2 | u8 | `arg` |
+| 3 | u8 | `flags` |
+| 4 | u32 | `addr` |
+| 8 | u64 | `ts` |
+| 16 | u64 | `val` |
+
+A **turn** is one `Execute()` call of one CPU. Records appear in the order things happen.
+
+| Kind | | `arg` | `addr` | `ts` | `val` |
+|---|---|---|---|---|---|
+| 1 | TURN | `Halted` at entry | | CPU timestamp at entry | the turn's end time (`ARM9Target` or `ARM7Target`) |
+| 2 | END | | instructions executed in the turn | CPU timestamp at exit | |
+| 3 | READ | width in bits | address | CPU timestamp at the access | value returned |
+| 4 | WRITE | width in bits | address | CPU timestamp at the access | value written |
+| 5 | SET | field | | as the access it follows | new value |
+| 6 | RAMW | width in bits | address | system timestamp | value |
+| 7 | FRAME | | frame number | system timestamp at the frame's end | |
+
+CPU timestamps are in that CPU's clock: ARM9 cycles for CPU 0 (two per system cycle on a DS), system cycles for CPU 1. The `ts` of READ and WRITE is the timestamp before the running instruction's cycles are added, so several accesses of one instruction can share it.
+
+When each record takes effect:
+
+- **TURN** starts a turn. `flags` bit 0 is the CPU's IRQ line, bit 1 says a halted CPU is woken by a pending interrupt, bit 2 is IME, bit 3 says the entry timestamp differs from where this CPU's last logged turn ended (the first turn of a CPU, or after skipped turns): replay must set it, and otherwise only compares it. `Halted`, the IRQ line, the wake-up, IME and the end time are set before the CPU runs. This is the only way an interrupt raised by a device reaches the CPU, at the same point as in the full core, where devices run only between turns.
+- **READ** answers the read at this place in the instruction stream. **WRITE** matches the write there.
+- **SET** follows its READ or WRITE and takes effect immediately after that access: something the access changed that the CPU then sees. Fields: 1 IRQ line, 2 `Halted`, 3 the turn's end time, 4 CPU timestamp, 5 `WRAMCNT`, 6 `EXMEMCNT` (both copies, ARM9 in the low half), 7 `WIFIWAITCNT`, 8 `POWCNT2`, 9 ARM7 BIOS protection. The CPU is the one that made the access.
+- **RAMW** is a write to main, shared or ARM7 RAM by something other than a CPU instruction (DMA, sound capture). It takes effect at its place in the stream: between turns, or, when it follows an access record, as part of that access. `CPU` names the bus used.
+- **FRAME** ends a frame. Its hashes are taken here.
+
+A turn that can do nothing is not logged: a halted CPU that nothing wakes, or one already at its end time. It only moves that CPU's timestamp, which the next TURN record states.
+
+Device state that changes what a later access returns needs no record, because the access itself carries the value.
+
+The hooks around the accesses are overrides of the console's virtual bus functions, in `src/oracle.cpp`; only the turn boundaries need a patch.
+
+### Size
+
+A record is 24 bytes, so the size follows the number of turns (two records each) and of accesses outside RAM. In the states tested a frame in play took 130 to 700 KB, with a median of 180 KB, usually most of it turn boundaries; a frame of the boot sequence took 0.4 to 1 MB. `gzip` shrank a log to about a fifth. `replay` reads the log as it goes, so a long window needs disk space, not memory.
+
+### Limits
+
+DS mode only. Sleep mode and closing the lid are not handled. Cheat codes (`AREngine`) write RAM from inside an IRQ entry, which `replay` does not expect; `refcore` never loads any. A core without the direct-boot code needs the state its window starts from: give `--oracle-start` for a log that begins at boot.
+
 ## `bench`, `profile`, `mem`
 
 All three print JSON.
@@ -166,7 +243,7 @@ All three print JSON.
 
 ## Scripts
 
-Both need Python 3 and nothing else.
+All three need Python 3 and nothing else.
 
 `scripts/determinism.py` runs each state in separate processes and requires byte-identical `run` output: the first build twice, the second time with `MALLOC_PERTURB_` set, and every further build once. `--threaded` adds a threaded-renderer run.
 
@@ -184,6 +261,13 @@ tools/refcore/scripts/bench.py --bin ref=.work/refcore-build/refcore \
     --rom ROM --save SAVE --state A --state B --state C --repeats 5 --out bench.json
 ```
 
+`scripts/oracle.py` checks the oracle log of a hooks build. For each case, `STATE[,INPUT]` or `boot[,INPUT]`, it runs with recording off and on (every hash must be byte-identical), replays the log and compares. Then, on the first case, it changes one logged value or timestamp at a time and requires the replay to notice, both with its own checks and with `--no-check`. It prints `PASS` or `FAIL`.
+
+```sh
+tools/refcore/scripts/oracle.py --bin .work/refcore-hooks/refcore --rom ROM --save SAVE \
+    --frames 60 --jobs 2 --work .work/oracle A.mln,tools/refcore/examples/input.txt B.mln boot
+```
+
 ## Patches
 
 Against the commit above. Each only observes, each states its reason in its first line, and all are compiled only with `REFCORE_HOOKS=ON`.
@@ -193,3 +277,4 @@ Against the commit above. Each only observes, each states its reason in its firs
 | `0001-instruction-trace-hook` | A call before each instruction and at IRQ entry. |
 | `0002-event-hooks` | IRQ requests, scheduler dispatch, IO writes, DMA starts. |
 | `0003-raw-audio-hook` | The mixer's samples before resampling. |
+| `0004-turn-hooks` | Entry to and exit from each CPU's `Execute()`, for the oracle log. |

@@ -9,6 +9,8 @@
 #include "NDS.h"
 #include "types.h"
 
+namespace melonDS { struct NDSArgs; }
+
 namespace refcore
 {
 using melonDS::s16;
@@ -25,6 +27,8 @@ struct Config
     bool threaded3d = false;
     bool audio10bit = false;
     bool verbose = false;
+    // Builds the console; null for a plain melonDS::NDS.
+    std::unique_ptr<melonDS::NDS> (*makeConsole)(melonDS::NDSArgs&&) = nullptr;
 };
 
 // From frame `frame` (0 = first frame run by the harness) until the next entry.

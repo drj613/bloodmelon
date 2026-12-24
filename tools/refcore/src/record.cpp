@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Per-frame records (`run`) and full memory dumps (`dumpstate`).
 #include "commands.h"
+#include "oracle.h"
 
 #include <cinttypes>
 #include <cstring>
@@ -274,15 +275,43 @@ static bool SaveStateToBuffer(NDS& nds, std::vector<u8>& buf, u32& len)
     return true;
 }
 
+// ---- columns shared with replay -------------------------------------------
+
+void PrintCpuColumns(FILE* out, NDS& nds)
+{
+    for (ARM* c : {(ARM*)&nds.ARM9, (ARM*)&nds.ARM7})
+    {
+        u64 regs, bank;
+        CpuRegs(*c, regs, bank);
+        fprintf(out, "\t%08X\t%08X\t%016" PRIx64 "\t%016" PRIx64, c->R[15], c->CPSR, regs, bank);
+    }
+}
+
+void PrintRamColumns(FILE* out, NDS& nds)
+{
+    for (u32 g : {H_MAINRAM, H_SWRAM, H_WRAM7, H_ITCM, H_DTCM})
+        fprintf(out, "\t%016" PRIx64, HashRegions(Regions(nds, g)));
+}
+
 // ---- run ------------------------------------------------------------------
 
 int CmdRun(const Options& o)
 {
     u32 mask;
     if (!ParseGroups(o.hash, mask)) return 2;
+    Config cfg = o.cfg;
+    if (!o.oracle.empty())
+    {
+#ifndef REFCORE_HOOKS
+        fprintf(stderr, "refcore: --oracle needs a REFCORE_HOOKS=ON build\n");
+        return 2;
+#endif
+        if (o.oracleFrom >= o.frames) { fprintf(stderr, "refcore: --oracle-from must be below --frames\n"); return 2; }
+        cfg.makeConsole = MakeRecordConsole;
+    }
     Machine m;
     std::string err;
-    if (!m.Setup(o.cfg, err)) { fprintf(stderr, "refcore: %s\n", err.c_str()); return 1; }
+    if (!m.Setup(cfg, err)) { fprintf(stderr, "refcore: %s\n", err.c_str()); return 1; }
     if ((mask & H_STATE) && o.cfg.threaded3d)
     {
         fprintf(stderr, "refcore: the state hash cannot be combined with --threaded-3d\n");
@@ -293,7 +322,9 @@ int CmdRun(const Options& o)
     static char iobuf[1 << 20];
     setvbuf(out, iobuf, _IOFBF, sizeof(iobuf));
     if (mask & H_AUDIORAW) EnableRawAudio();
-    if (mask & (H_EVENTS | H_INSNS)) EnableFrameHashes(m.Nds(), mask & H_EVENTS, mask & H_INSNS);
+    // The recorder counts instructions through the same hook as the insns hash.
+    bool countInsns = (mask & H_INSNS) || !o.oracle.empty();
+    if ((mask & H_EVENTS) || countInsns) EnableFrameHashes(m.Nds(), mask & H_EVENTS, countInsns);
 
     fprintf(out, "# judge-run v1\n# firmware_sha256 %s\n# start %s\n",
             m.FirmwareSha256.c_str(), m.UnsavedAtStart.c_str());
@@ -318,20 +349,24 @@ int CmdRun(const Options& o)
     {
         RawAudio.clear();
         ResetFrameHashes();
+        if (!o.oracle.empty() && i == o.oracleFrom)
+        {
+            // Before the log opens: the replay starts from this state.
+            if (!o.oracleStart.empty())
+            {
+                u32 len;
+                if (!SaveStateToBuffer(nds, statebuf, len)) { fprintf(stderr, "refcore: savestate failed\n"); return 1; }
+                if (!WriteFile(o.oracleStart, statebuf.data(), len)) return 1;
+            }
+            if (!StartOracle(nds, o.oracle, i)) return 1;
+        }
         u32 lines = m.RunFrame();
+        if (!o.oracle.empty() && i >= o.oracleFrom) OracleEndFrame(nds, i);
         FrameHashes fh = TakeFrameHashes();
         fprintf(out, "%" PRIu64 "\t%u\t%d\t%u\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
                 i, nds.NumFrames, (int)nds.LagFrameFlag, lines,
                 nds.ARM9Timestamp, nds.ARM7Timestamp, m.SysTimestamp());
-        if (mask & H_CPU)
-        {
-            for (ARM* c : {(ARM*)&nds.ARM9, (ARM*)&nds.ARM7})
-            {
-                u64 regs, bank;
-                CpuRegs(*c, regs, bank);
-                fprintf(out, "\t%08X\t%08X\t%016" PRIx64 "\t%016" PRIx64, c->R[15], c->CPSR, regs, bank);
-            }
-        }
+        if (mask & H_CPU) PrintCpuColumns(out, nds);
         for (auto& g : kGroups)
         {
             if (!(mask & g.bit)) continue;
@@ -388,6 +423,7 @@ int CmdRun(const Options& o)
         if (o.finalStateHash) fprintf(out, "# final_state\t%016" PRIx64 "\t%u\n", Hash(statebuf.data(), len), len);
         if (!o.finalState.empty() && !WriteFile(o.finalState, statebuf.data(), len)) return 1;
     }
+    if (!o.oracle.empty() && !FinishOracle()) { fprintf(stderr, "refcore: oracle log not written\n"); return 1; }
     if (ferror(out) || (out != stdout ? fclose(out) : fflush(out))) { fprintf(stderr, "refcore: write failed\n"); return 1; }
     return StopRequested ? 1 : 0;
 }

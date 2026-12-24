@@ -29,6 +29,11 @@ struct Options
     std::string events;
     // profile
     u64 samplePeriod = 1000003;    // CPU cycles between samples
+    // run (record) and replay
+    std::string oracle;            // oracle log
+    std::string oracleStart;       // savestate written where the log starts
+    u64 oracleFrom = 0;            // first logged frame
+    bool oracleNoCheck = false;    // replay without comparing against the log
 };
 
 int CmdRun(const Options&);
@@ -51,6 +56,13 @@ struct FrameHashes
 void EnableFrameHashes(melonDS::NDS& nds, bool events, bool insns);
 void ResetFrameHashes();
 FrameHashes TakeFrameHashes();
+// Instructions each CPU has executed since the start of the run.
+u64 InsnIndex(int cpu);
+void SetInsnIndex(u64 arm9, u64 arm7);
+
+// The `cpu` columns and the five CPU-side memory columns of a `run` record.
+void PrintCpuColumns(FILE* out, melonDS::NDS& nds);
+void PrintRamColumns(FILE* out, melonDS::NDS& nds);
 
 // Opens opts.out for writing, or stdout.
 FILE* OpenOutput(const std::string& path);
