@@ -1,12 +1,12 @@
 # blood-check
 
 Finds writes that Blood accepts and then silently drops, because they go to a copy.
-`blood check` and `blood lint` say nothing about them. Built and tested with 0.0.21; the
+`blood check` and `blood lint` say nothing about them. Tested with 0.0.21 and 0.0.22; the
 0.0.21 compiler still accepts every rule below except `is-bind`.
 
 ```sh
 cd tools/blood-check
-blood --version                # 0.0.21
+blood --version                # 0.0.22
 blood test
 blood build --release -o blood-check
 ./blood-check ../..            # exit 1 when something is found

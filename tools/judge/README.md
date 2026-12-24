@@ -1,6 +1,6 @@
 # judge
 
-A lockstep comparer. It runs two emulator programs from the same savestate and input, finds the first frame where they differ, and narrows that frame down to an instruction, event, pixel, sample or memory range. It is written in Blood 0.0.21 and it is test tooling.
+A lockstep comparer. It runs two emulator programs from the same savestate and input, finds the first frame where they differ, and narrows that frame down to an instruction, event, pixel, sample or memory range. It is written in Blood (tested with 0.0.22) and it is test tooling.
 
 Either side can be any program that implements [PROTOCOL.md](PROTOCOL.md). [`refcore`](../refcore/README.md) is the reference side and needs its hooks build.
 
