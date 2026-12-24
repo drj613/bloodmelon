@@ -3,8 +3,15 @@
 A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emulator core to
 [Blood](https://github.com/anomalyco/blood).
 
-**Status: nothing runs yet.** The current work is measuring melonDS and building the tool that will
-compare the port with it, instruction by instruction.
+**Status: there is no emulator here yet.** What exists:
+
+- [docs/port](docs/port): how the melonDS core behaves, checked against its source, for writing the port
+- [tools/judge](tools/judge): runs two emulators side by side and finds the first difference
+- [tools/refcore](tools/refcore): the melonDS core as a headless program, the reference side
+- [tools/testroms](tools/testroms): runs hardware test ROMs and compares the results with melonDS
+- [docs/blood-cheatsheet.md](docs/blood-cheatsheet.md): notes on Blood for emulator code
+
+Next are prototypes that decide the interpreter, memory and interface designs.
 
 ## Goals, in order
 

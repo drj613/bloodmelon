@@ -1,3 +1,16 @@
+// Writes a PNG with the `image` package, which is in the Blood source tree and not in `std`.
+// Both packages must be in one workspace:
+//
+//   workspace.blood      Workspace { members: ["app", "image"] }
+//   image/               a copy of pkg/image from the Blood source
+//   app/main.blood       this file
+//   app/package.blood    Package {
+//                            name: "app"
+//                            entry: "app.main"
+//                            deps: [Dep { name: "image", source: .Path { path: "../image" } }]
+//                        }
+//
+// Then `blood run` in app/.
 namespace app
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, image.Error } {

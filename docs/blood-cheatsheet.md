@@ -290,7 +290,8 @@ cli.parse<Run>(std.os.args())?         // cli.report(err) prints usage errors
 ```
 
 PNG is not in `std`. It is in the `image` package that ships with the toolchain source
-(`pkg/image`); the example uses it as a path dependency.
+(`pkg/image`). The example's header shows the workspace it needs; a path outside the
+workspace is refused.
 
 ## Tests and benchmarks
 

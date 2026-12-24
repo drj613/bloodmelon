@@ -1,3 +1,4 @@
+// Run with --release: the 4 MiB array overflows the default 8 MiB stack in a --dev build.
 // Fixed arrays in structs, a big flat struct on the heap, split borrows of sub-parts.
 struct Cpu { r: [u32; 16], cpsr: u32, banked: [[u32; 7]; 6] }
 struct Bus { main_ram: [u8; 4194304], vram: [u8; 671744], io: [u32; 1024] }
