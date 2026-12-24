@@ -1,0 +1,145 @@
+/// Writes x86-64 machine code into anonymous memory, makes it executable, calls it, and has
+/// it call back into Blood. A second part catches SIGSEGV and repairs the page, which is the
+/// base of "fastmem". Linux x86-64 only.
+///
+///   blood build --release -o jit && ./jit           # everything
+///   ./jit trap                                      # a callback that traps
+namespace jit
+
+@repr(C)
+pub struct Cpu { r: [u32; 16], calls: u64 }
+
+@c_fn("jit_helper")
+fn helper(mut cpu: Cpu, x: u32) -> u32 {
+    cpu.calls += 1u64
+    cpu.r[0] = cpu.r[0].wrapping_add(x)
+    cpu.r[0]
+}
+
+/// A callback that traps: the index comes from the generated code.
+@c_fn("jit_bad")
+fn bad(mut cpu: Cpu, x: u32) -> u32 { cpu.r[x.to_u64()] }
+
+extern service Addr {
+    @c_symbol("jit_helper") fn helper() -> std.ffi.CFn<u64>;
+    @c_symbol("jit_bad") fn bad() -> std.ffi.CFn<u64>;
+    @c_symbol("jit_on_segv") fn on_segv() -> std.ffi.CFn<u64>;
+}
+
+extern service Sys {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+    fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect";
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap";
+    fn load(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy";
+    fn store(to: u64, @ptr from: [u64], n: u64) -> u64 = "memcpy";
+    fn sigaction(sig: i32, @ptr act: [u64], @ptr mut old: [u64]) -> i32 = "sigaction";
+}
+
+/// Calls through an address. Kept apart from `Sys`: a `@c_fn` may not need a service that has
+/// an `@indirect` op.
+extern service Call {
+    @indirect fn add(fp: u64, a: u64, b: u64) -> u64;
+    @indirect fn run(fp: u64, mut cpu: Cpu) -> u32;
+}
+
+const R: i32 = 1
+const RW: i32 = 3
+const RX: i32 = 5
+const PRIVATE_ANON: i32 = 34
+const PAGE: u64 = 4096
+
+fn imm64(mut code: Vec<u8>, v: u64) {
+    for i in 0u64..8u64 { code.push((v >> (i * 8u64)).to_u8()) }
+}
+
+fn emit(mut code: Vec<u8>, bytes: [u8]) {
+    for b in bytes { code.push(b) }
+}
+
+/// Maps a page, copies `code` into it and makes it read and execute only.
+fn publish(code: Vec<u8>) -> u64 needs { Sys, std.Unsafe } {
+    let a: i64 = Sys.mmap(0u64, PAGE, RW, PRIVATE_ANON, -1i32, 0i64)
+    assert a != -1i64
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(a.to_u64())
+    for i in 0u64..code.len() { p.write_at(i, code[i]) }
+    assert Sys.mprotect(a.to_u64(), PAGE, RX) == 0i32
+    a.to_u64()
+}
+
+/// `u64 add(u64 a, u64 b)`
+fn add_code() -> Vec<u8> {
+    let c: Vec<u8> = []
+    emit(mut c, [0x48u8, 0x89u8, 0xF8u8, 0x48u8, 0x01u8, 0xF0u8, 0xC3u8]) // mov rax,rdi; add rax,rsi; ret
+    c
+}
+
+/// `u32 run(Cpu* cpu)`: calls `callee(cpu, arg)` three times, stores the result in r[1].
+fn caller_code(callee: u64, arg: u32) -> Vec<u8> {
+    let c: Vec<u8> = []
+    emit(mut c, [0x53u8, 0x48u8, 0x89u8, 0xFBu8])            // push rbx; mov rbx,rdi
+    for _ in 0u64..3u64 {
+        emit(mut c, [0x48u8, 0x89u8, 0xDFu8, 0xBEu8])        // mov rdi,rbx; mov esi,imm32
+        for i in 0u32..4u32 { c.push((arg >> (i * 8u32)).to_u8()) }
+        emit(mut c, [0x48u8, 0xB8u8])                        // mov rax,imm64
+        imm64(mut c, callee)
+        emit(mut c, [0xFFu8, 0xD0u8])                        // call rax
+    }
+    emit(mut c, [0x89u8, 0x43u8, 0x04u8, 0x5Bu8, 0xC3u8])    // mov [rbx+4],eax; pop rbx; ret
+    c
+}
+
+/// Faults seen, the page to open and its size, shared with the handler through a fixed page.
+const NOTE: u64 = 0x3000_0000u64
+
+/// A signal-safe callback cannot open a `provide`, so it cannot get `std.Unsafe`; it reaches
+/// memory through `memcpy` instead.
+@c_fn("jit_on_segv", signal_safe: true)
+fn on_segv(sig: i32, info: u64, ctx: u64) needs { Sys } {
+    let fault: [u64; 1] = [0u64]
+    let _ = Sys.load(mut fault, info + 16u64, 8u64)           // siginfo_t.si_addr
+    let note: [u64; 2] = [0u64; 2]
+    let _ = Sys.load(mut note, NOTE, 16u64)
+    note[0] += 1u64
+    note[1] = fault[0]
+    let _ = Sys.store(NOTE, note, 16u64)
+    let _ = Sys.mprotect(fault[0] & ~(PAGE - 1u64), PAGE, RW)
+}
+
+fn demo(trap: bool) needs { Sys, Call, Addr, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+    let add: u64 = publish(add_code())
+    std.sys.Stdio.write_out("generated add(2,40)=${Call.add(add, 2u64, 40u64)}\n")?
+
+    let cpu: Cpu = Cpu { r: [0u32; 16], calls: 0 }
+    if trap {
+        let f: u64 = publish(caller_code(std.ffi.CFn.raw(Addr.bad()), 99u32))
+        std.sys.Stdio.write_out("calling a callback that traps\n")?
+        let got: u32 = Call.run(f, mut cpu)
+        std.sys.Stdio.write_out("returned $got (not expected)\n")?
+        return
+    }
+    let f: u64 = publish(caller_code(std.ffi.CFn.raw(Addr.helper()), 5u32))
+    let got: u32 = Call.run(f, mut cpu)
+    std.sys.Stdio.write_out("callback result=$got r0=${cpu.r[0]} r1=${cpu.r[1]} calls=${cpu.calls}\n")?
+
+    // Fault handling: a read-only page, written through a pointer.
+    let note: i64 = Sys.mmap(NOTE, PAGE, RW, PRIVATE_ANON, -1i32, 0i64)
+    assert note.to_u64() == NOTE
+    let guest: u64 = Sys.mmap(0u64, PAGE, R, PRIVATE_ANON, -1i32, 0i64).to_u64()
+    // struct sigaction on glibc x86-64: handler, 128-byte mask, flags, restorer.
+    let act: [u64; 19] = [0u64; 19]
+    act[0] = std.ffi.CFn.raw(Addr.on_segv())
+    act[17] = 4u64                                           // SA_SIGINFO
+    let old: [u64; 19] = [0u64; 19]
+    assert Sys.sigaction(11i32, act, mut old) == 0i32
+    let w: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(guest)
+    w.write_at(3u64, 77u32)
+    let seen: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw<u64>(NOTE)
+    assert Sys.sigaction(11i32, old, mut act) == 0i32
+    std.sys.Stdio.write_out("fault: count=${seen.read_at(0u64)} offset=${seen.read_at(1u64) - guest} then read ${w.read_at(3u64)}\n")?
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    let trap: bool = args.len() > 0 && args[0] == "trap"
+    provide { std.Unsafe } { provide { Sys, Call, Addr } { demo(trap)? } }
+}

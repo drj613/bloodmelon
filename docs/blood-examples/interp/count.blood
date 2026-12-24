@@ -1,0 +1,25 @@
+/// Hardware instruction and cycle counters for this process, user space only, through
+/// `perf_event_open` (system call 298 on x86-64).
+namespace interp
+
+extern service Perf {
+    fn open(nr: i64, @ptr attr: [u64], pid: i32, cpu: i32, group: i32, flags: u64) -> i64 = "syscall";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+}
+
+const CYCLES: u64 = 0
+const INSTRUCTIONS: u64 = 1
+
+fn counter(config: u64) -> i32 needs { Perf } {
+    let attr: [u64; 16] = [0u64; 16]
+    attr[0] = 128u64 << 32u64                        // type = hardware, size = 128
+    attr[1] = config
+    attr[5] = (1u64 << 5u64) | (1u64 << 6u64)        // exclude kernel and hypervisor
+    Perf.open(298i64, attr, 0i32, -1i32, -1i32, 0u64).to_i32()
+}
+
+fn now(fd: i32) -> u64 needs { Perf } {
+    let v: [u64; 1] = [0u64]
+    let _ = Perf.read(fd, mut v, 8u64)
+    v[0]
+}

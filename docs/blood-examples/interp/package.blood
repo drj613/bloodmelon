@@ -1,0 +1,5 @@
+Package {
+    name: "interp"
+    entry: "interp.main"
+    ffi: Ffi { symbols: ["syscall", "read", "mmap", "interp_*", "@indirect"] }
+}

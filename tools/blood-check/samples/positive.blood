@@ -10,6 +10,8 @@ fn bump(mut s: S) { s.n += 1 }
 fn mks() -> S { S { n: 0, v: [] } }
 
 fn repoint(mut s: [u8], t: [u8]) { s = t }
+fn pick(mut h: H) -> Option<Vec<u64>> { .None }
+fn S.hit(mut s: S) { s.n += 1 }
 
 /// Element writes through a slice-typed join do reach the owner; repointing it does not.
 fn through_slices(mut a: [u8], mut b: [u8], n: [u8], left: bool) -> u64 {
@@ -21,6 +23,11 @@ fn through_receiver() -> Option<u64> {
     let some: Option<Vec<u64>> = .Some([])
     some?.push(1)                                       // LOST mut-join
     .Some(some?.len())
+}
+
+fn maybe_hit(o: Option<S>) -> Option<u64> {
+    o?.hit()                                            // LOST mut-join
+    .Some(0u64)
 }
 
 fn through_question() -> Option<u64> {
@@ -47,6 +54,23 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     fill(mut none ?? a)                                 // LOST mut-join
     fill(mut loop { break a })                          // LOST mut-join
 
+    fill(mut ((if left { a } else { b })))              // LOST mut-join
+    fill(mut ((none ?? a)))                             // LOST mut-join
+    fill(mut pick(mut h) ?? a)                          // LOST mut-join
+    let lists: Vec<Vec<u64>> = [[]]
+    fill(mut lists.get(5) ?? a)                         // LOST mut-join
+    fill(mut // a comment between `mut` and its head    // LOST mut-join
+        if left {
+            match left { true => a, false => b }
+        } // and another before `else`
+        else {
+            b
+        })
+    fill(mut match left {                               // LOST mut-join
+        true => { a }
+        false => { b }
+    })
+
     // join-copy
     let c = if left { s } else { t }                    // LOST join-copy
     c.n = 1
@@ -54,6 +78,29 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     d.push(1)
     let e = none ?? b                                   // LOST join-copy
     e.push(1)
+
+    let g = { if left { s } else { t } }                // LOST join-copy
+    g.n = 1
+    let i = loop { break a }                            // LOST join-copy
+    i.push(1)
+    let j = (if left { s } else { t })                  // LOST join-copy
+    j.n = 1
+    let k = (none ?? a)                                 // LOST join-copy
+    k.push(1)
+    let m = lists.get(5) ?? a                           // LOST join-copy
+    m.push(1)
+    let o = try {                                       // LOST join-copy
+        boom()?
+        a
+    } catch { Boom {} => b }
+    o.push(1)
+    let u = if left { s } else { t }                    // LOST join-copy
+    let w = u
+    w.n = 1
+
+    // user-declared `mut` methods
+    let y1 = rows[0]                                    // LOST let-copy
+    y1.hit()
 
     // let-copy
     let r = rows[0]                                     // LOST let-copy
@@ -63,6 +110,8 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let p = rows[0]                                     // LOST let-copy
     bump(mut p)
 
+    let maybe: Option<S> = .Some(mks())
+    maybe_hit(maybe)
     let got: u64 = through_question() ?? 9u64
     std.sys.Stdio.write_out("${a.len()} ${b.len()} ${s.n} ${s.v.len()} ${rows[0].n} ${h.s.n} $got\n")?
     let x: [u8; 4] = [0u8; 4]

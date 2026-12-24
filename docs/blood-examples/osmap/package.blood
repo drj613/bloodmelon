@@ -1,0 +1,5 @@
+Package {
+    name: "osmap"
+    entry: "osmap.main"
+    ffi: Ffi { symbols: ["mmap", "munmap", "msync", "open", "close"] }
+}

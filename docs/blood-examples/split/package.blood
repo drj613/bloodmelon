@@ -1,0 +1,5 @@
+Package {
+    name: "split"
+    entry: "split.main"
+    ffi: Ffi { symbols: ["@indirect", "mmap", "mprotect"] }
+}

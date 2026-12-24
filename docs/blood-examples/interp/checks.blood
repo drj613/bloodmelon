@@ -1,0 +1,95 @@
+/// What overflow and bounds checks cost, and the ways to drop them. Every loop does the same
+/// work: load a word at a scattered address, add it up, store it back one word later.
+namespace interp
+
+const RAM: u64 = 65536
+
+pub struct Flat { ram: [u8; 65536], sum: u32, count: u64 }
+pub struct Heap { ram: Vec<u8>, sum: u32, count: u64 }
+
+fn scatter(k: u64) -> u64 { k.wrapping_mul(0x9E37_79B1u64) }
+
+/// Checked `+`, and offsets the compiler cannot bound.
+@inline(never)
+pub fn k_checked(mut h: Heap, steps: u64, mask: u64) {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & mask
+        let v: u32 = std.bytes.load_u32_le(h.ram, at)
+        h.sum = h.sum.wrapping_add(v)
+        h.count += 1u64
+        std.bytes.store_u32_le_slice(mut h.ram, at + 4u64, v + 1u32)
+    }
+}
+
+/// The same with `@overflow(wrap)`.
+@inline(never) @overflow(wrap)
+pub fn k_wrap(mut h: Heap, steps: u64, mask: u64) {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & mask
+        let v: u32 = std.bytes.load_u32_le(h.ram, at)
+        h.sum += v
+        h.count += 1u64
+        std.bytes.store_u32_le_slice(mut h.ram, at + 4u64, v + 1u32)
+    }
+}
+
+/// A constant mask on a `Vec`: the length is still unknown to the compiler.
+@inline(never) @overflow(wrap)
+pub fn k_vec_mask(mut h: Heap, steps: u64) {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0xFFF8u64
+        let v: u32 = std.bytes.load_u32_le(h.ram, at)
+        h.sum += v
+        h.count += 1u64
+        std.bytes.store_u32_le_slice(mut h.ram, at + 4u64, v + 1u32)
+    }
+}
+
+/// The length is checked once, before the loop.
+@inline(never) @overflow(wrap)
+pub fn k_vec_hoist(mut h: Heap, steps: u64) requires h.ram.len() == 65536u64 {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0xFFF8u64
+        let v: u32 = std.bytes.load_u32_le(h.ram, at)
+        h.sum += v
+        h.count += 1u64
+        std.bytes.store_u32_le_slice(mut h.ram, at + 4u64, v + 1u32)
+    }
+}
+
+/// A fixed array in the struct and a mask: the bound is a constant.
+@inline(never) @overflow(wrap)
+pub fn k_arr_mask(mut f: Flat, steps: u64) {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0xFFF8u64
+        let v: u32 = std.bytes.load_u32_le(f.ram, at)
+        f.sum += v
+        f.count += 1u64
+        std.bytes.store_u32_le_slice(mut f.ram, at + 4u64, v + 1u32)
+    }
+}
+
+/// Raw pointers: no bounds check, but each access tests for a null address.
+@inline(never) @overflow(wrap)
+pub fn k_ptr(base: u64, mut f: Flat, steps: u64) needs { std.Unsafe } {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0xFFF8u64
+        let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(base + at)
+        let v: u32 = p.read()
+        f.sum += v
+        f.count += 1u64
+        p.add(1u64).write(v + 1u32)
+    }
+}
+
+/// A `mut [u8]` parameter instead of the `Vec`: no copy-on-write test in the loop.
+@inline(never) @overflow(wrap)
+pub fn k_slice(mut ram: [u8], mut f: Flat, steps: u64) requires ram.len() == 65536u64 {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0xFFF8u64
+        let v: u32 = std.bytes.load_u32_le(ram, at)
+        f.sum += v
+        f.count += 1u64
+        std.bytes.store_u32_le_slice(mut ram, at + 4u64, v + 1u32)
+    }
+}

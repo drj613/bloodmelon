@@ -1,0 +1,138 @@
+namespace interp
+
+/// 5-7. The same table, reached other ways.
+@inline(never)
+fn apply(f: fn(mut Cpu, u32), mut c: Cpu, i: u32) { f(mut c, i) }
+
+@inline(never)
+pub fn run_table_param(mut c: Cpu, code: [u32], steps: u64) {
+    let t: [fn(mut Cpu, u32); 16] =
+        [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15]
+    for k in 0u64..steps {
+        let i: u32 = code[k & (CODE - 1u64)]
+        apply(t[(i >> 28u32).to_u64()], mut c, i)
+    }
+}
+
+/// C function pointers: `@c_fn` handlers, their addresses in a table, an `@indirect` call.
+extern service Jump {
+    @indirect fn go(fp: u64, mut c: Cpu, i: u32);
+}
+
+extern service OpAddr {
+    @c_symbol("interp_op0") fn op0() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op1") fn op1() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op2") fn op2() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op3") fn op3() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op4") fn op4() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op5") fn op5() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op6") fn op6() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op7") fn op7() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op8") fn op8() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op9") fn op9() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op10") fn op10() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op11") fn op11() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op12") fn op12() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op13") fn op13() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op14") fn op14() -> std.ffi.CFn<u64>;
+    @c_symbol("interp_op15") fn op15() -> std.ffi.CFn<u64>;
+}
+
+@c_fn("interp_op0")
+fn c0(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_add(c.r[m(i)]) }
+@c_fn("interp_op1")
+fn c1(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_sub(c.r[m(i)]) }
+@c_fn("interp_op2")
+fn c2(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] & c.r[m(i)] }
+@c_fn("interp_op3")
+fn c3(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] | c.r[m(i)] }
+@c_fn("interp_op4")
+fn c4(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] ^ c.r[m(i)] }
+@c_fn("interp_op5")
+fn c5(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_mul(c.r[m(i)]) }
+@c_fn("interp_op6")
+fn c6(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].rotate_right(c.r[m(i)]) }
+@c_fn("interp_op7")
+fn c7(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] & ~c.r[m(i)] }
+@c_fn("interp_op8")
+fn c8(mut c: Cpu, i: u32) { c.r[d(i)] = ~c.r[m(i)] }
+@c_fn("interp_op9")
+fn c9(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].wrapping_add(i & 255u32) }
+@c_fn("interp_op10")
+fn c10(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)] >> ((i >> 4u32) & 31u32) }
+@c_fn("interp_op11")
+fn c11(mut c: Cpu, i: u32) { c.r[d(i)] = shl(c.r[m(i)], (i >> 4u32) & 31u32) }
+@c_fn("interp_op12")
+fn c12(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].mul_hi(c.r[m(i)]) }
+@c_fn("interp_op13")
+fn c13(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].leading_zeros() }
+@c_fn("interp_op14")
+fn c14(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].swap_bytes() }
+@c_fn("interp_op15")
+fn c15(mut c: Cpu, i: u32) { c.r[d(i)] = i }
+
+@inline(never)
+pub fn run_cfn(mut c: Cpu, code: [u32], steps: u64) needs { Jump, OpAddr } {
+    let t: [u64; 16] = [std.ffi.CFn.raw(OpAddr.op0()), std.ffi.CFn.raw(OpAddr.op1()), std.ffi.CFn.raw(OpAddr.op2()), std.ffi.CFn.raw(OpAddr.op3()), std.ffi.CFn.raw(OpAddr.op4()), std.ffi.CFn.raw(OpAddr.op5()), std.ffi.CFn.raw(OpAddr.op6()), std.ffi.CFn.raw(OpAddr.op7()), std.ffi.CFn.raw(OpAddr.op8()), std.ffi.CFn.raw(OpAddr.op9()), std.ffi.CFn.raw(OpAddr.op10()), std.ffi.CFn.raw(OpAddr.op11()), std.ffi.CFn.raw(OpAddr.op12()), std.ffi.CFn.raw(OpAddr.op13()), std.ffi.CFn.raw(OpAddr.op14()), std.ffi.CFn.raw(OpAddr.op15())]
+    for k in 0u64..steps {
+        let i: u32 = code[k & (CODE - 1u64)]
+        Jump.go(t[(i >> 28u32).to_u64()], mut c, i)
+    }
+}
+
+/// Handlers with no inline attribute, to see what a release build does on its own.
+fn a0(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_add(c.r[m(i)]) }
+fn a1(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_sub(c.r[m(i)]) }
+fn a2(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] & c.r[m(i)] }
+fn a3(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] | c.r[m(i)] }
+fn a4(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] ^ c.r[m(i)] }
+fn a5(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_mul(c.r[m(i)]) }
+fn a6(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].rotate_right(c.r[m(i)]) }
+fn a7(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] & ~c.r[m(i)] }
+fn a8(mut c: Cpu, i: u32) { c.r[d(i)] = ~c.r[m(i)] }
+fn a9(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].wrapping_add(i & 255u32) }
+fn a10(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)] >> ((i >> 4u32) & 31u32) }
+fn a11(mut c: Cpu, i: u32) { c.r[d(i)] = shl(c.r[m(i)], (i >> 4u32) & 31u32) }
+fn a12(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].mul_hi(c.r[m(i)]) }
+fn a13(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].leading_zeros() }
+fn a14(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].swap_bytes() }
+fn a15(mut c: Cpu, i: u32) { c.r[d(i)] = i }
+
+@inline(never)
+pub fn run_call_auto(mut c: Cpu, code: [u32], steps: u64) {
+    for k in 0u64..steps {
+        let i: u32 = code[k & (CODE - 1u64)]
+        match i >> 28u32 {
+            0u32 => a0(mut c, i),
+            1u32 => a1(mut c, i),
+            2u32 => a2(mut c, i),
+            3u32 => a3(mut c, i),
+            4u32 => a4(mut c, i),
+            5u32 => a5(mut c, i),
+            6u32 => a6(mut c, i),
+            7u32 => a7(mut c, i),
+            8u32 => a8(mut c, i),
+            9u32 => a9(mut c, i),
+            10u32 => a10(mut c, i),
+            11u32 => a11(mut c, i),
+            12u32 => a12(mut c, i),
+            13u32 => a13(mut c, i),
+            14u32 => a14(mut c, i),
+            _ => a15(mut c, i),
+        }
+    }
+}
+
+/// The four operations of the threaded form as a plain loop, to check its result.
+@inline(never)
+pub fn run_loop4(mut c: Cpu, code: [u32], steps: u64) {
+    for k in 0u64..steps {
+        let i: u32 = code[k & (CODE - 1u64)]
+        match i >> 28u32 {
+            0u32 => c.r[d(i)] = c.r[n(i)].wrapping_add(c.r[m(i)]),
+            1u32 => c.r[d(i)] = c.r[n(i)].wrapping_sub(c.r[m(i)]),
+            2u32 => c.r[d(i)] = c.r[n(i)] & c.r[m(i)],
+            _ => c.r[d(i)] = c.r[n(i)] ^ c.r[m(i)],
+        }
+    }
+}

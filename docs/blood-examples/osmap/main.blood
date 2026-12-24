@@ -1,0 +1,97 @@
+/// File mappings (private and shared) through FFI, and two threads working on one shared
+/// mapping with atomics. Linux x86-64. Writes `map.bin` in the current directory.
+///
+///   blood build --release -o osmap && ./osmap
+namespace osmap
+
+shareable extern service Sys {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap";
+    fn msync(addr: u64, len: u64, flags: i32) -> i32 = "msync";
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open";
+    fn close(fd: i32) -> i32 = "close";
+}
+
+const RW: i32 = 3
+const SHARED: i32 = 1
+const PRIVATE: i32 = 2
+const PRIVATE_ANON: i32 = 34
+const O_RDWR: i32 = 2
+const LEN: u64 = 65536
+const WORDS: u64 = 16384
+
+/// One 32-bit word of a mapping, seen as memory.
+fn word(base: u64, i: u64) -> std.ffi.MutPtr<u32> needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u32>(base).add(i)
+}
+
+fn files() needs { Sys, std.Unsafe, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.write("map.bin", std.bytes.Bytes.zeroed(LEN).into_vec())?
+    let fd: i32 = Sys.open(c"map.bin", O_RDWR)
+    assert fd >= 0i32
+    let shared: u64 = Sys.mmap(0u64, LEN, RW, SHARED, fd, 0i64).to_u64()
+    let private: u64 = Sys.mmap(0u64, LEN, RW, PRIVATE, fd, 0i64).to_u64()
+    let _ = Sys.close(fd)
+
+    word(shared, 1u64).write(0x1122_3344u32)
+    word(private, 2u64).write(0x5566_7788u32)
+    assert Sys.msync(shared, LEN, 4i32) == 0i32
+    let file: Vec<u8> = std.sys.Fs.read("map.bin")?
+    let w1: u32 = std.bytes.load_u32_le(file, 4u64)
+    let w2: u32 = std.bytes.load_u32_le(file, 8u64)
+    std.sys.Stdio.write_out("file has shared write=${w1 == 0x1122_3344u32} private write=${w2 == 0x5566_7788u32}\n")?
+    std.sys.Stdio.write_out("private copy still reads its own=${word(private, 2u64).read() == 0x5566_7788u32}\n")?
+    let _ = Sys.munmap(shared, LEN)
+    let _ = Sys.munmap(private, LEN)
+}
+
+/// A worker: fills its half of the mapping, then bumps a shared atomic counter `n` times.
+fn work(base: u64, from: u64, to: u64, hits: std.sync.Atomic<u64>, n: u64) needs { std.Unsafe } {
+    for i in from..to { word(base, i).write(i.to_u32()) }
+    for _ in 0u64..n { let _ = hits.fetch_add(1u64, std.sync.Ordering.Relaxed) }
+}
+
+/// Publishes a value through mapped memory with release and acquire on an atomic flag.
+fn produce(base: u64, ready: std.sync.Atomic<u32>) needs { std.Unsafe } {
+    word(base, 0u64).write(0xC0FFEEu32)
+    ready.store(1u32, std.sync.Ordering.Release)
+}
+
+fn consume(base: u64, ready: std.sync.Atomic<u32>) -> u32 needs { std.Unsafe } {
+    while ready.load(std.sync.Ordering.Acquire) == 0u32 {}
+    word(base, 0u64).read()
+}
+
+fn threads() needs { Sys, std.Unsafe, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
+    let base: u64 = Sys.mmap(0u64, LEN, RW, PRIVATE_ANON, -1i32, 0i64).to_u64()
+    let hits: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    scope {
+        let a = fork { work(base, 0u64, WORDS / 2u64, hits, 100000u64) }
+        let b = fork { work(base, WORDS / 2u64, WORDS, hits, 100000u64) }
+        a.join_ok()
+        b.join_ok()
+    }
+    let sum: u64 = 0
+    for i in 0u64..WORDS { sum += word(base, i).read().to_u64() }
+    std.sys.Stdio.write_out("width=${std.tasks.Tasks.width()} hits=${hits.load(std.sync.Ordering.SeqCst)} sum ok=${sum == WORDS * (WORDS - 1u64) / 2u64}\n")?
+
+    let ready: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    let got: u32 = 0u32
+    scope {
+        let c = fork { consume(base, ready) }
+        let p = fork { produce(base, ready) }
+        p.join_ok()
+        got = c.join_ok()
+    }
+    std.sys.Stdio.write_out("published value seen=${got == 0xC0FFEEu32}\n")?
+    let _ = Sys.munmap(base, LEN)
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { std.Unsafe } {
+        provide { Sys } {
+            files()?
+            provide { std.tasks.PoolTasks } { threads()? }
+        }
+    }
+}

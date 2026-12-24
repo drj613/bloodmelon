@@ -2,12 +2,12 @@
 /// directory. Exits 1 when something was found, 2 on a usage or read error.
 namespace blood_check;
 
-fn check_file(path: str, strict: bool) -> u64
+fn check_file(path: str, strict: bool, methods: Set<str>) -> u64
     needs { std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed }
 {
     let src: str = std.sys.Fs.read_text(path)?
-    let found: Vec<blood_check.check.Finding> = blood_check.check.check(src, strict)
+    let found: Vec<blood_check.check.Finding> = blood_check.check.check(src, strict, methods)
     for x in found {
         std.sys.Stdio.write_out("$path:${x.line}:${x.col}: ${x.rule}: ${x.message}\n")?
     }
@@ -52,9 +52,19 @@ fn run(args: Vec<str>) -> u8
         std.sys.Stdio.eprintln("usage: blood-check [--strict] PATH...")
         return 2u8
     }
+    let muts: Set<str> = Set.new<str>()
+    let others: Set<str> = Set.new<str>()
+    for path in files {
+        blood_check.check.method_names(std.sys.Fs.read_text(path)?, mut muts, mut others)
+    }
+    // A name declared both ways would need types to tell apart, so it is left alone.
+    let methods: Set<str> = Set.new<str>()
+    for m in muts.items_view() {
+        if !others.contains(m) { methods.insert(m.clone()) }
+    }
     let total: u64 = 0u64
     for path in files {
-        total += check_file(path, strict)?
+        total += check_file(path, strict, methods)?
     }
     let n: u64 = files.len()
     std.sys.Stdio.eprintln("blood-check: $total finding(s) in $n file(s)")

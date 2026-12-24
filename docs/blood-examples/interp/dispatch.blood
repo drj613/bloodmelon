@@ -1,0 +1,133 @@
+/// Opcode dispatch, five ways, over the same guest program. Each handler does one ALU
+/// operation on a 16-register file; the four high bits of the instruction select it.
+namespace interp
+
+@repr(C)
+pub struct Cpu { r: [u32; 16], left: u64 }
+
+const CODE: u64 = 4096
+
+/// There is no `wrapping_shl`; a plain `<<` traps on a count of 32 or more.
+@overflow(wrap)
+fn shl(x: u32, n: u32) -> u32 { x << n }
+
+fn program() -> Vec<u32> {
+    let x: u32 = 0x1234_5678u32
+    [{
+        x ^= shl(x, 13u32)
+        x ^= x >> 17u32
+        x ^= shl(x, 5u32)
+        x
+    } for _ in 0u64..CODE]
+}
+
+fn d(i: u32) -> u64 { ((i >> 12u32) & 15u32).to_u64() }
+fn n(i: u32) -> u64 { ((i >> 16u32) & 15u32).to_u64() }
+fn m(i: u32) -> u64 { (i & 15u32).to_u64() }
+
+@inline(never) fn h0(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_add(c.r[m(i)]) }
+@inline(never) fn h1(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_sub(c.r[m(i)]) }
+@inline(never) fn h2(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] & c.r[m(i)] }
+@inline(never) fn h3(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] | c.r[m(i)] }
+@inline(never) fn h4(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] ^ c.r[m(i)] }
+@inline(never) fn h5(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_mul(c.r[m(i)]) }
+@inline(never) fn h6(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].rotate_right(c.r[m(i)]) }
+@inline(never) fn h7(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] & ~c.r[m(i)] }
+@inline(never) fn h8(mut c: Cpu, i: u32) { c.r[d(i)] = ~c.r[m(i)] }
+@inline(never) fn h9(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].wrapping_add(i & 255u32) }
+@inline(never) fn h10(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)] >> ((i >> 4u32) & 31u32) }
+@inline(never) fn h11(mut c: Cpu, i: u32) { c.r[d(i)] = shl(c.r[m(i)], (i >> 4u32) & 31u32) }
+@inline(never) fn h12(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].mul_hi(c.r[m(i)]) }
+@inline(never) fn h13(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].leading_zeros() }
+@inline(never) fn h14(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[m(i)].swap_bytes() }
+@inline(never) fn h15(mut c: Cpu, i: u32) { c.r[d(i)] = i }
+
+/// 1. One `match`, the work written in the arms.
+@inline(never)
+pub fn run_inline(mut c: Cpu, code: [u32], steps: u64) {
+    for k in 0u64..steps {
+        let i: u32 = code[k & (CODE - 1u64)]
+        match i >> 28u32 {
+            0u32 => c.r[d(i)] = c.r[n(i)].wrapping_add(c.r[m(i)]),
+            1u32 => c.r[d(i)] = c.r[n(i)].wrapping_sub(c.r[m(i)]),
+            2u32 => c.r[d(i)] = c.r[n(i)] & c.r[m(i)],
+            3u32 => c.r[d(i)] = c.r[n(i)] | c.r[m(i)],
+            4u32 => c.r[d(i)] = c.r[n(i)] ^ c.r[m(i)],
+            5u32 => c.r[d(i)] = c.r[n(i)].wrapping_mul(c.r[m(i)]),
+            6u32 => c.r[d(i)] = c.r[n(i)].rotate_right(c.r[m(i)]),
+            7u32 => c.r[d(i)] = c.r[n(i)] & ~c.r[m(i)],
+            8u32 => c.r[d(i)] = ~c.r[m(i)],
+            9u32 => c.r[d(i)] = c.r[m(i)].wrapping_add(i & 255u32),
+            10u32 => c.r[d(i)] = c.r[m(i)] >> ((i >> 4u32) & 31u32),
+            11u32 => c.r[d(i)] = shl(c.r[m(i)], (i >> 4u32) & 31u32),
+            12u32 => c.r[d(i)] = c.r[n(i)].mul_hi(c.r[m(i)]),
+            13u32 => c.r[d(i)] = c.r[m(i)].leading_zeros(),
+            14u32 => c.r[d(i)] = c.r[m(i)].swap_bytes(),
+            _ => c.r[d(i)] = i,
+        }
+    }
+}
+
+/// 2. A `match` that calls one function per opcode.
+@inline(never)
+pub fn run_call(mut c: Cpu, code: [u32], steps: u64) {
+    for k in 0u64..steps {
+        let i: u32 = code[k & (CODE - 1u64)]
+        match i >> 28u32 {
+            0u32 => h0(mut c, i), 1u32 => h1(mut c, i), 2u32 => h2(mut c, i), 3u32 => h3(mut c, i),
+            4u32 => h4(mut c, i), 5u32 => h5(mut c, i), 6u32 => h6(mut c, i), 7u32 => h7(mut c, i),
+            8u32 => h8(mut c, i), 9u32 => h9(mut c, i), 10u32 => h10(mut c, i), 11u32 => h11(mut c, i),
+            12u32 => h12(mut c, i), 13u32 => h13(mut c, i), 14u32 => h14(mut c, i), _ => h15(mut c, i),
+        }
+    }
+}
+
+/// 3. A table of function pointers, built at run time.
+@inline(never)
+pub fn run_table(mut c: Cpu, code: [u32], steps: u64) {
+    let t: [fn(mut Cpu, u32); 16] =
+        [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15]
+    for k in 0u64..steps {
+        let i: u32 = code[k & (CODE - 1u64)]
+        let f = t[(i >> 28u32).to_u64()]
+        f(mut c, i)
+    }
+}
+
+/// 4. Threaded: each handler does its work and calls the next one as its last act. Blood
+/// promises no tail calls, so what this compiles to has to be read from the binary.
+@inline(never)
+fn next(mut c: Cpu, code: [u32], k: u64) {
+    if k >= c.left { return }
+    match code[k & (CODE - 1u64)] >> 28u32 {
+        0u32 => t0(mut c, code, k), 1u32 => t1(mut c, code, k), 2u32 => t2(mut c, code, k),
+        _ => t3(mut c, code, k),
+    }
+}
+
+@inline(never) fn t0(mut c: Cpu, code: [u32], k: u64) {
+    let i: u32 = code[k & (CODE - 1u64)]
+    c.r[d(i)] = c.r[n(i)].wrapping_add(c.r[m(i)])
+    next(mut c, code, k.wrapping_add(1u64))
+}
+@inline(never) fn t1(mut c: Cpu, code: [u32], k: u64) {
+    let i: u32 = code[k & (CODE - 1u64)]
+    c.r[d(i)] = c.r[n(i)].wrapping_sub(c.r[m(i)])
+    next(mut c, code, k.wrapping_add(1u64))
+}
+@inline(never) fn t2(mut c: Cpu, code: [u32], k: u64) {
+    let i: u32 = code[k & (CODE - 1u64)]
+    c.r[d(i)] = c.r[n(i)] & c.r[m(i)]
+    next(mut c, code, k.wrapping_add(1u64))
+}
+@inline(never) fn t3(mut c: Cpu, code: [u32], k: u64) {
+    let i: u32 = code[k & (CODE - 1u64)]
+    c.r[d(i)] = c.r[n(i)] ^ c.r[m(i)]
+    next(mut c, code, k.wrapping_add(1u64))
+}
+
+@inline(never)
+pub fn run_threaded(mut c: Cpu, code: [u32], steps: u64) {
+    c.left = steps
+    next(mut c, code, 0u64)
+}

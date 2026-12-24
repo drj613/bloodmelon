@@ -40,6 +40,8 @@ struct File {
     mate: Vec<u64>,
     /// The innermost bracket open around each token.
     around: Vec<u64>,
+    /// Names used here that are declared with a `mut` receiver somewhere in the checked files.
+    methods: Set<str>,
 }
 
 @derive(Copy)
@@ -92,7 +94,7 @@ fn read_file(src: str) -> File {
         if open.len() > 0u64 { around[i] = open[open.len() - 1u64] }
         if t == "(" || t == "[" || t == "{" { open.push(i) }
     }
-    File { src: src.clone(), toks, mate, around }
+    File { src: src.clone(), toks, mate, around, methods: Set.new<str>() }
 }
 
 /// `name(.field | [index])*` starting at `i`, stopping before a method call.
@@ -118,6 +120,57 @@ fn place(f: File, i: u64) -> Place {
     Place { end: p, projected, ranged }
 }
 
+/// Whether the call `.name(...)` at `name_at`, on an expression starting at `start`, writes
+/// its receiver. A user method is only believed when the call stands as a statement: with no
+/// types, `x.trim()` used for its value is too likely to be some other `trim`.
+fn is_mutating_call(f: File, start: u64, name_at: u64) -> bool {
+    let name: str = text(f, name_at)
+    if is_one_of(name, MUTATORS) { return true }
+    if !f.methods.contains(name) || text(f, name_at + 1u64) != "(" { return false }
+    let close: u64 = f.mate[name_at + 1u64]
+    if close == NONE { return false }
+    let before: str = text(f, start - 1u64)
+    let next: str = text(f, close + 1u64)
+    (first(f, start) || before == "{" || before == ";") && (first(f, close + 1u64) || next == "}" || next == ";")
+}
+
+/// A word that can stand where a place would, but hands nothing on.
+fn is_keyword(t: str) -> bool {
+    t == "true" || t == "false" || t == "std" || t == "return" || t == "break" || t == "continue" || t == "fail"
+}
+
+/// Where the calls, fields and indexes hanging on the expression before `k` end.
+fn chain_end(f: File, k: u64) -> u64 {
+    let p: u64 = k
+    loop {
+        let t: str = text(f, p)
+        if t == "." && word(f, p + 1u64) {
+            p += 2u64
+        } else if (t == "(" || t == "[") && !first(f, p) && f.mate[p] != NONE {
+            p = f.mate[p] + 1u64
+        } else {
+            break
+        }
+    }
+    p
+}
+
+/// Whether a place starts at `k`: a name, not a call, not a type or a literal.
+fn names_place(f: File, k: u64) -> bool {
+    if !word(f, k) { return false }
+    let t: str = text(f, k)
+    if is_keyword(t) || t.byte(0u64) <= 'Z' { return false }
+    text(f, place(f, k).end) != "("
+}
+
+/// Whether a `??` sits directly inside the bracket opened at `open`.
+fn holds_coalesce(f: File, open: u64) -> bool {
+    for k in open + 1u64..f.mate[open] {
+        if text(f, k) == "??" && f.around[k] == open { return true }
+    }
+    false
+}
+
 fn report(f: File, mut out: Vec<Finding>, i: u64, rule: str, message: str) {
     let t: blood_check.lexer.Tok = f.toks[i]
     let end: u64 = t.start
@@ -137,6 +190,13 @@ fn holds_join(f: File, a: u64, b: u64) -> bool {
     false
 }
 
+/// Whether the call chain starting at `k` ends in `.view_of_mut()`, which lends the storage
+/// itself, so writes through it stay.
+fn ends_in_view(f: File, k: u64) -> bool {
+    let end: u64 = chain_end(f, k)
+    text(f, end - 1u64) == ")" && f.mate[end - 1u64] != NONE && text(f, f.mate[end - 1u64] - 1u64) == "view_of_mut"
+}
+
 fn check_mut(f: File, mut out: Vec<Finding>, i: u64, strict: bool) {
     let n: u64 = i + 1u64
     let t: str = text(f, n)
@@ -148,13 +208,14 @@ fn check_mut(f: File, mut out: Vec<Finding>, i: u64, strict: bool) {
             report(f, mut out, i, "mut-join", "`mut { ... }` around a branch $lost")
         }
     } else if t == "(" {
-        if f.mate[n] == NONE { return }
-        let head: str = text(f, n + 1u64)
-        let coalesce: bool = false
-        for k in n + 1u64..f.mate[n] {
-            if text(f, k) == "??" && f.around[k] == n { coalesce = true }
+        // Peel `((...))`.
+        let k: u64 = n
+        let branch: bool = false
+        while text(f, k) == "(" && f.mate[k] != NONE {
+            if holds_coalesce(f, k) { branch = true }
+            k += 1u64
         }
-        if is_join_word(head) || head == "{" || coalesce {
+        if branch || is_join_word(text(f, k)) || text(f, k) == "{" {
             report(f, mut out, i, "mut-join", "`mut (...)` around a branch $lost")
         }
     } else if word(f, n) {
@@ -162,7 +223,9 @@ fn check_mut(f: File, mut out: Vec<Finding>, i: u64, strict: bool) {
         let next: str = text(f, p.end)
         if next == "??" || next == "?" {
             report(f, mut out, i, "mut-join", "`mut x $next` $lost")
-        } else if strict && !first(f, p.end) && (next == "(" || next == ".") {
+        } else if text(f, chain_end(f, p.end)) == "??" {
+            report(f, mut out, i, "mut-join", "`mut f() ?? x` $lost")
+        } else if strict && !first(f, p.end) && (next == "(" || next == ".") && !ends_in_view(f, p.end) {
             report(f, mut out, i, "mut-temp", "`mut` before a call result: writes are dropped")
         }
     }
@@ -181,7 +244,7 @@ priv fn written(f: File, name: str, from: u64, to: u64, whole: bool, lends: bool
             return k
         } else if starts && is_one_of(after, ASSIGN) && (p.projected || (whole && after != "=")) {
             return k
-        } else if after == "." && is_one_of(text(f, p.end + 1u64), MUTATORS) {
+        } else if after == "." && is_mutating_call(f, k, p.end + 1u64) {
             return k
         }
     }
@@ -215,13 +278,19 @@ fn block_tail(f: File, open: u64) -> bool {
             k -= 1u64
         }
     }
+    // A name the block itself declared is moved out, not copied.
+    for d in open + 1u64..k {
+        if text(f, d) == "let" && text(f, d + 1u64) == text(f, k) && f.around[d] == open && k + 1u64 == close {
+            return false
+        }
+    }
     is_bare_place(f, k, close)
 }
 
 fn is_bare_place(f: File, k: u64, end: u64) -> bool {
     if !word(f, k) { return false }
     let t: str = text(f, k)
-    if t == "true" || t == "false" || t == "std" || t.byte(0u64) <= 'Z' { return false }
+    if is_keyword(t) || t.byte(0u64) <= 'Z' { return false }
     let p: Place = place(f, k)
     p.end == end && !p.ranged
 }
@@ -236,6 +305,26 @@ fn number_tail(f: File, open: u64) -> bool {
 fn is_number(f: File, k: u64) -> bool {
     let t: str = text(f, k)
     !t.is_empty() && t.byte(0u64) >= '0' && t.byte(0u64) <= '9'
+}
+
+/// Whether an arm of the `match` or `catch` block at `open` yields a place, and whether one
+/// yields a number.
+fn arms(f: File, open: u64) -> (bool, bool) {
+    let yields: bool = false
+    for a in open + 1u64..f.mate[open] {
+        if text(f, a) != "=>" || f.around[a] != open { continue }
+        let v: u64 = a + 1u64
+        if is_number(f, v) || (text(f, v) == "{" && number_tail(f, v)) { return (false, true) }
+        if text(f, v) == "{" {
+            if block_tail(f, v) { yields = true }
+        } else if word(f, v) {
+            let p: Place = place(f, v)
+            let next: str = text(f, p.end)
+            let ends: bool = next == "," || next == "}" || first(f, p.end)
+            if ends && is_bare_place(f, v, p.end) { yields = true }
+        }
+    }
+    (yields, false)
 }
 
 /// Walks `if c { } else if d { } else { }` or `match x { }` from `i`, saying whether any
@@ -253,22 +342,8 @@ fn join_extent(f: File, i: u64) -> (bool, u64) {
             let close: u64 = f.mate[k]
             if close == NONE { break }
             if in_match {
-                for a in k + 1u64..close {
-                    if text(f, a) != "=>" || f.around[a] != k { continue }
-                    let v: u64 = a + 1u64
-                    if is_number(f, v) || (text(f, v) == "{" && number_tail(f, v)) {
-                        return (false, close + 1u64)
-                    }
-                    if text(f, v) == "{" {
-                        if block_tail(f, v) { yields = true }
-                    } else if word(f, v) {
-                        let p: Place = place(f, v)
-                        let next: str = text(f, p.end)
-                        let ends: bool = next == "," || next == "}" || first(f, p.end)
-                        if ends && is_bare_place(f, v, p.end) { yields = true }
-                    }
-                }
-                return (yields, close + 1u64)
+                let (place_arm, number_arm) = arms(f, k)
+                return (place_arm && !number_arm, close + 1u64)
             }
             if number_tail(f, k) {
                 yields = false
@@ -290,6 +365,48 @@ fn join_extent(f: File, i: u64) -> (bool, u64) {
         }
     }
     (false, f.toks.len())
+}
+
+/// Like `join_extent`, for any construct that can hand on a copy of a place: `if`, `match`,
+/// `loop` with `break place`, `try`, a block ending in one of these, and `(...)` around them.
+fn copy_extent(f: File, i: u64) -> (bool, u64) {
+    let t: str = text(f, i)
+    if t == "if" || t == "match" { return join_extent(f, i) }
+    if t == "(" {
+        if f.mate[i] == NONE { return (false, i) }
+        let (inner, _) = copy_extent(f, i + 1u64)
+        return (inner || holds_coalesce(f, i), f.mate[i] + 1u64)
+    }
+    let open: u64 = if t == "{" { i } else { i + 1u64 }
+    if text(f, open) != "{" || f.mate[open] == NONE { return (false, i) }
+    let close: u64 = f.mate[open]
+    let yields: bool = false
+    if t == "loop" {
+        for k in open + 1u64..close {
+            if text(f, k) == "break" && !first(f, k + 1u64) && names_place(f, k + 1u64) { yields = true }
+        }
+        return (yields, close + 1u64)
+    }
+    if t == "try" {
+        yields = block_tail(f, open)
+        let end: u64 = close + 1u64
+        if text(f, end) == "catch" && text(f, end + 1u64) == "{" && f.mate[end + 1u64] != NONE {
+            let (place_arm, number_arm) = arms(f, end + 1u64)
+            yields = (yields || place_arm) && !number_arm
+            end = f.mate[end + 1u64] + 1u64
+        }
+        return (yields, end)
+    }
+    if t == "{" {
+        for k in open + 1u64..close {
+            let w: str = text(f, k)
+            if (w != "if" && w != "match") || f.around[k] != open { continue }
+            if !first(f, k) && text(f, k - 1u64) != "{" && text(f, k - 1u64) != ";" { continue }
+            let (inner, end) = join_extent(f, k)
+            if inner && end == close { return (true, close + 1u64) }
+        }
+    }
+    (false, close + 1u64)
 }
 
 fn scope_end(f: File, i: u64) -> u64 {
@@ -333,18 +450,25 @@ fn check_let(f: File, mut out: Vec<Finding>, i: u64) {
     let lends: bool = true
     let rule: str = "let-copy"
     let after: u64 = rhs
-    if head == "if" || head == "match" {
-        let (yields, end) = join_extent(f, rhs)
-        copied = yields
+    if head == "if" || head == "match" || head == "loop" || head == "try" || head == "{" || head == "(" {
+        let (yields, end) = copy_extent(f, rhs)
+        // A method called on the result, such as `.clone()`, decides what the name holds.
+        copied = yields && text(f, end) != "."
         rule = "join-copy"
         after = end
     } else if word(f, rhs) && head != "move" && head != "view" {
         let p: Place = place(f, rhs)
         let next: str = text(f, p.end)
         after = p.end
-        if next == "??" {
+        let chain: u64 = chain_end(f, p.end)
+        if next == "??" || next == "?" {
             copied = true
             rule = "join-copy"
+        } else if text(f, chain) == "??" && names_place(f, chain + 1u64) {
+            // `v.get(i) ?? a` hands on a copy of `a`.
+            copied = true
+            rule = "join-copy"
+            after = chain + 1u64
         } else if next == "}" || next == ";" || next == "else" || (first(f, p.end) && next != ".") {
             copied = p.projected && !p.ranged && head != "std" && head.byte(0u64) > 'Z'
             // `mut` on a bound field moves it out instead, which the compiler then polices.
@@ -358,6 +482,18 @@ fn check_let(f: File, mut out: Vec<Finding>, i: u64) {
 
     let to: u64 = scope_end(f, i)
     let stop: u64 = shadowed_at(f, name, after, to)
+    // `let d = c` moves the copy on: follow the new name.
+    let k: u64 = after
+    while k < stop {
+        if text(f, k) == "let" && text(f, k + 2u64) == "=" && text(f, k + 3u64) == name && first(f, k + 4u64) {
+            name = text(f, k + 1u64)
+            after = k + 4u64
+            stop = shadowed_at(f, name, after, to)
+            k = after
+        } else {
+            k += 1u64
+        }
+    }
     let hit: u64 = written(f, name, after, stop, false, lends)
     if hit == NONE || used_whole(f, name, after, stop) { return }
     let line: u64 = f.toks[hit].line
@@ -420,7 +556,11 @@ fn check_question(f: File, mut out: Vec<Finding>, i: u64) {
     while text(f, k) == "." && word(f, k + 1u64) {
         let name: str = text(f, k + 1u64)
         if text(f, k + 2u64) == "(" {
-            if is_one_of(name, MUTATORS) {
+            let start: u64 = i - 1u64
+            while start >= 2u64 && text(f, start - 1u64) == "." {
+                start -= 2u64
+            }
+            if is_mutating_call(f, start, k + 1u64) {
                 report(f, mut out, i, "mut-join", "`x?.$name(...)` changes a temporary copy; match the payload out and put it back")
             }
             return
@@ -488,8 +628,39 @@ fn check_is(f: File, mut out: Vec<Finding>, i: u64) {
     }
 }
 
-pub fn check(src: str, strict: bool) -> Vec<Finding> {
+/// Sorts the names in `fn Type.name(...)` by receiver: `mut` ones write through it.
+pub fn method_names(src: str, mut muts: Set<str>, mut others: Set<str>) {
     let f: File = read_file(src)
+    for i in 0..f.toks.len() {
+        if text(f, i) != "fn" { continue }
+        let k: u64 = i + 1u64
+        let dots: u64 = 0u64
+        while text(f, k + 1u64) == "." {
+            k += 2u64
+            dots += 1u64
+        }
+        if dots == 0u64 { continue }
+        let open: u64 = k + 1u64
+        while open < f.toks.len() && text(f, open) != "(" && !first(f, open) {
+            open += 1u64
+        }
+        if text(f, open) != "(" { continue }
+        let name: str = text(f, k).clone()
+        if text(f, open + 1u64) == "mut" {
+            muts.insert(move name)
+        } else {
+            others.insert(move name)
+        }
+    }
+}
+
+/// Checks one file. `methods` names the methods that always write through their receiver:
+/// those `method_names` put in `muts` and never in `others`, over every file being checked.
+pub fn check(src: str, strict: bool, methods: Set<str>) -> Vec<Finding> {
+    let f: File = read_file(src)
+    for i in 0..f.toks.len() {
+        if methods.contains(text(f, i)) { f.methods.insert(text(f, i).clone()) }
+    }
     let out: Vec<Finding> = []
     for i in 0..f.toks.len() {
         let t: str = text(f, i)

@@ -10,6 +10,9 @@ fn mks() -> S { S { n: 0, v: [] } }
 @derive(Copy)
 struct P { n: u64 }
 
+fn S.peek(s: S) -> u64 { s.n }
+fn S.twin(s: S) -> S { S { n: s.n, v: [] } }
+
 fn scalar_copy(h: H) -> u64 {
     let n = h.s.n
     n += 1
@@ -26,6 +29,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     fill(mut { a })
     fill(mut (b))
     bump(mut rows[0])
+    fill(mut ((a)))
     bump(mut h.s)
     if left {
         rows[0].v.push(1)
@@ -34,6 +38,16 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let pick = if left { 1u64 } else { 2u64 }           // literal branches copy nothing
     let made = if left { mks() } else { mks() }         // nor do fresh values
     made.n += pick
+
+    let cloned = (if left { rows[0] } else { rows[0] }).twin()
+    cloned.n = 7                                        // a method made a new value
+    let lists: Vec<Vec<u64>> = [[]]
+    let fresh = lists.get(5) ?? []                      // nothing but a fresh fallback
+    fresh.push(1)
+    let looped = loop { break 1u64 }                    // a number
+    looped += 1u64
+    let peeked = rows[0]                                // only a plain receiver
+    let at: u64 = peeked.peek()
 
     let r = rows[0]                                     // only read
     let seen: u64 = r.n
@@ -48,5 +62,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     k.n = 100
 
     let count: u64 = scalar_copy(h)
-    std.sys.Stdio.write_out("${a.len()} ${b.len()} ${rows[0].n} ${h.s.n} ${made.n} $seen $count ${note.is_empty()} ${ps[0].n}\n")?
+    std.sys.Stdio.write_out("${a.len()} ${b.len()} ${rows[0].n} ${h.s.n} ${made.n} $seen $count ${note.is_empty()} ${ps[0].n} ${cloned.n} ${fresh.len()} $looped $at\n")?
 }

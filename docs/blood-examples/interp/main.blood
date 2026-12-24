@@ -1,0 +1,65 @@
+/// `interp VARIANT [STEPS]` runs one variant and prints `variant steps instructions cycles
+/// checksum`. Compare variants by running them in turn several times.
+///
+///   blood build --release -o interp
+///   ./interp inline ; ./interp call ; ./interp table ; ./interp threaded
+///   ./interp table_param ; ./interp cfn ; ./interp call_auto ; ./interp loop4
+///   ./interp checked ; ./interp wrap ; ./interp vec_mask ; ./interp vec_hoist
+///   ./interp arr_mask ; ./interp ptr ; ./interp slice
+namespace interp
+
+extern service Map {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+fn regs() -> Cpu { Cpu { r: [1u32, 2u32, 3u32, 5u32, 7u32, 11u32, 13u32, 17u32, 19u32, 23u32, 29u32, 31u32, 37u32, 41u32, 43u32, 47u32], left: 0 } }
+
+fn one(name: str, steps: u64) needs { Perf, Map, Jump, OpAddr, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+    let code: Vec<u32> = program()
+    let c: Cpu = regs()
+    let h: Heap = Heap { ram: std.bytes.Bytes.zeroed(RAM).into_vec(), sum: 0, count: 0 }
+    let f: Flat = Flat { ram: [0u8; 65536], sum: 0, count: 0 }
+    let base: u64 = Map.mmap(0u64, RAM, 3i32, 34i32, -1i32, 0i64).to_u64()
+    let mask: u64 = 0xFFF8u64.black_box()
+    let ins: i32 = counter(INSTRUCTIONS)
+    let cyc: i32 = counter(CYCLES)
+    let i0: u64 = now(ins)
+    let c0: u64 = now(cyc)
+    match name {
+        "inline" => run_inline(mut c, code, steps),
+        "call" => run_call(mut c, code, steps),
+        "table" => run_table(mut c, code, steps),
+        "threaded" => {
+            for _ in 0u64..steps / 4096u64 { run_threaded(mut c, code, 4096u64) }
+        },
+        "table_param" => run_table_param(mut c, code, steps),
+        "cfn" => run_cfn(mut c, code, steps),
+        "call_auto" => run_call_auto(mut c, code, steps),
+        "loop4" => {
+            for _ in 0u64..steps / 4096u64 { run_loop4(mut c, code, 4096u64) }
+        },
+        "checked" => k_checked(mut h, steps, mask),
+        "wrap" => k_wrap(mut h, steps, mask),
+        "vec_mask" => k_vec_mask(mut h, steps),
+        "vec_hoist" => k_vec_hoist(mut h, steps),
+        "arr_mask" => k_arr_mask(mut f, steps),
+        "slice" => k_slice(mut h.ram.view_of_mut(), mut f, steps),
+        "ptr" => k_ptr(base, mut f, steps),
+        "deep" => run_threaded(mut c, code, steps),
+        _ => {},
+    }
+    let i1: u64 = now(ins)
+    let c1: u64 = now(cyc)
+    let sum: u32 = 0
+    for x in c.r { sum ^= x }
+    sum = sum ^ h.sum ^ f.sum
+    std.sys.Stdio.write_out("$name $steps ${i1 - i0} ${c1 - c0} $sum\n")?
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    let name: str = if args.len() > 0 { args[0].clone() } else { "inline".clone() }
+    let steps: u64 = 8388608
+    if args.len() > 1 { steps = std.num.parse_u64(args[1]) ?? steps }
+    provide { std.Unsafe } { provide { Perf, Map, Jump, OpAddr } { one(name, steps)? } }
+}

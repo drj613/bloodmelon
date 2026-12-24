@@ -1,0 +1,64 @@
+/// One flat machine state on the heap, worked on through `mut` sub-parts. A `--dev` build
+/// needs `ulimit -s unlimited`: the 4 MiB array is built on the stack before it is boxed. Shows that the
+/// parts are passed by address: a callee reports where its argument lives, and the copy and
+/// allocation counters stay flat.
+namespace split
+
+@repr(C)
+@derive(Copy)
+pub struct Cpu { r: [u32; 16], cycles: u64 }
+
+pub struct Nds { arm9: Cpu, arm7: Cpu, wram: [u8; 65536], ram: [u8; 4194304] }
+
+extern service Sys {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+    fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect";
+    /// Code that returns its first argument: the address a `mut` struct is passed as.
+    @indirect fn addr_of(fp: u64, mut cpu: Cpu) -> u64;
+}
+
+@inline(never)
+fn step(mut cpu: Cpu, mut ram: [u8; 4194304], k: u64) {
+    cpu.r[15] = cpu.r[15].wrapping_add(4u32)
+    cpu.cycles += 1u64
+    ram[k & 0x3F_FFFFu64] = cpu.r[15].to_u8()
+}
+
+@inline(never)
+fn both(mut n: Nds, steps: u64) {
+    for k in 0u64..steps {
+        step(mut n.arm9, mut n.ram, k)
+        step(mut n.arm7, mut n.ram, k + 1u64)
+    }
+}
+
+fn run(mut n: Nds, probe: u64) needs { Sys, std.sys.Stdio } fails { std.sys.IoError } {
+    let allocs: u64 = std.perf.heap_allocs()
+    let copies: u64 = std.perf.buffer_copies()
+    let a: u64 = Sys.addr_of(probe, mut n.arm9)
+    both(mut n, 1000000u64)
+    let b: u64 = Sys.addr_of(probe, mut n.arm9)
+    let c: u64 = Sys.addr_of(probe, mut n.arm7)
+    let new_allocs: u64 = std.perf.heap_allocs() - allocs
+    let new_copies: u64 = std.perf.buffer_copies() - copies
+    std.sys.Stdio.write_out("same address=${a == b} arm7-arm9=${c - a} size of Cpu=${std.mem.size_of<Cpu>()}\n")?
+    std.sys.Stdio.write_out("while running: allocs=$new_allocs buffer copies=$new_copies\n")?
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let zero: Cpu = Cpu { r: [0u32; 16], cycles: 0 }
+    let b: Box<Nds> = Box.new(Nds { arm9: zero, arm7: zero, wram: [0u8; 65536], ram: [0u8; 4194304] })
+    provide { std.Unsafe } {
+        provide { Sys } {
+            let page: u64 = Sys.mmap(0u64, 4096u64, 3i32, 34i32, -1i32, 0i64).to_u64()
+            // mov rax,rdi; ret
+            let w: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(page)
+            w.write(0xC3F8_8948u32)
+            let _ = Sys.mprotect(page, 4096u64, 5i32)
+            let s: [Nds] = b.view_of_mut()
+            run(mut s[0], page)?
+        }
+    }
+    let n = b.view()
+    std.sys.Stdio.write_out("arm9 cycles=${n.arm9.cycles} arm7 pc=${n.arm7.r[15]} ram3=${n.ram[3]}\n")?
+}
