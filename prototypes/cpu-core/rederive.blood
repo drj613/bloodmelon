@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Everything the core derives from the registers and keeps, built again. Between slices,
+/// this must change no result: a place that changes a mapping and forgets to invalidate is
+/// then corrected here, and a replay that differs shows it.
+///
+/// Not derived, and left alone: the shared WRAM mapping and the ARM9's direct code memory
+/// and code time, which the original keeps from the last write or jump even when the
+/// registers have moved on (after a state load, for one).
+namespace cpu;
+
+@overflow(wrap)
+pub fn rederive(mut c9: Cpu, mut c7: Cpu, mut m: Mem) {
+    // the TCM windows (and with them the translation cache)
+    update_dtcm(mut m)
+    update_itcm(mut m)
+    // the bus times, then the protection runs and maps and the per-page times; a run value
+    // no page has makes every page be written again
+    init_timings(mut m)
+    set_gba_timings(mut m)
+    update_wifi_timings(mut m)
+    let none: Runs = Runs {}
+    none.val[0u64] = 0xFFFF_FFFFu32
+    m.runs = none.clone()
+    update_pu_regions(mut m, true)
+    m.exec_ok = 0u32
+    c9.user_map = (c9.cpsr & 0x1Fu32) == 0x10u32
+    c9.tag = if c9.user_map { 3u32 } else { 1u32 }
+    // the ARM7's code times
+    set_code7(mut m, m.code7_index, m.code7_thumb)
+    // the fetch window and the hook maps
+    set_window(mut c9, m)
+    hooks_changed(mut c9)
+    hooks_changed(mut c7)
+    tlb_flush(mut m)
+}
+
+/// Rederives after about one slice in `m.rederive_every`, chosen by `m.rederive_rng`.
+@overflow(wrap)
+pub fn maybe_rederive(mut c9: Cpu, mut c7: Cpu, mut m: Mem) {
+    if m.rederive_every == 0u64 { return }
+    m.rederive_rng = m.rederive_rng * 6364136223846793005u64 + 1442695040888963407u64
+    if (m.rederive_rng >> 32u64) % m.rederive_every != 0u64 { return }
+    // the rebuild itself is not a change of mapping
+    let dtcm: u64 = m.changes_dtcm
+    let itcm: u64 = m.changes_itcm
+    let pu: u64 = m.changes_pu
+    let wram: u64 = m.changes_wram
+    rederive(mut c9, mut c7, mut m)
+    m.changes_dtcm = dtcm
+    m.changes_itcm = itcm
+    m.changes_pu = pu
+    m.changes_wram = wram
+    m.rederived += 1u64
+}

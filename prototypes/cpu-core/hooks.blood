@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Execute hooks: stop before the instruction at a hooked address runs.
+///
+/// While no hook exists the interpreter runs as it is. `run_slice` chooses, once a slice,
+/// between the plain loop and a second copy of it (`execute9h`, `execute7h`, made by
+/// hooks.py) that looks up the address of the next instruction in a byte map before running
+/// it. Both loops run the same instruction handlers.
+namespace cpu;
+
+pub const MAX_HOOKS: u32 = 128
+
+/// One byte per halfword address, modulo 8 KiB; the list settles what the map cannot.
+pub const HOOK_SLOTS: u32 = 4096
+
+/// Why `run_slice` returned.
+pub enum Stop {
+    /// The slice is over, or the CPU halted.
+    Slice,
+    /// The instruction at `pc` is next and has not run. `ran` is false when its condition
+    /// fails: it was fetched, and resuming will skip it.
+    Hook { pc: u32, ran: bool },
+}
+
+/// Runs the CPU to `c.target`, or to the next hooked instruction. Call again to resume.
+pub fn run_slice(mut c: Cpu, mut m: Mem) -> Stop {
+    c.stopped = 0u32
+    if c.hook_n == 0u32 {
+        if c.num == 0u32 { execute9(mut c, mut m) } else { execute7(mut c, mut m) }
+    } else {
+        if c.num == 0u32 { execute9h(mut c, mut m) } else { execute7h(mut c, mut m) }
+    }
+    if c.stopped != 0u32 { Stop.Hook { pc: c.stop_pc, ran: c.stop_ran } } else { Stop.Slice }
+}
+
+/// Hooks the instruction at `addr`. False when the list is full.
+pub fn add_hook(mut c: Cpu, addr: u32) -> bool {
+    let a: u32 = addr & ~1u32
+    let i: u32 = hook_from(c, a)
+    if i < c.hook_n && c.hook_at[i.to_u64()] == a { return true }
+    if c.hook_n >= MAX_HOOKS { return false }
+    let j: u32 = c.hook_n
+    while j > i {
+        c.hook_at[j.to_u64()] = c.hook_at[(j - 1u32).to_u64()]
+        j -= 1u32
+    }
+    c.hook_at[i.to_u64()] = a
+    c.hook_n += 1u32
+    hooks_changed(mut c)
+    true
+}
+
+pub fn remove_hook(mut c: Cpu, addr: u32) {
+    let a: u32 = addr & ~1u32
+    let i: u32 = hook_from(c, a)
+    if i >= c.hook_n || c.hook_at[i.to_u64()] != a { return }
+    c.hook_n -= 1u32
+    while i < c.hook_n {
+        c.hook_at[i.to_u64()] = c.hook_at[(i + 1u32).to_u64()]
+        i += 1u32
+    }
+    hooks_changed(mut c)
+}
+
+/// Builds the map from the list.
+pub fn hooks_changed(mut c: Cpu) {
+    for k in 0u64..4096u64 { c.hook_map[k] = 0u8 }
+    for i in 0u32..c.hook_n {
+        let slot: u64 = hook_slot(c.hook_at[i.to_u64()])
+        c.hook_map[slot] = 1u8
+    }
+}
+
+@inline(always)
+pub fn hook_slot(pc: u32) -> u64 { ((pc >> 1u32) & (HOOK_SLOTS - 1u32)).to_u64() }
+
+/// The index of the first hook at or after `addr`; `hook_n` when there is none.
+@overflow(wrap)
+fn hook_from(c: Cpu, addr: u32) -> u32 {
+    let lo: u32 = 0u32
+    let hi: u32 = c.hook_n
+    while lo < hi {
+        let mid: u32 = (lo + hi) >> 1u32
+        if c.hook_at[mid.to_u64()] < addr { lo = mid + 1u32 } else { hi = mid }
+    }
+    lo
+}
+
+/// The map marks the next instruction, at `pc`: true to stop before it.
+@cold
+pub fn hook_check(mut c: Cpu, pc: u32) -> bool {
+    let i: u32 = hook_from(c, pc)
+    if i >= c.hook_n || c.hook_at[i.to_u64()] != pc { return false }
+    // `count` moves when the instruction runs, so a resume passes it once and no more
+    if c.skip_pc == pc && c.skip_count == c.count { return false }
+    c.skip_pc = pc
+    c.skip_count = c.count
+    c.stop_pc = pc
+    let cond: u32 = c.next0 >> 28u32
+    c.stop_ran = (c.cpsr & FLAG_T) != 0u32 || cond == 14u32 || check_cond(c.cpsr, cond)
+        || (c.num == 0u32 && (c.next0 & 0xFE00_0000u32) == 0xFA00_0000u32)
+    c.stopped = 1u32
+    true
+}
