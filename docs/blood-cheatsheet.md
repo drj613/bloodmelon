@@ -1,6 +1,6 @@
 # Blood cheat sheet for emulator code
 
-Blood 0.0.21 on Linux x86-64. Every claim comes from a program in
+Blood 0.0.21 on Linux x86-64, rerun with the same results on 0.0.22. Every claim comes from a program in
 [blood-examples/](blood-examples/) that was compiled and run, or is marked "read only"
 (taken from `blood guide` or the standard library source, not run).
 
@@ -18,7 +18,7 @@ The compiler accepts all of these and says nothing.
 | `x += f(mut x)` | What `f` wrote to `x` is lost. #1215 | Call first, then add |
 | `f(v, g(mut v))` | `f` sees `v` after `g` changed it. #917 | Bind `g`'s result first |
 | A local `Vec` or `Bytes` whose pointer C or generated code keeps | It is freed after its last Blood use, not at scope end. #717 | Keep it in a longer-lived struct, or use `mmap` |
-| Rebuild after moving two calls around | The old code can be linked. #2519. Deleting `.blood` does not help | `BLOOD_QUERY_V2_COLD=1 blood build ...` |
+| Rebuild after moving two calls around | The old code can be linked. #2519. Deleting `.blood` does not help, and the stale code can come from a build in another folder | `BLOOD_QUERY_V2_COLD=1 blood build ...` |
 
 `tools/blood-check` finds the first three. Run it on your code before you trust a test
 failure that looks impossible.
