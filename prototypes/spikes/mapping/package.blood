@@ -1,0 +1,8 @@
+Package {
+    name: "mapping"
+    entry: "mapping.main"
+    ffi: Ffi {
+        symbols: ["mmap", "munmap", "memfd_create", "ftruncate", "madvise", "memcpy", "open",
+                  "close", "usleep", "syscall", "read", "getpid", "map_*", "@indirect"]
+    }
+}

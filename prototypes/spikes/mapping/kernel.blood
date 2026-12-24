@@ -1,0 +1,87 @@
+/// The access loops, and the C-ABI functions that turn an (address, length) pair into a slice.
+namespace mapping
+
+pub const LEN: u64 = 4194304
+pub const PAGE: u64 = 4096
+pub const PAGES: u64 = 1024
+
+@repr(C)
+pub struct Acc {
+    sum: u32 = 0u32,
+    count: u64 = 0u64,
+}
+
+fn scatter(k: u64) -> u64 { k.wrapping_mul(0x9E37_79B1u64) }
+
+/// One load and one store per step: the same loop as docs/blood-examples/interp, over 4 MiB.
+@inline(never) @overflow(wrap)
+fn k_rw(mut ram: [u8], mut f: Acc, steps: u64) requires ram.len() == 4194304u64 {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0x3FFFF8u64
+        let v: u32 = std.bytes.load_u32_le(ram, at)
+        f.sum += v
+        f.count += 1u64
+        std.bytes.store_u32_le_slice(mut ram, at + 4u64, v + 1u32)
+    }
+}
+
+/// `k_rw` that also records which 4 KiB page each store touched.
+@inline(never) @overflow(wrap)
+fn k_mark(mut ram: [u8], mut dirty: [u8], mut f: Acc, steps: u64)
+    requires ram.len() == 4194304u64
+    requires dirty.len() == 1024u64
+{
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0x3FFFF8u64
+        let v: u32 = std.bytes.load_u32_le(ram, at)
+        f.sum += v
+        f.count += 1u64
+        std.bytes.store_u32_le_slice(mut ram, at + 4u64, v + 1u32)
+        dirty[((at + 4u64) >> 12u64) & 1023u64] = 1u8
+    }
+}
+
+/// Loads only.
+@inline(never) @overflow(wrap)
+fn k_ro(rom: [u8], mut f: Acc, steps: u64) requires rom.len() == 4194304u64 {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0x3FFFF8u64
+        f.sum += std.bytes.load_u32_le(rom, at)
+        f.count += 1u64
+    }
+}
+
+/// `k_rw` through raw pointers, for comparison.
+@inline(never) @overflow(wrap)
+fn k_raw(base: u64, mut f: Acc, steps: u64) needs { std.Unsafe } {
+    for k in 0u64..steps {
+        let at: u64 = scatter(k) & 0x3FFFF8u64
+        let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(base + at)
+        let v: u32 = p.read()
+        f.sum += v
+        f.count += 1u64
+        p.add(1u64).write(v + 1u32)
+    }
+}
+
+// A C-ABI function receives a slice as (pointer, length) and a `@repr(C)` value by pointer.
+// Calling one through `@indirect` is how mapped memory becomes a slice.
+
+@c_fn("map_rw")
+fn c_rw(mut ram: [u8], mut f: Acc, steps: u64) { k_rw(mut ram, mut f, steps) }
+
+@c_fn("map_mark")
+fn c_mark(mut ram: [u8], mut dirty: [u8], mut f: Acc, steps: u64) { k_mark(mut ram, mut dirty, mut f, steps) }
+
+@c_fn("map_ro_read")
+fn c_ro(rom: [u8], mut f: Acc, steps: u64) { k_ro(rom, mut f, steps) }
+
+extern service Addr {
+    @c_symbol("map_rw") fn rw() -> std.ffi.CFn<u64>;
+    @c_symbol("map_mark") fn mark() -> std.ffi.CFn<u64>;
+}
+
+extern service Call {
+    @indirect fn rw(fp: u64, addr: u64, len: u64, mut f: Acc, steps: u64);
+    @indirect fn mark(fp: u64, addr: u64, len: u64, daddr: u64, dlen: u64, mut f: Acc, steps: u64);
+}

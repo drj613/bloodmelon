@@ -1,0 +1,5 @@
+Package {
+    name: "hooks"
+    entry: "hooks.main"
+    ffi: Ffi { symbols: ["syscall", "read"] }
+}

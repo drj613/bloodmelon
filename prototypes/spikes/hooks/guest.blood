@@ -1,0 +1,127 @@
+/// A toy guest: two CPUs with their own code and a shared 64 KiB RAM. One function per opcode,
+/// reached through `match`, as the core will do it. `r[15]` is never written and stays 0.
+namespace hooks
+
+pub const CODE: u64 = 4096
+pub const RAM: u64 = 65536
+pub const SLICE: u64 = 64
+
+pub struct Cpu {
+    r: [u32; 16] = [0u32; 16],
+    pc: u64 = 0u64,
+    lr: u64 = 0u64,
+    left: u64 = 0u64,      // instructions still to run in this slice
+    slice: u64 = 0u64,
+    id: u32 = 0u32,
+    nexec: u32 = 0u32,     // exec hooks installed on this CPU
+    stop: u32 = 0u32,      // why the loop returned early
+    skip: u32 = 0u32,      // resuming from a breakpoint: do not fire it again
+}
+
+// Opcodes, in the top four bits.
+pub const ADD: u32 = 0u32
+pub const SUB: u32 = 1u32
+pub const AND: u32 = 2u32
+pub const XOR: u32 = 3u32
+pub const MUL: u32 = 4u32
+pub const ADDI: u32 = 5u32
+pub const LOAD: u32 = 6u32
+pub const STORE: u32 = 7u32
+pub const SKIP: u32 = 8u32
+pub const CALL: u32 = 9u32
+pub const RET: u32 = 10u32
+pub const JUMP: u32 = 11u32
+pub const ROT: u32 = 12u32
+pub const SHR: u32 = 13u32
+pub const NOT: u32 = 14u32
+pub const HOOK: u32 = 15u32   // only in a decoded table: a marked instruction
+
+fn d(i: u32) -> u64 { ((i >> 24u32) & 15u32).to_u64() }
+fn n(i: u32) -> u64 { ((i >> 20u32) & 15u32).to_u64() }
+fn m(i: u32) -> u64 { ((i >> 16u32) & 15u32).to_u64() }
+fn imm(i: u32) -> u32 { i & 0xFFFFu32 }
+
+/// Data address of a load or store: word aligned, in the lower half of RAM.
+@overflow(wrap)
+fn ea(c: Cpu, i: u32) -> u64 { (c.r[n(i)].wrapping_add(imm(i) * 4u32) & 0x7FFCu32).to_u64() }
+
+@inline(never) @overflow(wrap) fn h_add(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_add(c.r[m(i)]); c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_sub(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_sub(c.r[m(i)]); c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_and(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] & c.r[m(i)]; c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_xor(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] ^ c.r[m(i)]; c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_mul(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_mul(c.r[m(i)]); c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_addi(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].wrapping_add(imm(i)); c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_rot(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)].rotate_right(c.r[m(i)]); c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_shr(mut c: Cpu, i: u32) { c.r[d(i)] = c.r[n(i)] >> (imm(i) & 31u32); c.pc += 1u64 }
+@inline(never) @overflow(wrap) fn h_not(mut c: Cpu, i: u32) { c.r[d(i)] = ~c.r[n(i)]; c.pc += 1u64 }
+/// Skips one to four instructions when the masked bits of a register are all clear.
+@inline(never) @overflow(wrap) fn h_skip(mut c: Cpu, i: u32) {
+    c.pc += if (c.r[d(i)] & (imm(i) >> 8u32)) == 0u32 { 2u64 + (imm(i) & 3u32).to_u64() } else { 1u64 }
+}
+@inline(never) @overflow(wrap) fn h_call(mut c: Cpu, i: u32) { c.lr = c.pc + 1u64; c.pc = imm(i).to_u64() }
+@inline(never) fn h_ret(mut c: Cpu) { c.pc = c.lr }
+@inline(never) fn h_jump(mut c: Cpu, i: u32) { c.pc = imm(i).to_u64() }
+
+@inline(never) @overflow(wrap)
+fn h_load(mut c: Cpu, i: u32, ram: [u8]) requires ram.len() == 65536u64 {
+    c.r[d(i)] = std.bytes.load_u32_le(ram, ea(c, i))
+    c.pc += 1u64
+}
+
+fn rnd(mut s: u64) -> u32 {
+    s = (s ^ (s << 13u32)) & 0xFFFF_FFFF_FFFFu64
+    s = s ^ (s >> 7u32)
+    s = (s ^ (s << 17u32)) & 0xFFFF_FFFF_FFFFu64
+    (s >> 8u32 & 0xFFFF_FFFFu64).to_u32()
+}
+
+fn ins(op: u32, rd: u32, rn: u32, rm: u32, value: u32) -> u32 {
+    (op << 28u32) | (rd << 24u32) | (rn << 20u32) | (rm << 16u32) | (value & 0xFFFFu32)
+}
+
+/// One random instruction that falls through: about 1 in 8 stores and 1 in 8 loads.
+fn plain(mut s: u64) -> u32 {
+    let a: u32 = rnd(mut s)
+    let b: u32 = rnd(mut s)
+    let rd: u32 = a % 14u32       // r14 counts the inner loop
+    let rn: u32 = (a >> 8u32) % 16u32
+    let rm: u32 = (a >> 16u32) % 16u32
+    let pick: u32 = b % 16u32
+    let op: u32 = if pick < 2u32 { STORE } else if pick < 4u32 { LOAD } else if pick < 6u32 { ADD } else if pick < 7u32 { SUB }
+        else if pick < 8u32 { AND } else if pick < 10u32 { XOR } else if pick < 11u32 { MUL } else if pick < 13u32 { ADDI }
+        else if pick < 14u32 { ROT } else if pick < 15u32 { SHR } else { NOT }
+    ins(op, rd, rn, rm, b >> 8u32)
+}
+
+pub const MAIN_END: u64 = 511
+pub const HOT: u64 = 101            // the inner loop's store: about 1 in 17 of a CPU's instructions
+pub const SUBS: u64 = 1024          // eight subroutines of 33 instructions, 64 apart
+pub const COLD: u64 = 2048          // never executed
+pub const HOT_STORE: u64 = 0x100    // the word the inner loop stores to
+
+/// The main loop is instructions 0..511, with calls, short forward skips and one inner loop of
+/// ten instructions that runs 128 times.
+pub fn program(seed: u64) -> Vec<u32> {
+    let s: u64 = seed
+    let code: Vec<u32> = [ins(JUMP, 0u32, 0u32, 0u32, 0u32) for _ in 0u64..4096u64]
+    for k in 0u64..MAIN_END {
+        let pick: u32 = rnd(mut s) % 32u32
+        code[k] = if pick == 0u32 {
+            ins(CALL, 0u32, 0u32, 0u32, SUBS.to_u32() + (rnd(mut s) % 8u32) * 64u32)
+        } else if pick < 3u32 {
+            ins(SKIP, rnd(mut s) % 14u32, 0u32, 0u32, 0x100u32 | (rnd(mut s) % 4u32))
+        } else {
+            plain(mut s)
+        }
+    }
+    code[100u64] = ins(ADDI, 14u32, 14u32, 0u32, 1u32)
+    code[HOT] = ins(STORE, 1u32, 15u32, 0u32, (HOT_STORE / 4u64).to_u32())
+    for k in 102u64..108u64 { code[k] = plain(mut s) }
+    code[108u64] = ins(SKIP, 14u32, 0u32, 0u32, 127u32 << 8u32)   // out, every 128th time
+    code[109u64] = ins(JUMP, 0u32, 0u32, 0u32, 100u32)
+    for f in 0u64..8u64 {
+        for k in 0u64..32u64 { code[SUBS + f * 64u64 + k] = plain(mut s) }
+        code[SUBS + f * 64u64 + 32u64] = ins(RET, 0u32, 0u32, 0u32, 0u32)
+    }
+    code
+}

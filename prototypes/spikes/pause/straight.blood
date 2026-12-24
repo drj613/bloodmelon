@@ -1,0 +1,79 @@
+/// The run loop as one would write it with no thought for blocking:
+/// frame > slice > instruction > IO write > wireless call. A wireless call returns when it has
+/// happened. How it waits is up to the `Link`, so threads and stacks use this unchanged.
+namespace pause
+
+/// Traits are pure in Blood: a method cannot declare `needs`.
+pub trait Link {
+    fn call(mut l: Self, clock: u32, kind: u32, value: u32) -> u32;
+}
+
+/// No way to wait at all. Right only when nothing blocks (`NEVER`): the reference for what
+/// blocking support costs.
+pub struct PlainLink { id: u32, air: Vec<Air> }
+
+impl Link for PlainLink {
+    fn call(mut l: PlainLink, clock: u32, kind: u32, value: u32) -> u32 {
+        loop {
+            let v: u64 = serve(mut l.air[0u64], l.id, clock, kind, value)
+            if v != BLOCKED { break v.to_u32() }
+            // Under `PINGPONG` only: act as if the other console had run, without switching.
+            assert l.air[0u64].mode == PINGPONG
+            l.air[0u64].turn = l.id
+        }
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+fn frame_s<L: Link + ?Discard>(mut c: Console, mut link: L) {
+    for s in 0u32..SLICES {
+        slice_s(mut c, mut link, (c.frame * SLICES + s + 1u32) * SLICE)
+    }
+    c.frame += 1u32
+}
+
+@inline(never)
+fn slice_s<L: Link + ?Discard>(mut c: Console, mut link: L, end: u32) {
+    while c.clock < end { step_s(mut c, mut link) }
+}
+
+@inline(never)
+@overflow(wrap)
+fn step_s<L: Link + ?Discard>(mut c: Console, mut link: L) {
+    let i: u32 = c.code[(c.pc & 1023u32).to_u64()]
+    c.pc += 1u32
+    if op_of(i) == 8u32 {
+        io_write_s(mut c, mut link, i)
+        c.clock += 3u32
+    } else {
+        c.clock += cost_of(i)
+        alu(mut c, i)
+    }
+}
+
+@inline(never)
+fn io_write_s<L: Link + ?Discard>(mut c: Console, mut link: L, i: u32) {
+    let reg: u64 = ((i >> 8u32) & 7u32).to_u64()
+    let value: u32 = c.r[(i & 7u32).to_u64()]
+    c.io[reg] = value
+    if reg == 7u64 { wireless_s(mut c, mut link, value) }
+}
+
+@inline(never)
+@overflow(wrap)
+fn wireless_s<L: Link + ?Discard>(mut c: Console, mut link: L, value: u32) {
+    if c.id == 0u32 {
+        // Host: send a command, wait for the reply.
+        let _ = link.call(c.clock, SEND_CMD, value)
+        let reply: u32 = link.call(c.clock, RECV_REPLY, 0u32)
+        c.r[7u64] = c.r[7u64] ^ reply
+    } else {
+        // Client: look for a command, answer it.
+        let cmd: u32 = link.call(c.clock, POLL_CMD, 0u32)
+        if cmd != NONE {
+            let _ = link.call(c.clock, SEND_REPLY, cmd * 3u32 + 1u32)
+            c.r[6u64] = c.r[6u64] + cmd
+        }
+    }
+}

@@ -1,0 +1,71 @@
+/// Mapping calls and the instruction counter. Linux x86-64.
+namespace mapping
+
+shareable extern service Sys {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create";
+    fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate";
+    fn madvise(addr: u64, len: u64, advice: i32) -> i32 = "madvise";
+    fn memcpy(to: u64, from: u64, n: u64) -> u64 = "memcpy";
+    fn close(fd: i32) -> i32 = "close";
+    fn usleep(us: u32) -> i32 = "usleep";
+    fn getpid() -> i32 = "getpid";
+}
+
+extern service Perf {
+    fn open(nr: i64, @ptr attr: [u64], pid: i32, cpu: i32, group: i32, flags: u64) -> i64 = "syscall";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+}
+
+const RW: i32 = 3
+const SHARED: i32 = 1
+const PRIVATE: i32 = 2
+const PRIVATE_FIXED: i32 = 18      // MAP_PRIVATE | MAP_FIXED
+const PRIVATE_ANON: i32 = 34
+const DONTNEED: i32 = 4
+
+/// Instructions retired in user space by this thread.
+fn counter() -> i32 needs { Perf } {
+    let attr: [u64; 16] = [0u64; 16]
+    attr[0] = 128u64 << 32u64                    // type = hardware, size = 128
+    attr[1] = 1u64                               // instructions
+    attr[5] = (1u64 << 5u64) | (1u64 << 6u64)    // user space only
+    let fd: i32 = Perf.open(298i64, attr, 0i32, -1i32, -1i32, 0u64).to_i32()
+    assert fd >= 0i32
+    fd
+}
+
+fn now(fd: i32) -> u64 needs { Perf } {
+    let v: [u64; 1] = [0u64]
+    let _ = Perf.read(fd, mut v, 8u64)
+    v[0]
+}
+
+fn map(flags: i32, fd: i32) -> u64 needs { Sys } {
+    let at: i64 = Sys.mmap(0u64, LEN, RW, flags, fd, 0i64)
+    assert at > 0i64
+    at.to_u64()
+}
+
+fn unmap(at: u64) needs { Sys } { assert Sys.munmap(at, LEN) == 0i32 }
+
+/// An anonymous file of `LEN` bytes holding a copy of the memory at `from`.
+fn freeze(from: u64) -> i32 needs { Sys } {
+    let fd: i32 = Sys.memfd_create(c"base", 0u32)
+    assert fd >= 0i32
+    assert Sys.ftruncate(fd, LEN.to_i64()) == 0i32
+    let w: u64 = map(SHARED, fd)
+    let _ = Sys.memcpy(w, from, LEN)
+    unmap(w)
+    fd
+}
+
+fn peek(at: u64) -> u8 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(at).read() }
+fn poke(at: u64, v: u8) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(at).write(v) }
+
+/// Writes a byte pattern so no page is zero.
+fn fill(at: u64, len: u64, seed: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw<u64>(at)
+    for k in 0u64..len / 8u64 { p.add(k).write((k + seed).wrapping_mul(0x9E37_79B9_7F4A_7C15u64)) }
+}

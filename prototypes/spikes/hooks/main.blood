@@ -1,0 +1,273 @@
+/// `hooks VARIANT SCENE`: run one variant with one set of hooks; print instructions retired,
+/// time, and what was logged. `ref` is the plain implementation the others must agree with.
+///   VARIANT: ref base exec-flag exec-byte exec-mark watch-flag watch-page watch-table
+///            two-loops both
+///   SCENE:   none cold1 cold100 hot break calls until   (exec hooks)
+///            wcold1 wcold100 whot wpage                  (watchpoints)
+///            busy                                        (break, calls and whot together)
+namespace hooks
+
+extern service Perf {
+    fn open(nr: i64, @ptr attr: [u64], pid: i32, cpu: i32, group: i32, flags: u64) -> i64 = "syscall";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+}
+
+const SLICES: u64 = 32768
+
+struct Hook { cpu: u32, pc: u64, kind: u8 }
+
+/// One CPU with its code, the decoded copy that marked hooks patch, and its byte per address.
+struct Side {
+    c: Cpu,
+    code: Vec<u32>,
+    dec: Vec<u32>,
+    marks: Vec<u8>,
+}
+
+struct Machine {
+    a: Side,
+    b: Side,
+    ram: Vec<u8>,
+    w: Watch,
+    l: Log,
+    hooks: Vec<Hook>,       // the same hooks again, as lists, for the reference
+    watched: Vec<u64>,
+    stops: u64,
+}
+
+fn side(id: u32, seed: u64) -> Side {
+    let code: Vec<u32> = program(seed)
+    let dec: Vec<u32> = code.clone()
+    Side { c: Cpu { id }, code, dec, marks: std.bytes.Bytes.zeroed(CODE).into_vec() }
+}
+
+fn hook_side(mut s: Side, pc: u64, kind: u8) {
+    assert s.marks[pc] == 0u8
+    s.marks[pc] = kind
+    s.dec[pc] = (HOOK << 28u32) | (s.code[pc] & 0x0FFF_FFFFu32)
+    s.c.nexec += 1u32
+}
+
+fn hook(mut m: Machine, cpu: u32, pc: u64, kind: u8) {
+    if cpu == 0u32 { hook_side(mut m.a, pc, kind) } else { hook_side(mut m.b, pc, kind) }
+    m.hooks.push(Hook { cpu, pc, kind })
+}
+
+fn watch(mut m: Machine, at: u64) {
+    m.w.words[at >> 2u64] = 1u8
+    m.w.pages[at >> 8u64] = 1u8
+    m.w.table[at >> 8u64] = 1u8
+    m.w.n += 1u32
+    m.watched.push(at)
+}
+
+fn scene(name: str) -> Machine {
+    let m: Machine = Machine {
+        a: side(0u32, 0x1234_5678_9ABCu64),
+        b: side(1u32, 0x0FED_CBA9_8765u64),
+        ram: std.bytes.Bytes.zeroed(RAM).into_vec(),
+        w: Watch {},
+        l: Log {},
+        hooks: [],
+        watched: [],
+        stops: 0u64,
+    }
+    match name {
+        "none" => {},
+        "cold1" => hook(mut m, 0u32, COLD, BREAK),
+        "cold100" => for k in 0u64..50u64 {
+            hook(mut m, 0u32, COLD + k * 3u64, BREAK)
+            hook(mut m, 1u32, COLD + k * 3u64, BREAK)
+        },
+        "hot" => hook(mut m, 0u32, HOT, TRACE),
+        "break" => hook(mut m, 0u32, HOT, BREAK),
+        "calls" => for f in 0u64..8u64 {
+            hook(mut m, 0u32, SUBS + f * 64u64, TRACE)
+            hook(mut m, 1u32, SUBS + f * 64u64, TRACE)
+        },
+        "until" => {
+            hook(mut m, 0u32, SUBS + 3u64 * 64u64 + 5u64, UNTIL)
+            hook(mut m, 1u32, 400u64, UNTIL)
+        },
+        "wcold1" => watch(mut m, 0xF000u64),
+        "wcold100" => for k in 0u64..100u64 { watch(mut m, 0x8000u64 + k * 260u64) },
+        "whot" => watch(mut m, HOT_STORE),
+        "wpage" => watch(mut m, HOT_STORE + 0xF0u64),
+        "busy" => {
+            hook(mut m, 0u32, HOT, BREAK)
+            for f in 0u64..8u64 { hook(mut m, 1u32, SUBS + f * 64u64, TRACE) }
+            hook(mut m, 1u32, 400u64, UNTIL)
+            watch(mut m, HOT_STORE)
+        },
+        _ => { assert false },
+    }
+    m
+}
+
+/// Takes out a `run until` hook once it has stopped.
+fn unhook(mut s: Side, mut hooks: Vec<Hook>) {
+    let pc: u64 = s.c.pc
+    s.marks[pc] = 0u8
+    s.dec[pc] = s.code[pc]
+    s.c.nexec -= 1u32
+    for k in 0u64..hooks.len() {
+        if hooks[k].cpu == s.c.id && hooks[k].pc == pc {
+            hooks[k].pc = CODE    // no instruction has this address
+            return ()
+        }
+    }
+    assert false
+}
+
+/// The obvious implementation: before every instruction search the list of hooks, after every
+/// store search the list of watched words. Shares only `record` and the instruction handlers.
+@inline(never) @overflow(wrap)
+fn l_ref(mut c: Cpu, code: [u32], mut ram: [u8], hooks: Vec<Hook>, watched: Vec<u64>, mut l: Log)
+    requires code.len() == 4096u64 requires ram.len() == 65536u64
+{
+    while c.left != 0u64 {
+        for k in 0u64..hooks.len() {
+            if hooks[k].cpu == c.id && hooks[k].pc == c.pc {
+                if c.skip != 0u32 {
+                    c.skip = 0u32
+                } else {
+                    record(mut l, c, hooks[k].kind.to_u64(), 0u64, 0u64)
+                    if hooks[k].kind != TRACE {
+                        c.stop = STOPPED
+                        return ()
+                    }
+                }
+            }
+        }
+        let i: u32 = code[c.pc & 4095u64]
+        match i >> 28u32 {
+            ADD => h_add(mut c, i),
+            SUB => h_sub(mut c, i),
+            AND => h_and(mut c, i),
+            XOR => h_xor(mut c, i),
+            MUL => h_mul(mut c, i),
+            ADDI => h_addi(mut c, i),
+            ROT => h_rot(mut c, i),
+            SHR => h_shr(mut c, i),
+            NOT => h_not(mut c, i),
+            SKIP => h_skip(mut c, i),
+            CALL => h_call(mut c, i),
+            JUMP => h_jump(mut c, i),
+            LOAD => h_load(mut c, i, ram),
+            STORE => {
+                let at: u64 = ea(c, i)
+                let old: u32 = std.bytes.load_u32_le(ram, at)
+                let pc: u64 = c.pc
+                s_plain(mut c, i, mut ram)
+                for k in 0u64..watched.len() {
+                    if watched[k] == at {
+                        let writer: u64 = c.pc
+                        c.pc = pc
+                        record(mut l, c, 100u64 + at, old.to_u64(), std.bytes.load_u32_le(ram, at).to_u64())
+                        c.pc = writer
+                    }
+                }
+            },
+            RET => h_ret(mut c),
+            _ => { assert false },
+        }
+        c.left -= 1u64
+    }
+}
+
+fn go(variant: str, mut s: Side, mut ram: [u8], w: Watch, mut l: Log, hooks: Vec<Hook>, watched: Vec<u64>)
+    requires ram.len() == 65536u64
+{
+    let code: [u32] = s.code.view_of()
+    let dec: [u32] = s.dec.view_of()
+    let marks: [u8] = s.marks.view_of()
+    match variant {
+        "ref" => l_ref(mut s.c, code, mut ram, hooks, watched, mut l),
+        "base" => l_base(mut s.c, code, dec, marks, mut ram, w, mut l),
+        "exec-flag" => l_exec_flag(mut s.c, code, dec, marks, mut ram, w, mut l),
+        "exec-byte" => l_exec_byte(mut s.c, code, dec, marks, mut ram, w, mut l),
+        "exec-mark" => l_exec_mark(mut s.c, code, dec, marks, mut ram, w, mut l),
+        "watch-flag" => l_watch_flag(mut s.c, code, dec, marks, mut ram, w, mut l),
+        "watch-page" => l_watch_page(mut s.c, code, dec, marks, mut ram, w, mut l),
+        "watch-table" => l_watch_table(mut s.c, code, dec, marks, mut ram, w, mut l),
+        "two-loops" => {
+            // Chosen for each slice and each CPU.
+            if s.c.nexec == 0u32 && w.n == 0u32 {
+                l_base(mut s.c, code, dec, marks, mut ram, w, mut l)
+            } else {
+                l_hooked(mut s.c, code, dec, marks, mut ram, w, mut l)
+            }
+        },
+        "both" => l_both(mut s.c, code, dec, marks, mut ram, w, mut l),
+        _ => { assert false },
+    }
+}
+
+/// One slice of one CPU, resuming after every stop.
+fn turn(variant: str, mut s: Side, mut ram: [u8], w: Watch, mut l: Log, mut hooks: Vec<Hook>,
+        watched: Vec<u64>, slice: u64) -> u64
+    requires ram.len() == 65536u64
+{
+    let stops: u64 = 0
+    s.c.left = SLICE
+    s.c.slice = slice
+    loop {
+        go(variant, mut s, mut ram, w, mut l, hooks, watched)
+        if s.c.stop == 0u32 { break }
+        s.c.stop = 0u32
+        stops += 1u64
+        if s.marks[s.c.pc] == UNTIL { unhook(mut s, mut hooks) } else { s.c.skip = 1u32 }
+    }
+    stops
+}
+
+@inline(never)
+fn run(variant: str, mut m: Machine) {
+    for slice in 0u64..SLICES {
+        m.stops += turn(variant, mut m.a, mut m.ram.view_of_mut(), m.w, mut m.l, mut m.hooks, m.watched, slice)
+        m.stops += turn(variant, mut m.b, mut m.ram.view_of_mut(), m.w, mut m.l, mut m.hooks, m.watched, slice)
+    }
+}
+
+/// Registers and RAM at the end.
+@overflow(wrap)
+fn state(m: Machine) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    for k in 0u64..16u64 {
+        h = (h ^ m.a.c.r[k].to_u64()) * 0x0000_0100_0000_01B3u64
+        h = (h ^ m.b.c.r[k].to_u64()) * 0x0000_0100_0000_01B3u64
+    }
+    h = (h ^ (m.a.c.pc << 16u32) ^ m.b.c.pc) * 0x0000_0100_0000_01B3u64
+    for k in 0u64..m.ram.len() { h = (h ^ m.ram[k].to_u64()) * 0x0000_0100_0000_01B3u64 }
+    h
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() < 2u64 {
+        std.sys.Stdio.write_out("usage: hooks VARIANT SCENE\n")?
+        return ()
+    }
+    let variant: str = args[0u64]
+    let name: str = args[1u64]
+    provide { std.Unsafe } {
+        provide { Perf } {
+            let attr: [u64; 16] = [0u64; 16]
+            attr[0] = 128u64 << 32u64
+            attr[1] = 1u64
+            attr[5] = (1u64 << 5u64) | (1u64 << 6u64)    // instructions, user space only
+            let fd: i32 = Perf.open(298i64, attr, 0i32, -1i32, -1i32, 0u64).to_i32()
+            assert fd >= 0i32
+            let m: Machine = scene(name)
+            let count: [u64; 1] = [0u64]
+            let _ = Perf.read(fd, mut count, 8u64)
+            let before: u64 = count[0u64]
+            let t: std.time.Timer = std.time.Timer.start()
+            run(variant, mut m)
+            let ns: u64 = t.elapsed_ns()
+            let _ = Perf.read(fd, mut count, 8u64)
+            let guest: u64 = SLICES * SLICE * 2u64
+            std.sys.Stdio.write_out("$variant $name ins=${count[0u64] - before} guest=$guest ns=$ns hits=${m.l.n} stops=${m.stops} log=${m.l.hash} state=${state(m)}\n")?
+        }
+    }
+}

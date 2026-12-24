@@ -1,0 +1,257 @@
+/// `pause run VARIANT MODE FRAMES`      one run: counters, hashes, instructions, time
+/// `pause repeat VARIANT MODE FRAMES N` N runs, each compared with the first, entry by entry
+/// `pause save VARIANT FRAMES`          copy all state at every block and carry on from the copy
+/// `pause mem VARIANT`                  process memory before and after one linked run
+/// VARIANT: plain retry deferred threads stack ucontext free    MODE: linked pingpong flat never quiet
+namespace pause
+
+extern service Perf {
+    fn open(nr: i64, @ptr attr: [u64], pid: i32, cpu: i32, group: i32, flags: u64) -> i64 = "syscall";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+}
+
+/// Instructions retired in user space by this thread and the threads it starts.
+fn counter() -> i32 needs { Perf } {
+    let attr: [u64; 16] = [0u64; 16]
+    attr[0] = 128u64 << 32u64                                  // type = hardware, size = 128
+    attr[1] = 1u64                                             // instructions
+    attr[5] = (1u64 << 1u64) | (1u64 << 5u64) | (1u64 << 6u64) // inherit, user space only
+    Perf.open(298i64, attr, 0i32, -1i32, -1i32, 0u64).to_i32()
+}
+
+fn now(fd: i32) -> u64 needs { Perf } {
+    let v: [u64; 1] = [0u64]
+    let _ = Perf.read(fd, mut v, 8u64)
+    v[0]
+}
+
+@repr(C)
+pub struct Out {
+    calls: u64 = 0u64,
+    refusals: u64 = 0u64,
+    switches: u64 = 0u64,
+    nlog: u64 = 0u64,
+    log_hash: u64 = 0u64,
+    state: u64 = 0u64,
+    stack_used: u64 = 0u64,
+    snapshots: u64 = 0u64,
+    log: [u64; 4096] = [0u64; 4096],
+}
+
+fn finish(a: Air, c0: Console, c1: Console) -> Out {
+    Out {
+        calls: a.calls, refusals: a.refusals, switches: a.switches, nlog: a.nlog,
+        log_hash: a.hash, state: state_hash(c1, state_hash(c0, 0xCBF2_9CE4_8422_2325u64)),
+        log: a.log,
+    }
+}
+
+// ---- drivers for the run loops that need no second stack ----
+
+fn run_plain(mode: u32, frames: u32) -> Out {
+    let c0: Console = new_console(0u32, mode == QUIET)
+    let c1: Console = new_console(1u32, mode == QUIET)
+    let l0: PlainLink = PlainLink { id: 0, air: [new_air(mode, frames)] }
+    let l1: PlainLink = PlainLink { id: 1, air: [] }
+    loop (n: u64 = 0u64) {
+        // The air lives in whichever link ran last.
+        let holder: bool = l0.air.len() == 1u64
+        let p: u32 = if holder { pick(l0.air[0u64]) } else { pick(l1.air[0u64]) }
+        if p == 2u32 { break }
+        if p == 0u32 {
+            if !holder { l0.air = std.mem.take(mut l1.air) }
+            ran(mut l0.air[0u64], 0u32)
+            frame_s(mut c0, mut l0)
+            frame_end(mut l0.air[0u64], 0u32, c0.clock, c0.frame)
+        } else {
+            if holder { l1.air = std.mem.take(mut l0.air) }
+            ran(mut l1.air[0u64], 1u32)
+            frame_s(mut c1, mut l1)
+            frame_end(mut l1.air[0u64], 1u32, c1.clock, c1.frame)
+        }
+        continue(n.wrapping_add(1u64))
+    }
+    let air: Vec<Air> = std.mem.take(mut l0.air)
+    if air.len() == 0u64 { air = std.mem.take(mut l1.air) }
+    finish(air[0u64], c0, c1)
+}
+
+struct World { c0: Console, c1: Console, air: Air }
+
+fn turn_retry(mut c: Console, mut a: Air) {
+    if frame_r(mut c, mut a) { frame_end(mut a, c.id, c.clock, c.frame) }
+}
+
+fn turn_deferred(mut c: Console, mut a: Air) {
+    loop {
+        if c.pending != 0u32 && !service_d(mut c, mut a) { break }
+        if frame_d(mut c) {
+            frame_end(mut a, c.id, c.clock, c.frame)
+            break
+        }
+    }
+}
+
+/// Overwrites everything, so a later read of the original would change the result.
+fn poison(mut c: Console) {
+    c = new_console(c.id, false)
+    c.r = [0xDEADu32; 8]
+    c.frame = 1000u32
+}
+
+fn run_machine(deferred: bool, mode: u32, frames: u32, save: bool) -> Out {
+    let w: Vec<World> = [World { c0: new_console(0u32, mode == QUIET), c1: new_console(1u32, mode == QUIET), air: new_air(mode, frames) }]
+    let snapshots: u64 = 0
+    loop (n: u64 = 0u64) {
+        let p: u32 = pick(w[0u64].air)
+        if p == 2u32 { break }
+        ran(mut w[0u64].air, p)
+        let before: u64 = w[0u64].air.refusals
+        if p == 0u32 {
+            if deferred { turn_deferred(mut w[0u64].c0, mut w[0u64].air) } else { turn_retry(mut w[0u64].c0, mut w[0u64].air) }
+        } else {
+            if deferred { turn_deferred(mut w[0u64].c1, mut w[0u64].air) } else { turn_retry(mut w[0u64].c1, mut w[0u64].air) }
+        }
+        // A refusal means a console is now stopped inside a wireless handler.
+        if save && w[0u64].air.refusals != before {
+            let copy: World = World { c0: w[0u64].c0.clone(), c1: w[0u64].c1.clone(), air: w[0u64].air.clone() }
+            poison(mut w[0u64].c0)
+            poison(mut w[0u64].c1)
+            w[0u64].air = new_air(mode, frames)
+            w = [copy]
+            snapshots += 1u64
+        }
+        continue(n.wrapping_add(1u64))
+    }
+    let out: Out = finish(w[0u64].air, w[0u64].c0, w[0u64].c1)
+    out.snapshots = snapshots
+    out
+}
+
+/// Guest instructions of a `never` run, for turning totals into per-instruction figures.
+fn guest_count(frames: u32, quiet: bool) -> u64 {
+    let total: u64 = 0
+    let l: PlainLink = PlainLink { id: 0, air: [new_air(NEVER, frames)] }
+    for id in 0u32..2u32 {
+        let c: Console = new_console(id, quiet)
+        l.id = id
+        while c.frame < frames {
+            for s in 0u32..SLICES {
+                while c.clock < (c.frame * SLICES + s + 1u32) * SLICE {
+                    step_s(mut c, mut l)
+                    total += 1u64
+                }
+            }
+            c.frame += 1u32
+            frame_end(mut l.air[0u64], id, c.clock, c.frame)
+        }
+    }
+    total
+}
+
+fn run_once(variant: str, mode: u32, frames: u32, jitter: u32) -> Out needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, Mem, Uc, Go, Sched, Sym } {
+    match variant {
+        "plain" => run_plain(mode, frames),
+        "retry" => run_machine(false, mode, frames, false),
+        "deferred" => run_machine(true, mode, frames, false),
+        "threads" => run_threads(mode, frames, jitter),
+        "stack" => run_stacks(mode, frames, false),
+        "ucontext" => run_stacks(mode, frames, true),
+        "free" => run_free(frames, jitter),
+        _ => {
+            assert false
+            Out {}
+        },
+    }
+}
+
+fn mode_of(s: str) -> u32 {
+    if s == "pingpong" { PINGPONG } else if s == "never" { NEVER } else if s == "quiet" { QUIET } else if s == "flat" { FLAT } else { LINKED }
+}
+
+fn same_log(a: Out, b: Out) -> bool {
+    if a.nlog != b.nlog || a.log_hash != b.log_hash || a.state != b.state { return false }
+    for k in 0u64..4096u64 {
+        if a.log[k] != b.log[k] { return false }
+    }
+    true
+}
+
+fn cmd_run(variant: str, mode: str, frames: u32) needs { Perf, std.Unsafe, std.sys.Stdio, std.tasks.Tasks, Mem, Uc, Go, Sched, Sym, std.sys.Clock } fails { std.sys.IoError } {
+    let fd: i32 = counter()
+    assert fd >= 0i32
+    let i0: u64 = now(fd)
+    let t: std.time.Timer = std.time.Timer.start()
+    let o: Out = run_once(variant, mode_of(mode), frames, 0u32)
+    let ns: u64 = t.elapsed_ns()
+    let ins: u64 = now(fd) - i0
+    let guest: u64 = if mode == "never" || mode == "quiet" { guest_count(frames, mode == "quiet") } else { 0u64 }
+    std.sys.Stdio.write_out("$variant $mode frames=$frames calls=${o.calls} refusals=${o.refusals} switches=${o.switches} log=${o.log_hash} state=${o.state} ins=$ins ns=$ns guest=$guest stack=${o.stack_used}\n")?
+}
+
+fn cmd_repeat(variant: str, mode: str, frames: u32, runs: u32) needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, Mem, Uc, Go, Sched, Sym } fails { std.sys.IoError } {
+    let first: Out = run_once(variant, mode_of(mode), frames, if variant == "free" || variant == "threads" { 12345u32 } else { 0u32 })
+    let different: u64 = 0
+    let seen: Vec<u64> = [first.log_hash]
+    for k in 1u32..runs {
+        // A different pattern of delays on each run.
+        let jitter: u32 = if variant == "free" || variant == "threads" { next_rand(k.wrapping_mul(2654435761u32) | 1u32) } else { 0u32 }
+        let o: Out = run_once(variant, mode_of(mode), frames, jitter)
+        if !same_log(first, o) {
+            different += 1u64
+            if !seen.contains(o.log_hash) { seen.push(o.log_hash) }
+        }
+    }
+    std.sys.Stdio.write_out("$variant $mode frames=$frames runs=$runs entries=${first.nlog} different_from_first=$different distinct_logs=${seen.len()} log=${first.log_hash} state=${first.state}\n")?
+}
+
+fn cmd_save(variant: str, frames: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let deferred: bool = variant == "deferred"
+    let straight: Out = run_machine(deferred, LINKED, frames, false)
+    let saved: Out = run_machine(deferred, LINKED, frames, true)
+    std.sys.Stdio.write_out("$variant frames=$frames entries=${saved.nlog} copies_taken_while_blocked=${saved.snapshots} same_log_and_state=${same_log(straight, saved)}\n")?
+}
+
+fn status_line(name: str) -> str needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    for line in std.text.lines(text) {
+        if line.starts_with(name) { return line.clone() }
+    }
+    ""
+}
+
+/// Address space and resident memory before and after one linked run. Threads stay in Blood's
+/// pool afterwards, so theirs are still counted; the stack variants unmap their two 68 KiB
+/// stacks, so their figure is what `stack` in `run` says is used.
+fn cmd_mem(variant: str) needs { std.Unsafe, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, Mem, Uc, Go, Sched, Sym } fails { std.sys.IoError } {
+    for when in ["before", "after"] {
+        std.sys.Stdio.write_out("$variant $when: ${status_line("VmSize")}  ${status_line("VmRSS")}  ${status_line("Threads")}\n")?
+        if when == "before" { let _ = run_once(variant, LINKED, 4u32, 0u32) }
+    }
+}
+
+fn num(args: Vec<str>, k: u64, or: u32) -> u32 {
+    if args.len() <= k { return or }
+    (std.num.parse_u64(args[k]) ?? or.to_u64()).to_u32()
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() < 2u64 {
+        std.sys.Stdio.write_out("usage: pause run|repeat|save ...\n")?
+        return
+    }
+    provide { std.Unsafe } {
+        provide { Perf, Mem, Uc, Go, Sched, Sym } {
+            provide { std.tasks.PoolTasks } {
+                match args[0u64] {
+                    "run" => cmd_run(args[1u64], args[2u64], num(args, 3u64, 4u32))?,
+                    "repeat" => cmd_repeat(args[1u64], args[2u64], num(args, 3u64, 4u32), num(args, 4u64, 1000u32))?,
+                    "save" => cmd_save(args[1u64], num(args, 2u64, 4u32))?,
+                    "mem" => cmd_mem(args[1u64])?,
+                    _ => std.sys.Stdio.write_out("unknown command\n")?,
+                }
+            }
+        }
+    }
+}

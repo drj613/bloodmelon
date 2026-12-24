@@ -1,0 +1,110 @@
+/// The hooks themselves: what is installed, what a hit records, and the slow paths shared by
+/// every variant.
+namespace hooks
+
+pub const TRACE: u8 = 1u8    // record and carry on (call log)
+pub const BREAK: u8 = 2u8    // record and stop before the instruction
+pub const UNTIL: u8 = 3u8    // as BREAK, then the hook is removed (run until)
+
+/// Why a loop returned early.
+pub const STOPPED: u32 = 1u32
+
+pub struct Log { n: u64 = 0u64, hash: u64 = 0xCBF2_9CE4_8422_2325u64 }
+
+pub struct Watch {
+    n: u32 = 0u32,
+    words: [u8; 16384] = [0u8; 16384],   // 1 for each watched word of RAM
+    pages: [u8; 256] = [0u8; 256],       // 1 for each 256-byte page with a watched word
+    table: [u8; 256] = [0u8; 256],       // page table entry: 0 plain RAM, 1 take the slow path
+}
+
+fn mix(mut l: Log, v: u64) { l.hash = (l.hash ^ v).wrapping_mul(0x0000_0100_0000_01B3u64) }
+
+/// Records a hit with the exact point in time it happened at.
+@inline(never)
+fn record(mut l: Log, c: Cpu, what: u64, a: u64, b: u64) {
+    mix(mut l, what)
+    mix(mut l, c.id.to_u64())
+    mix(mut l, c.slice)
+    mix(mut l, c.left)
+    mix(mut l, c.pc)
+    mix(mut l, a)
+    mix(mut l, b)
+    l.n += 1u64
+}
+
+/// An instruction with a hook is about to run. True if it must not run yet.
+@inline(never)
+fn on_exec(mut c: Cpu, mut l: Log, kind: u8) -> bool {
+    if c.skip != 0u32 {
+        c.skip = 0u32
+        return false
+    }
+    record(mut l, c, kind.to_u64(), 0u64, 0u64)
+    if kind == TRACE { return false }
+    c.stop = STOPPED
+    true
+}
+
+/// A store to a word that may be watched.
+@inline(never)
+fn on_store(mut l: Log, c: Cpu, w: Watch, at: u64, old: u32, new: u32) {
+    if w.words[(at >> 2u64) & 16383u64] != 0u8 {
+        record(mut l, c, 100u64 + at, old.to_u64(), new.to_u64())
+    }
+}
+
+// The four ways of storing. In each, the plain path is written out in the handler and the slow
+// path is a call in tail position, so that the plain path needs no stack frame. With the call
+// anywhere else the handler cost 8 instructions more per store.
+
+@inline(never) @overflow(wrap)
+fn s_plain(mut c: Cpu, i: u32, mut ram: [u8]) requires ram.len() == 65536u64 {
+    std.bytes.store_u32_le_slice(mut ram, ea(c, i), c.r[d(i)])
+    c.pc += 1u64
+}
+
+/// One flag for "there are watchpoints", tested on every store.
+@inline(never) @overflow(wrap)
+fn s_flag(mut c: Cpu, i: u32, mut ram: [u8], w: Watch, mut l: Log) requires ram.len() == 65536u64 {
+    if w.n == 0u32 {
+        std.bytes.store_u32_le_slice(mut ram, ea(c, i), c.r[d(i)])
+        c.pc += 1u64
+    } else {
+        s_slow(mut c, i, mut ram, w, mut l)
+    }
+}
+
+/// A flag per page, tested on every store.
+@inline(never) @overflow(wrap)
+fn s_page(mut c: Cpu, i: u32, mut ram: [u8], w: Watch, mut l: Log) requires ram.len() == 65536u64 {
+    let at: u64 = ea(c, i)
+    if w.pages[(at >> 8u64) & 255u64] == 0u8 {
+        std.bytes.store_u32_le_slice(mut ram, at, c.r[d(i)])
+        c.pc += 1u64
+    } else {
+        s_slow(mut c, i, mut ram, w, mut l)
+    }
+}
+
+/// A core that already looks each store up in a page table (to tell RAM from I/O): a watched
+/// page is given the slow entry, and the plain path is the one it had anyway.
+@inline(never) @overflow(wrap)
+fn s_table(mut c: Cpu, i: u32, mut ram: [u8], w: Watch, mut l: Log) requires ram.len() == 65536u64 {
+    let at: u64 = ea(c, i)
+    if w.table[(at >> 8u64) & 255u64] == 0u8 {
+        std.bytes.store_u32_le_slice(mut ram, at, c.r[d(i)])
+        c.pc += 1u64
+    } else {
+        s_slow(mut c, i, mut ram, w, mut l)
+    }
+}
+
+/// Stores, then records the hit if the word is watched. The log is the same for every variant.
+@inline(never) @overflow(wrap)
+fn s_slow(mut c: Cpu, i: u32, mut ram: [u8], w: Watch, mut l: Log) requires ram.len() == 65536u64 {
+    let at: u64 = ea(c, i)
+    on_store(mut l, c, w, at, std.bytes.load_u32_le(ram, at), c.r[d(i)])
+    std.bytes.store_u32_le_slice(mut ram, at, c.r[d(i)])
+    c.pc += 1u64
+}

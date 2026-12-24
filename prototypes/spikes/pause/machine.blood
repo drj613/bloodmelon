@@ -1,0 +1,139 @@
+/// (a) Explicit state machines. Two forms.
+///
+/// `retry`: the wireless call answers "blocked", every caller returns it, and on resume the same
+/// instruction runs again. `phase` and `held` keep what the handler had done.
+///
+/// `deferred`: the IO write only notes that a wireless handler must run and ends the slice by
+/// pulling its end back to now. The slice loop has no new test; the handler runs outside it.
+namespace pause
+
+// ---- retry ----
+
+/// True when the frame finished, false when a call blocked.
+@inline(never)
+@overflow(wrap)
+fn frame_r(mut c: Console, mut a: Air) -> bool {
+    while c.slice < SLICES {
+        if !slice_r(mut c, mut a, (c.frame * SLICES + c.slice + 1u32) * SLICE) { return false }
+        c.slice += 1u32
+    }
+    c.slice = 0u32
+    c.frame += 1u32
+    true
+}
+
+@inline(never)
+fn slice_r(mut c: Console, mut a: Air, end: u32) -> bool {
+    while c.clock < end {
+        if !step_r(mut c, mut a) { return false }
+    }
+    true
+}
+
+@inline(never)
+@overflow(wrap)
+fn step_r(mut c: Console, mut a: Air) -> bool {
+    let i: u32 = c.code[(c.pc & 1023u32).to_u64()]
+    if op_of(i) == 8u32 {
+        // Nothing is committed until the write has gone through.
+        if !io_write_r(mut c, mut a, i) { return false }
+        c.pc += 1u32
+        c.clock += 3u32
+    } else {
+        c.pc += 1u32
+        c.clock += cost_of(i)
+        alu(mut c, i)
+    }
+    true
+}
+
+@inline(never)
+fn io_write_r(mut c: Console, mut a: Air, i: u32) -> bool {
+    let reg: u64 = ((i >> 8u32) & 7u32).to_u64()
+    let value: u32 = c.r[(i & 7u32).to_u64()]
+    c.io[reg] = value      // runs again on a retry, so it must be harmless twice
+    if reg == 7u64 { return wireless_r(mut c, mut a, c.clock, value) }
+    true
+}
+
+/// Also the body of the deferred handler.
+@inline(never)
+@overflow(wrap)
+fn wireless_r(mut c: Console, mut a: Air, clock: u32, value: u32) -> bool {
+    if c.id == 0u32 {
+        if c.phase == 0u32 {
+            if serve(mut a, c.id, clock, SEND_CMD, value) == BLOCKED { return false }
+            c.phase = 1u32
+        }
+        let reply: u64 = serve(mut a, c.id, clock, RECV_REPLY, 0u32)
+        if reply == BLOCKED { return false }
+        c.r[7u64] = c.r[7u64] ^ reply.to_u32()
+    } else {
+        if c.phase == 0u32 {
+            let cmd: u64 = serve(mut a, c.id, clock, POLL_CMD, 0u32)
+            if cmd == BLOCKED { return false }
+            if cmd.to_u32() == NONE { return true }
+            c.held = cmd.to_u32()
+            c.phase = 1u32
+        }
+        if serve(mut a, c.id, clock, SEND_REPLY, c.held * 3u32 + 1u32) == BLOCKED { return false }
+        c.r[6u64] = c.r[6u64] + c.held
+    }
+    c.phase = 0u32
+    true
+}
+
+// ---- deferred ----
+
+/// True when the frame finished, false when a wireless handler is pending.
+@inline(never)
+@overflow(wrap)
+fn frame_d(mut c: Console) -> bool {
+    while c.slice < SLICES {
+        c.slice_end = (c.frame * SLICES + c.slice + 1u32) * SLICE
+        slice_d(mut c)
+        if c.pending != 0u32 { return false }
+        c.slice += 1u32
+    }
+    c.slice = 0u32
+    c.frame += 1u32
+    true
+}
+
+@inline(never)
+fn slice_d(mut c: Console) {
+    while c.clock < c.slice_end { step_d(mut c) }
+}
+
+@inline(never)
+@overflow(wrap)
+fn step_d(mut c: Console) {
+    let i: u32 = c.code[(c.pc & 1023u32).to_u64()]
+    c.pc += 1u32
+    if op_of(i) == 8u32 {
+        io_write_d(mut c, i)
+        c.clock += 3u32
+    } else {
+        c.clock += cost_of(i)
+        alu(mut c, i)
+    }
+}
+
+@inline(never)
+fn io_write_d(mut c: Console, i: u32) {
+    let reg: u64 = ((i >> 8u32) & 7u32).to_u64()
+    let value: u32 = c.r[(i & 7u32).to_u64()]
+    c.io[reg] = value
+    if reg == 7u64 {
+        c.pending = 1u32
+        c.pend_clock = c.clock
+        c.slice_end = c.clock       // the slice loop stops after this instruction
+    }
+}
+
+/// Runs the pending handler. False when it blocked.
+fn service_d(mut c: Console, mut a: Air) -> bool {
+    if !wireless_r(mut c, mut a, c.pend_clock, c.io[7u64]) { return false }
+    c.pending = 0u32
+    true
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "pause"
+    entry: "pause.main"
+    ffi: Ffi { symbols: ["mmap", "mprotect", "munmap", "syscall", "read", "getcontext", "makecontext", "swapcontext", "pause_*", "@indirect"] }
+}

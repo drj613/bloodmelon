@@ -1,0 +1,297 @@
+/// (c) Stackful switching. Blood has no native fibres, so this goes through FFI, two ways: a
+/// 30-byte x86-64 switch written into an executable page, and glibc's `swapcontext`. The run
+/// loop is the straight one.
+///
+/// Soundness: Blood assumes a `mut` argument has no other user while the call runs. So the
+/// transport is never held across a switch. It lives in mapped memory and is reached only by an
+/// indirect call that takes its address, and each context owns its console.
+namespace pause
+
+shareable extern service Mem {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+    fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect";
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap";
+}
+
+shareable extern service Uc {
+    fn getcontext(ucp: u64) -> i32 = "getcontext";
+    fn makecontext(ucp: u64, func: u64, argc: i32, arg: u64) = "makecontext";
+    fn swapcontext(from: u64, to: u64) -> i32 = "swapcontext";
+}
+
+shareable extern service Go {
+    @indirect fn switch_(fp: u64, save: u64, load: u64, arg: u64);
+    @indirect fn serve_(fp: u64, air: u64, id: u32, clock: u32, kind: u32, value: u32) -> u64;
+    @indirect fn end_(fp: u64, air: u64, id: u32, clock: u32, frame: u32) -> u32;
+}
+
+extern service Sched {
+    @indirect fn pick_(fp: u64, air: u64) -> u32;
+    @indirect fn init_air_(fp: u64, air: u64, mode: u32, frames: u32);
+    @indirect fn init_ctx_(fp: u64, ctx: u64, id: u32, mode: u32);
+    @indirect fn finish_(fp: u64, air: u64, ctx0: u64, ctx1: u64, mut out: Out);
+}
+
+extern service Sym {
+    @c_symbol("pause_serve") fn serve() -> std.ffi.CFn<u64>;
+    @c_symbol("pause_end") fn end() -> std.ffi.CFn<u64>;
+    @c_symbol("pause_pick") fn pick() -> std.ffi.CFn<u64>;
+    @c_symbol("pause_init_air") fn init_air() -> std.ffi.CFn<u64>;
+    @c_symbol("pause_init_ctx") fn init_ctx() -> std.ffi.CFn<u64>;
+    @c_symbol("pause_finish") fn finish() -> std.ffi.CFn<u64>;
+    @c_symbol("pause_entry") fn entry() -> std.ffi.CFn<u64>;
+}
+
+@repr(C)
+pub struct Ctx {
+    switch_fp: u64,
+    serve_fp: u64,
+    end_fp: u64,
+    air: u64,
+    my_save: u64,      // where this context's stack pointer (or ucontext) is kept
+    sched_save: u64,
+    uc: u32,           // 1: swapcontext
+    frames: u32,
+    con: Console,
+}
+
+struct CoLink {
+    id: u32,
+    switch_fp: u64,
+    serve_fp: u64,
+    air: u64,
+    my_save: u64,
+    sched_save: u64,
+    uc: u32,
+}
+
+fn yield_to_scheduler(l: CoLink) needs { Go, Uc } {
+    if l.uc == 1u32 {
+        let _ = Uc.swapcontext(l.my_save, l.sched_save)
+    } else {
+        Go.switch_(l.switch_fp, l.my_save, l.sched_save, 0u64)
+    }
+}
+
+fn co_call(l: CoLink, clock: u32, kind: u32, value: u32) -> u32 needs { Go, Uc } {
+    loop {
+        let v: u64 = Go.serve_(l.serve_fp, l.air, l.id, clock, kind, value)
+        if v != BLOCKED { break v.to_u32() }
+        yield_to_scheduler(l)
+    }
+}
+
+// `straight.blood` again, calling `co_call`. It cannot be shared: Blood's trait methods take no
+// `needs`, and switching stacks goes through an extern service.
+
+@inline(never)
+@overflow(wrap)
+fn frame_c(mut c: Console, l: CoLink) needs { Go, Uc } {
+    for s in 0u32..SLICES {
+        slice_c(mut c, l, (c.frame * SLICES + s + 1u32) * SLICE)
+    }
+    c.frame += 1u32
+}
+
+@inline(never)
+fn slice_c(mut c: Console, l: CoLink, end: u32) needs { Go, Uc } {
+    while c.clock < end { step_c(mut c, l) }
+}
+
+@inline(never)
+@overflow(wrap)
+fn step_c(mut c: Console, l: CoLink) needs { Go, Uc } {
+    let i: u32 = c.code[(c.pc & 1023u32).to_u64()]
+    c.pc += 1u32
+    if op_of(i) == 8u32 {
+        io_write_c(mut c, l, i)
+        c.clock += 3u32
+    } else {
+        c.clock += cost_of(i)
+        alu(mut c, i)
+    }
+}
+
+@inline(never)
+fn io_write_c(mut c: Console, l: CoLink, i: u32) needs { Go, Uc } {
+    let reg: u64 = ((i >> 8u32) & 7u32).to_u64()
+    let value: u32 = c.r[(i & 7u32).to_u64()]
+    c.io[reg] = value
+    if reg == 7u64 { wireless_c(mut c, l, value) }
+}
+
+@inline(never)
+@overflow(wrap)
+fn wireless_c(mut c: Console, l: CoLink, value: u32) needs { Go, Uc } {
+    if c.id == 0u32 {
+        let _ = co_call(l, c.clock, SEND_CMD, value)
+        let reply: u32 = co_call(l, c.clock, RECV_REPLY, 0u32)
+        c.r[7u64] = c.r[7u64] ^ reply
+    } else {
+        let cmd: u32 = co_call(l, c.clock, POLL_CMD, 0u32)
+        if cmd != NONE {
+            let _ = co_call(l, c.clock, SEND_REPLY, cmd * 3u32 + 1u32)
+            c.r[6u64] = c.r[6u64] + cmd
+        }
+    }
+}
+
+@c_fn("pause_serve")
+fn c_serve(mut a: Air, id: u32, clock: u32, kind: u32, value: u32) -> u64 { serve(mut a, id, clock, kind, value) }
+
+/// Returns who runs next, without counting a switch: the scheduler does that.
+@c_fn("pause_end")
+fn c_end(mut a: Air, id: u32, clock: u32, frame: u32) -> u32 {
+    frame_end(mut a, id, clock, frame)
+    pick(a)
+}
+
+@c_fn("pause_pick")
+fn c_pick(mut a: Air) -> u32 {
+    let p: u32 = pick(a)
+    if p != 2u32 { ran(mut a, p) }
+    p
+}
+
+@c_fn("pause_init_air")
+fn c_init_air(mut a: Air, mode: u32, frames: u32) { a = new_air(mode, frames) }
+
+@c_fn("pause_init_ctx")
+fn c_init_ctx(mut x: Ctx, id: u32, mode: u32) { x.con = new_console(id, mode == QUIET) }
+
+@c_fn("pause_finish")
+fn c_finish(mut a: Air, mut x0: Ctx, mut x1: Ctx, mut out: Out) { out = finish(a, x0.con, x1.con) }
+
+/// The first and only thing a context runs. It must never return.
+@c_fn("pause_entry")
+fn c_entry(mut x: Ctx) {
+    let l: CoLink = CoLink {
+        id: x.con.id, switch_fp: x.switch_fp, serve_fp: x.serve_fp, air: x.air,
+        my_save: x.my_save, sched_save: x.sched_save, uc: x.uc,
+    }
+    provide { std.Unsafe } {
+        provide { Go, Uc } {
+            while x.con.frame < x.frames {
+                frame_c(mut x.con, l)
+                let next: u32 = Go.end_(x.end_fp, l.air, l.id, x.con.clock, x.con.frame)
+                if next != l.id { yield_to_scheduler(l) }
+            }
+            loop (n: u64 = 0u64) {
+                yield_to_scheduler(l)
+                continue(n.wrapping_add(1u64))
+                if n == 1u64 { break }
+            }
+        }
+    }
+}
+
+const STACK: u64 = 65536
+const GUARD: u64 = 4096
+
+fn map_rw(len: u64) -> u64 needs { Mem } {
+    let at: i64 = Mem.mmap(0u64, len, 3i32, 34i32, -1i32, 0i64)
+    assert at > 0i64
+    at.to_u64()
+}
+
+/// System V: push the callee-saved registers, store rsp, load the other, pop, return.
+fn make_switch() -> u64 needs { Mem, std.Unsafe } {
+    let code: [u8; 30] = [
+        0x55u8, 0x53u8, 0x41u8, 0x54u8, 0x41u8, 0x55u8, 0x41u8, 0x56u8, 0x41u8, 0x57u8,   // push x6
+        0x48u8, 0x89u8, 0x27u8,       // mov [rdi], rsp
+        0x48u8, 0x8Bu8, 0x26u8,       // mov rsp, [rsi]
+        0x48u8, 0x89u8, 0xD7u8,       // mov rdi, rdx
+        0x41u8, 0x5Fu8, 0x41u8, 0x5Eu8, 0x41u8, 0x5Du8, 0x41u8, 0x5Cu8, 0x5Bu8, 0x5Du8,   // pop x6
+        0xC3u8,                       // ret
+    ]
+    let page: u64 = map_rw(4096u64)
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(page)
+    for k in 0u64..30u64 { p.add(k).write(code[k]) }
+    assert Mem.mprotect(page, 4096u64, 5i32) == 0i32
+    page
+}
+
+/// A guard page below the stack, so overflow faults instead of writing elsewhere.
+fn make_stack() -> u64 needs { Mem } {
+    let base: u64 = map_rw(STACK + GUARD)
+    assert Mem.mprotect(base, GUARD, 0i32) == 0i32
+    base + GUARD
+}
+
+fn poke(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+fn peek(at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).read() }
+
+/// Makes context `id` ready to start in `pause_entry`.
+fn prepare(ctx: u64, stack: u64, uc: bool) needs { Sym, Mem, Uc, std.Unsafe } {
+    let entry: u64 = std.ffi.CFn.raw(Sym.entry())
+    // Field offsets of `Ctx`: my_save at 32, sched_save at 40.
+    let my_save: u64 = peek(ctx + 32u64)
+    if uc {
+        assert Uc.getcontext(my_save) == 0i32
+        poke(my_save + 8u64, 0u64)          // uc_link
+        poke(my_save + 16u64, stack)        // uc_stack.ss_sp
+        poke(my_save + 24u64, 0u64)         // uc_stack.ss_flags
+        poke(my_save + 32u64, STACK)        // uc_stack.ss_size
+        Uc.makecontext(my_save, entry, 1i32, ctx)
+    } else {
+        let top: u64 = stack + STACK
+        poke(top - 8u64, 0u64)
+        poke(top - 16u64, entry)            // the first `ret` goes here
+        for k in 3u64..9u64 { poke(top - k * 8u64, 0u64) }
+        poke(my_save, top - 64u64)
+    }
+}
+
+/// Bytes of a stack that were ever written, judged by the first non-zero word from the bottom.
+fn stack_used(stack: u64) -> u64 needs { std.Unsafe } {
+    for k in 0u64..STACK / 8u64 {
+        if peek(stack + k * 8u64) != 0u64 { return STACK - k * 8u64 }
+    }
+    0u64
+}
+
+fn run_stacks(mode: u32, frames: u32, uc: bool) -> Out needs { std.Unsafe, Mem, Uc, Go, Sched, Sym } {
+    let switch_fp: u64 = make_switch()
+    let air: u64 = map_rw(std.mem.size_of<Air>())
+    let ctxs: [u64; 2] = [map_rw(std.mem.size_of<Ctx>()), map_rw(std.mem.size_of<Ctx>())]
+    let stacks: [u64; 2] = [make_stack(), make_stack()]
+    let saves: u64 = map_rw(4096u64)          // three save slots, 1 KiB apart
+    let sched_save: u64 = saves
+    Sched.init_air_(std.ffi.CFn.raw(Sym.init_air()), air, mode, frames)
+    for k in 0u64..2u64 {
+        let x: u64 = ctxs[k]
+        poke(x, switch_fp)
+        poke(x + 8u64, std.ffi.CFn.raw(Sym.serve()))
+        poke(x + 16u64, std.ffi.CFn.raw(Sym.end()))
+        poke(x + 24u64, air)
+        poke(x + 32u64, saves + (k + 1u64) * 1024u64)
+        poke(x + 40u64, sched_save)
+        poke(x + 48u64, (frames.to_u64() << 32u64) | if uc { 1u64 } else { 0u64 })
+        Sched.init_ctx_(std.ffi.CFn.raw(Sym.init_ctx()), x, k.to_u32(), mode)
+        prepare(x, stacks[k], uc)
+    }
+    let pick_fp: u64 = std.ffi.CFn.raw(Sym.pick())
+    loop (n: u64 = 0u64) {
+        let p: u32 = Sched.pick_(pick_fp, air)
+        if p == 2u32 { break }
+        let x: u64 = ctxs[p.to_u64()]
+        let to: u64 = peek(x + 32u64)
+        if uc {
+            let _ = Uc.swapcontext(sched_save, to)
+        } else {
+            Go.switch_(switch_fp, sched_save, to, x)
+        }
+        continue(n.wrapping_add(1u64))
+    }
+    let out: Out = Out {}
+    Sched.finish_(std.ffi.CFn.raw(Sym.finish()), air, ctxs[0u64], ctxs[1u64], mut out)
+    out.stack_used = std.num.max(stack_used(stacks[0u64]), stack_used(stacks[1u64]))
+    for k in 0u64..2u64 {
+        let _ = Mem.munmap(stacks[k] - GUARD, STACK + GUARD)
+        let _ = Mem.munmap(ctxs[k], std.mem.size_of<Ctx>())
+    }
+    let _ = Mem.munmap(air, std.mem.size_of<Air>())
+    let _ = Mem.munmap(saves, 4096u64)
+    let _ = Mem.munmap(switch_fp, 4096u64)
+    out
+}

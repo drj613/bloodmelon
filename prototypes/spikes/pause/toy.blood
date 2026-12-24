@@ -1,0 +1,271 @@
+/// The toy machine every variant shares: two consoles, a transport between them, and the
+/// ordering rule. A console may make a transport call only when its (clock, id) is the smallest
+/// among the consoles that can run.
+namespace pause
+
+const CODE: u64 = 1024
+const SLICE: u32 = 96
+const SLICES: u32 = 8
+const LOGCAP: u64 = 4096
+
+// Ordering modes.
+const LINKED: u32 = 0      // the ordering rule above
+const PINGPONG: u32 = 1    // every call hands over to the other console: measures a switch
+const NEVER: u32 = 2       // no call ever blocks: measures what support for blocking costs
+const QUIET: u32 = 3       // as `NEVER`, with no wireless writes at all: the bare run loop
+const FLAT: u32 = 4        // as `PINGPONG`, but never refusing: the same work without the switches
+
+// Transport calls.
+const SEND_CMD: u32 = 1
+const RECV_REPLY: u32 = 2
+const POLL_CMD: u32 = 3
+const SEND_REPLY: u32 = 4
+
+const BLOCKED: u64 = 0x8000_0000_0000_0000
+const NONE: u32 = 0xFFFF_FFFF
+
+@repr(C)
+pub struct Console {
+    id: u32,
+    clock: u32,
+    pc: u32,
+    frame: u32,
+    slice: u32,       // used by the state-machine variants only
+    slice_end: u32,   // deferred variant only
+    phase: u32,       // state-machine variants: how far the wireless handler got
+    held: u32,        // state-machine variants: a local that lives across a suspend point
+    pending: u32,     // deferred variant: a wireless handler is waiting to be run
+    pend_clock: u32,  // deferred variant
+    r: [u32; 8],
+    io: [u32; 8],
+    ram: [u32; 256],
+    code: [u32; 1024],
+}
+
+@repr(C)
+pub struct Air {
+    mode: u32,
+    frames: u32,
+    waits: u32,       // the negative control: a host still waits for replies under `NEVER`
+    turn: u32,
+    clock: [u32; 2],
+    done: [u32; 2],
+    waiting: [u32; 2],
+    cmd: [u32; 16],
+    cmd_head: u32,
+    cmd_tail: u32,
+    rep: [u32; 16],
+    rep_head: u32,
+    rep_tail: u32,
+    calls: u64,
+    refusals: u64,
+    switches: u64,
+    last: u32,
+    nlog: u64,
+    hash: u64,
+    log: [u64; 4096],
+}
+
+fn new_console(id: u32, quiet: bool) -> Console {
+    let c: Console = Console {
+        id, clock: 0, pc: 0, frame: 0, slice: 0, slice_end: 0, phase: 0, held: 0, pending: 0,
+        pend_clock: 0,
+        r: [1u32, 2u32, 3u32, 5u32, 7u32, 11u32, 13u32, 17u32],
+        io: [0u32; 8],
+        ram: [0u32; 256],
+        code: [0u32; 1024],
+    }
+    fill(mut c)
+    if quiet {
+        // Point every wireless write at an ordinary register instead.
+        for k in 0u64..CODE {
+            if op_of(c.code[k]) == 8u32 && ((c.code[k] >> 8u32) & 7u32) == 7u32 { c.code[k] = c.code[k] & ~(1u32 << 8u32) }
+        }
+    }
+    c
+}
+
+/// A seeded program. About one instruction in `period` is a write to the wireless register.
+fn fill(mut c: Console) {
+    let x: u32 = 0x1234_5678u32 ^ (c.id.wrapping_mul(0x9E37_79B9u32))
+    let period: u32 = if c.id == 0u32 { 41u32 } else { 17u32 }
+    for k in 0u64..CODE {
+        x = next_rand(x)
+        let body: u32 = x & 0x00FF_FFFFu32
+        x = next_rand(x)
+        if x % period == 0u32 {
+            // IO write to register 7: the wireless one.
+            c.code[k] = 0x8000_0000u32 | (body & 0x00FF_F8FFu32) | (7u32 << 8u32)
+        } else {
+            c.code[k] = ((x >> 8u32) % 8u32) << 28u32 | body
+        }
+    }
+}
+
+@overflow(wrap)
+fn next_rand(x: u32) -> u32 {
+    let y: u32 = x ^ (x << 13u32)
+    y = y ^ (y >> 17u32)
+    y ^ (y << 5u32)
+}
+
+@inline
+fn op_of(i: u32) -> u32 { i >> 28u32 }
+
+@inline
+fn cost_of(i: u32) -> u32 {
+    let op: u32 = i >> 28u32
+    if op == 4u32 || op == 5u32 { 2u32 } else { 1u32 }
+}
+
+/// Every instruction that is not an IO write (op 8). Never inlined, here and in every `step`:
+/// left to itself the compiler inlines differently in each variant, and the difference swamps
+/// what is being measured.
+@inline(never)
+@overflow(wrap)
+fn alu(mut c: Console, i: u32) {
+    let d: u64 = (i & 7u32).to_u64()
+    let n: u64 = ((i >> 3u32) & 7u32).to_u64()
+    let imm: u32 = (i >> 8u32) & 0xFFFFu32
+    match i >> 28u32 {
+        0u32 => c.r[d] = c.r[d] + c.r[n] + imm,
+        1u32 => c.r[d] = c.r[d] ^ c.r[n] ^ (imm << 5u32),
+        2u32 => c.r[d] = c.r[d] * (c.r[n] | 1u32) + imm,
+        3u32 => c.r[d] = c.r[n].rotate_right(imm),
+        4u32 => c.r[d] = c.ram[((c.r[n] + imm) & 255u32).to_u64()],
+        5u32 => c.ram[((c.r[n] + imm) & 255u32).to_u64()] = c.r[d],
+        6u32 => c.r[d] = c.r[d] - c.r[n],
+        _ => {
+            if (c.r[d] & 1u32) != 0u32 { c.pc += imm & 31u32 }
+            c.r[d] = c.r[d] >> 1u32 | (c.r[n] << 31u32)
+        },
+    }
+}
+
+fn new_air(mode: u32, frames: u32) -> Air {
+    Air {
+        mode, frames, waits: 0, turn: 0, clock: [0u32; 2], done: [0u32; 2], waiting: [0u32; 2],
+        cmd: [0u32; 16], cmd_head: 0, cmd_tail: 0, rep: [0u32; 16], rep_head: 0, rep_tail: 0,
+        calls: 0, refusals: 0, switches: 0, last: 0, nlog: 0, hash: 0xCBF2_9CE4_8422_2325u64,
+        log: [0u64; 4096],
+    }
+}
+
+/// A console can run unless it has finished, or it is waiting for a reply that may still come.
+fn runnable(a: Air, id: u64) -> bool {
+    a.done[id] == 0u32 && (a.waiting[id] == 0u32 || a.rep_head != a.rep_tail || a.done[1u64 - id] != 0u32)
+}
+
+/// The console to run next, or 2 when both have finished.
+fn pick(a: Air) -> u32 {
+    if a.mode == PINGPONG {
+        let t: u64 = a.turn.to_u64()
+        if a.done[t] == 0u32 { return a.turn }
+        return if a.done[1u64 - t] == 0u32 { 1u32 - a.turn } else { 2u32 }
+    }
+    if a.mode == NEVER || a.mode == QUIET || a.mode == FLAT {
+        return if a.done[0u64] == 0u32 { 0u32 } else if a.done[1u64] == 0u32 { 1u32 } else { 2u32 }
+    }
+    let r0: bool = runnable(a, 0u64)
+    let r1: bool = runnable(a, 1u64)
+    if r0 && (!r1 || a.clock[0u64] <= a.clock[1u64]) { return 0u32 }
+    if r1 { return 1u32 }
+    2u32
+}
+
+/// Counts a change of console, for comparing variants.
+fn ran(mut a: Air, id: u32) {
+    if a.last != id { a.switches += 1u64 }
+    a.last = id
+}
+
+@overflow(wrap)
+fn record(mut a: Air, id: u32, kind: u32, clock: u32, value: u32) {
+    let e: u64 = (id.to_u64() << 63u64) | (kind.to_u64() << 56u64) | (clock.to_u64() << 32u64) | value.to_u64()
+    if a.nlog < LOGCAP { a.log[a.nlog & 4095u64] = e }
+    a.nlog += 1u64
+    a.hash = (a.hash ^ e) * 0x0000_0100_0000_01B3u64
+}
+
+/// The one place a transport call happens. `BLOCKED` means "not yet: run the other console and
+/// call again". Every variant uses this; they differ only in how they wait.
+@inline(never)
+@overflow(wrap)
+fn serve(mut a: Air, id: u32, clock: u32, kind: u32, value: u32) -> u64 {
+    let me: u64 = id.to_u64()
+    let other: u64 = 1u64 - me
+    a.clock[me] = clock
+    if a.mode == LINKED {
+        if runnable(a, other) && (a.clock[other] < clock || (a.clock[other] == clock && other < me)) {
+            a.refusals += 1u64
+            return BLOCKED
+        }
+    } else if a.mode == PINGPONG {
+        if a.turn != id && a.done[other] == 0u32 {
+            a.refusals += 1u64
+            return BLOCKED
+        }
+        a.turn = 1u32 - id
+    }
+    let out: u32 = 0u32
+    if a.mode == PINGPONG || a.mode == FLAT {
+        // No data moves: what a console computes must not depend on who ran in between, so
+        // that a run with real switches and one without do the same guest work.
+        a.calls += 1u64
+        record(mut a, id, kind, clock, value)
+        return 0u64
+    }
+    match kind {
+        1u32 => {
+            a.cmd[(a.cmd_tail & 15u32).to_u64()] = value
+            a.cmd_tail += 1u32
+            // A new command empties the reply queue.
+            a.rep_head = a.rep_tail
+        },
+        2u32 => {
+            if a.rep_head != a.rep_tail {
+                out = a.rep[(a.rep_head & 15u32).to_u64()]
+                a.rep_head += 1u32
+                a.waiting[me] = 0u32
+            } else if (a.mode == LINKED || a.waits != 0u32) && a.done[other] == 0u32 {
+                a.waiting[me] = 1u32
+                return BLOCKED
+            } else {
+                out = NONE      // the reply will never come
+                a.waiting[me] = 0u32
+            }
+        },
+        3u32 => {
+            if a.cmd_head != a.cmd_tail {
+                out = a.cmd[(a.cmd_head & 15u32).to_u64()]
+                a.cmd_head += 1u32
+            } else {
+                out = NONE
+            }
+        },
+        _ => {
+            a.rep[(a.rep_tail & 15u32).to_u64()] = value
+            a.rep_tail += 1u32
+        },
+    }
+    a.calls += 1u64
+    record(mut a, id, kind, clock, if kind == 2u32 || kind == 3u32 { out } else { value })
+    out.to_u64()
+}
+
+/// A finished frame: publish the clock and, after the last one, leave.
+fn frame_end(mut a: Air, id: u32, clock: u32, frame: u32) {
+    let me: u64 = id.to_u64()
+    a.clock[me] = clock
+    if frame == a.frames { a.done[me] = 1u32 }
+}
+
+/// What the console itself computed, to compare across variants.
+@overflow(wrap)
+fn state_hash(c: Console, seed: u64) -> u64 {
+    let h: u64 = seed
+    for k in 0u64..8u64 { h = (h ^ c.r[k].to_u64()) * 0x0000_0100_0000_01B3u64 }
+    for k in 0u64..256u64 { h = (h ^ c.ram[k].to_u64()) * 0x0000_0100_0000_01B3u64 }
+    h = (h ^ c.pc.to_u64()) * 0x0000_0100_0000_01B3u64
+    (h ^ c.clock.to_u64()) * 0x0000_0100_0000_01B3u64
+}
