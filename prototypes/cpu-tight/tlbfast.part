@@ -1,0 +1,42 @@
+// The RAM accesses of the loop when the data path has a translation cache (tlb.blood): one
+// lookup gives the place and the time. A miss leaves the instruction to the reference
+// handler, which fills the cache. A page with decoded code is never in the write tables
+// (`note_code_page`), so a hit needs no invalidation test.
+
+@overflow(wrap)
+@inline(always)
+fn fast_load(mut c: Cpu, m: Mem, addr: u32, size: u32) -> u64 {
+    let s: u64 = tlb_slot(addr)
+    let sh: u32 = if size == 4u32 { 8u32 } else { 0u32 }
+    if c.num == 0u32 {
+        if m.tlb9r[s] != tlb_key9(c, addr) { return MISS }
+        let d: u32 = (m.tlb9r[s + 2u64] >> sh) & 0xFFu32
+        return hit9(mut c, addr, d, tlb_load9(m, m.tlb9r[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size))
+    }
+    if m.tlb7r[s] != tlb_key7(addr) { return MISS }
+    let d: u32 = (m.tlb7r[s + 2u64] >> sh) & 0xFFu32
+    let v: u32 = tlb_load7(m, m.tlb7r[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size)
+    c.data_region = addr & ~(size - 1u32)
+    c.data_cycles = d.to_i32()
+    v.to_u64() | (d.to_u64() << 32u64)
+}
+
+@overflow(wrap)
+@inline(always)
+fn fast_store(mut c: Cpu, mut m: Mem, addr: u32, size: u32, val: u32) -> u64 {
+    let s: u64 = tlb_slot(addr)
+    let sh: u32 = if size == 4u32 { 8u32 } else { 0u32 }
+    if c.num == 0u32 {
+        if m.tlb9w[s] != tlb_key9(c, addr) { return MISS }
+        let d: u32 = (m.tlb9w[s + 2u64] >> sh) & 0xFFu32
+        tlb_store9(mut m, m.tlb9w[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size, val)
+        return hit9(mut c, addr, d, 0u32)
+    }
+    if m.tlb7w[s] != tlb_key7(addr) { return MISS }
+    let d: u32 = (m.tlb7w[s + 2u64] >> sh) & 0xFFu32
+    tlb_store7(mut m, m.tlb7w[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size, val)
+    c.data_region = addr & ~(size - 1u32)
+    c.data_cycles = d.to_i32()
+    d.to_u64() << 32u64
+}
+

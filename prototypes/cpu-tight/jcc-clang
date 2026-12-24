@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# For BLOOD_CC: clang with branches kept inside 32-byte blocks (the Intel jump-boundary
+# erratum, Skylake to Comet Lake). The name must end in `clang` for Blood to ask for ThinLTO.
+case " $* " in
+    *" -c "*|*" -S "*) exec clang -mbranches-within-32B-boundaries "$@" ;;
+    *) exec clang "$@" -mbranches-within-32B-boundaries -Wl,-mllvm,-x86-branches-within-32B-boundaries ;;
+esac

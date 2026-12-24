@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Which 4 KiB pages of the RAM array hold decoded code. Such a page is kept out of the
+/// cache's write tables, so every store to it takes the original path and its mark test.
+namespace cpu;
+
+@overflow(wrap)
+@inline
+pub fn note_code_page(mut m: Mem, phys: u32) {
+    let p: u64 = ((phys >> 12u32) & 0x7FFu32).to_u64()
+    if m.codepage[p] == 0u8 { new_code_page(mut m, p) }
+}
+
+@overflow(wrap)
+@cold
+fn new_code_page(mut m: Mem, p: u64) {
+    m.codepage[p] = 1u8
+    tlb_flush(mut m)
+}
+
+/// After an invalidation: a page with no marked line left may be written directly again.
+@overflow(wrap)
+pub fn drop_code_page(mut m: Mem, phys: u32) {
+    let p: u32 = (phys >> 12u32) & 0x7FFu32
+    let first: u64 = (p << 7u32).to_u64()
+    for i in 0u64..128u64 {
+        if m.cmap[(first + i) & 0x3FFFFu64] != 0u8 { return }
+    }
+    m.codepage[p.to_u64()] = 0u8
+}

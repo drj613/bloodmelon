@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Cycle and data-timing rules follow melonDS (ARM.cpp, ARM.h, CP15.cpp). Copyright 2016-2026 melonDS team.
+
+/// The tight loop over packed entries. The loop keeps the entry index, the cycles left in the
+/// slice and the run's address base in locals. R15, the timestamp and `CurInstr` are written
+/// only when something can see them. Plain operations are inline; a load or store goes to a
+/// short function for RAM only, and anything that function cannot do (devices, aborts, a
+/// store into decoded code, everything without a form of its own) is run by the reference
+/// handler on the instruction word, after the state has been written back.
+///
+/// make.py writes `run_plain` and `run_traced` from `run_entries`; lines starting `//T ` are
+/// code in the second only.
+namespace cpu;
+
+pub const OP_GEN: u16 = 70
+
+const ST_DONE: u32 = 0
+const ST_SLOW: u32 = 1
+const ST_END: u32 = 2
+const ST_JUMP: u32 = 3
+
+/// A fast access that did nothing: the full handler must run the instruction.
+const MISS: u64 = 0x8000_0000_0000_0000
+const LINKED: u64 = 0x1_0000_0000
+
+@inline(always)
+fn f_rd(e: u64) -> u64 { (e >> 8u32) & 15u64 }
+
+@inline(always)
+fn f_rn(e: u64) -> u64 { (e >> 12u32) & 15u64 }
+
+@inline(always)
+fn f_rm(e: u64) -> u64 { (e >> 16u32) & 15u64 }
+
+@overflow(wrap)
+@inline(always)
+fn f_sh(e: u64) -> u32 { (e >> 20u32).to_u32() & 31u32 }
+
+@overflow(wrap)
+@inline(always)
+fn f_imm(e: u64) -> u32 { (e >> 32u32).to_u32() }
+
+@inline(always)
+fn f_cls(e: u64) -> u64 { (e >> 30u32) & 3u64 }
+
+@overflow(wrap)
+@inline(always)
+fn passes(cpsr: u32, e: u64) -> bool {
+    (COND[(e >> 26u32) & 15u64].to_u32() >> (cpsr >> 28u32)) & 1u32 != 0u32
+}
+
+// ---- data: RAM only, no side effect on a miss --------------------------------
+
+@overflow(wrap)
+@inline(always)
+fn hit9(mut c: Cpu, addr: u32, d: u32, v: u32) -> u64 {
+    c.data_region = addr
+    c.data_cycles = d.to_i32()
+    v.to_u64() | (d.to_u64() << 32u64)
+}
+
+@overflow(wrap)
+@inline(always)
+fn hit7(mut c: Cpu, m: Mem, at: u32, k: u64, v: u32) -> u64 {
+    let d: i32 = t7(c, m, (at >> 15u32).to_i32(), k)
+    c.data_region = at
+    c.data_cycles = d
+    v.to_u64() | (d.to_u32().to_u64() << 32u64)
+}
+
+@overflow(wrap)
+@inline(always)
+fn fast_load(mut c: Cpu, m: Mem, addr: u32, size: u32) -> u64 {
+    let at: u32 = addr & ~(size - 1u32)
+    if c.num == 0u32 {
+        if (pu_bits(c, m, addr) & 1u8) == 0u8 { return MISS }
+        if at < m.itcm_size { return hit9(mut c, addr, 1u32, load(m.itcm, (at & 0x7FFFu32).to_u64(), size)) }
+        if (at & m.dtcm_mask) == m.dtcm_base {
+            return hit9(mut c, addr, 1u32, load(m.dtcm, (at & 0x3FFFu32).to_u64(), size))
+        }
+        if (at >> 24u32) != 2u32 { return MISS }
+        let k: u64 = if size == 4u32 { 2u64 } else { 1u64 }
+        let d: u32 = m.mt9[(at >> 12u32).to_u64() * 4u64 + k].to_u32()
+        return hit9(mut c, addr, d, load(m.main, (at & 0x3F_FFFFu32).to_u64(), size))
+    }
+    let k: u64 = if size == 4u32 { 2u64 } else { 0u64 }
+    if (at >> 24u32) == 2u32 { return hit7(mut c, m, at, k, load(m.main, (at & 0x3F_FFFFu32).to_u64(), size)) }
+    if (at & 0xFF80_0000u32) == 0x0380_0000u32 {
+        return hit7(mut c, m, at, k, load(m.wram7, (at & 0xFFFFu32).to_u64(), size))
+    }
+    MISS
+}
+
+@overflow(wrap)
+@inline(always)
+fn marked(m: Mem, phys: u32) -> bool { m.cmap[((phys >> 5u32) & 0x3FFFFu32).to_u64()] != 0u8 }
+
+@overflow(wrap)
+@inline(always)
+fn fast_store(mut c: Cpu, mut m: Mem, addr: u32, size: u32, val: u32) -> u64 {
+    let at: u32 = addr & ~(size - 1u32)
+    if c.num == 0u32 {
+        if (pu_bits(c, m, addr) & 2u8) == 0u8 { return MISS }
+        if at < m.itcm_size {
+            if marked(m, PHYS_ITCM + (at & 0x7FFFu32)) { return MISS }
+            store(mut m.itcm, (at & 0x7FFFu32).to_u64(), size, val)
+            return hit9(mut c, addr, 1u32, 0u32)
+        }
+        if (at & m.dtcm_mask) == m.dtcm_base {
+            store(mut m.dtcm, (at & 0x3FFFu32).to_u64(), size, val)
+            return hit9(mut c, addr, 1u32, 0u32)
+        }
+        if (at >> 24u32) != 2u32 || marked(m, at & 0x3F_FFFFu32) { return MISS }
+        let k: u64 = if size == 4u32 { 2u64 } else { 1u64 }
+        let d: u32 = m.mt9[(at >> 12u32).to_u64() * 4u64 + k].to_u32()
+        store(mut m.main, (at & 0x3F_FFFFu32).to_u64(), size, val)
+        return hit9(mut c, addr, d, 0u32)
+    }
+    let k: u64 = if size == 4u32 { 2u64 } else { 0u64 }
+    if (at >> 24u32) == 2u32 {
+        if marked(m, at & 0x3F_FFFFu32) { return MISS }
+        store(mut m.main, (at & 0x3F_FFFFu32).to_u64(), size, val)
+        return hit7(mut c, m, at, k, 0u32)
+    }
+    if (at & 0xFF80_0000u32) == 0x0380_0000u32 {
+        if marked(m, PHYS_WRAM7 + (at & 0xFFFFu32)) { return MISS }
+        store(mut m.wram7, (at & 0xFFFFu32).to_u64(), size, val)
+        return hit7(mut c, m, at, k, 0u32)
+    }
+    MISS
+}
+
+@inline(never)
+fn ld32(mut c: Cpu, m: Mem, addr: u32) -> u64 { fast_load(mut c, m, addr, 4u32) }
+@inline(never)
+fn ld16(mut c: Cpu, m: Mem, addr: u32) -> u64 { fast_load(mut c, m, addr, 2u32) }
+@inline(never)
+fn ld8(mut c: Cpu, m: Mem, addr: u32) -> u64 { fast_load(mut c, m, addr, 1u32) }
+@inline(never)
+fn st32(mut c: Cpu, mut m: Mem, addr: u32, v: u32) -> u64 { fast_store(mut c, mut m, addr, 4u32, v) }
+@inline(never)
+fn st16(mut c: Cpu, mut m: Mem, addr: u32, v: u32) -> u64 { fast_store(mut c, mut m, addr, 2u32, v & 0xFFFFu32) }
+@inline(never)
+fn st8(mut c: Cpu, mut m: Mem, addr: u32, v: u32) -> u64 { fast_store(mut c, mut m, addr, 1u32, v & 0xFFu32) }
+
+@inline(always)
+fn max64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+/// What a load costs over the fetch cost the loop takes for every instruction.
+@overflow(wrap)
+@inline(always)
+fn load_extra(c: Cpu, e: u64, r: u64) -> i64 {
+    let d: i64 = (r >> 32u32).to_i64()
+    let cls: u64 = f_cls(e)
+    let s: i64 = c.cyc[cls].to_u64().to_i64()
+    if c.num == 0u32 { return max64(d - 6i64, max64(d - s, 0i64)) }
+    let n: i64 = c.cyc[cls | 2u64].to_u64().to_i64()
+    if (c.data_region >> 24u32) == 2u32 {
+        if c.code_region == 2u32 { return n + d - s }
+        n += 1i64
+        return max64(n + d - 3i64, max64(n, d)) - s
+    }
+    if c.code_region == 2u32 {
+        d += 1i64
+        return max64(n + d - 3i64, max64(n, d)) - s
+    }
+    n + d + 1i64 - s
+}
+
+@overflow(wrap)
+@inline(always)
+fn store_extra(c: Cpu, e: u64, r: u64) -> i64 {
+    let d: i64 = (r >> 32u32).to_i64()
+    let cls: u64 = f_cls(e)
+    let s: i64 = c.cyc[cls].to_u64().to_i64()
+    if c.num == 0u32 { return max64(d - 6i64, max64(d - s, 0i64)) }
+    let n: i64 = c.cyc[cls | 2u64].to_u64().to_i64()
+    if (c.data_region >> 24u32) == 2u32 {
+        if c.code_region == 2u32 { return n + d - s }
+        return max64(n + d - 3i64, max64(n, d)) - s
+    }
+    if c.code_region == 2u32 { return max64(n + d - 3i64, max64(n, d)) - s }
+    n + d - s
+}
+
+// ---- the paths that leave the loop's own handlers ----------------------------
+
+/// The reference handler on the instruction word, with the state it can see written back.
+/// Returns the cycles it counted, the fetch's included.
+@overflow(wrap)
+@inline(never)
+fn full(mut c: Cpu, mut m: Mem, word: u32, pc: u32, cost: u32, thumb: bool) -> i64 {
+    c.r[15u64] = pc
+    c.cur = word
+    if c.num == 0u32 { c.code_cycles = cost.to_i32() }
+    c.pc0 = pc
+    c.in_generic = true
+    if thumb {
+        run_thumb((word >> 6u32) & 0x3FFu32, mut c, mut m)
+    } else if (word >> 28u32) == 15u32 {
+        // the only instruction of condition 15 that gets here
+        a_blx_imm(mut c, mut m)
+    } else {
+        run_arm(((word >> 4u32) & 0xFu32) | ((word >> 16u32) & 0xFF0u32), mut c, mut m)
+    }
+    // R15 written without a jump: the fetched words stay, the next fetch moves
+    if c.r[15u64] != c.pc0 { odd_r15(mut c, m, c.pc0) }
+    c.in_generic = false
+    let n: i64 = c.cycles.to_i64()
+    c.cycles = 0i32
+    n
+}
+
+@cold
+fn odd_r15(mut c: Cpu, m: Mem, pc: u32) {
+    let now: u32 = c.r[15u64]
+    c.r[15u64] = pc
+    settle(mut c, m)
+    c.r[15u64] = now
+}
+
+/// A jump from the instruction whose R15 is `pc` to `to` (bit 0: Thumb). Returns the cycles,
+/// with `LINKED` when it went to the decoded run at `c.hint`.
+@overflow(wrap)
+@inline(never)
+fn branch(mut c: Cpu, mut m: Mem, code: Code, to: u32, pc: u32) -> u64 {
+    if LINK_RUNS && c.lazy {
+        let thumb: u32 = to & 1u32
+        let addr: u32 = if thumb != 0u32 { to & ~1u32 } else { to & ~3u32 }
+        let first: u64 = jc_find(mut c, code, m, addr, thumb)
+        if first != NONE && (c.num != 0u32 || (pc >> 24u32) == (addr >> 24u32) && (pu_bits(c, m, addr) & 4u8) != 0u8) {
+            c.hint = first
+            let n: u32 = if c.num == 0u32 { enter_run9(mut c, m, addr, thumb) } else { enter_run7(mut c, m, addr, thumb) }
+            return n.to_u64() | LINKED
+        }
+    }
+    c.r[15u64] = pc
+    jump_to(mut c, mut m, to, false)
+    let n: u32 = c.cycles.to_i64().to_u64().to_u32()
+    c.cycles = 0i32
+    c.jumped = false
+    n.to_u64()
+}
+
+/// What `jump9` and `lean_jump9` do within one region when the permission holds. The fetch
+/// costs by class change only with the region's cost, which is per 4 KiB page.
+@overflow(wrap)
+@inline(always)
+fn enter_run9(mut c: Cpu, m: Mem, addr: u32, thumb: u32) -> u32 {
+    let cc: i32 = m.mt9[(addr >> 12u32).to_u64() * 4u64].to_u32().to_i32()
+    if cc != c.region_code_cycles {
+        c.region_code_cycles = cc
+        refresh_cyc(mut c, m)
+    }
+    if thumb != 0u32 {
+        c.cpsr |= FLAG_T
+        c.r[15u64] = addr + 2u32
+        if (addr & 2u32) != 0u32 {
+            let f1: i32 = fetch_cost9(c, m, addr - 2u32, true)
+            let f2: i32 = fetch_cost9(c, m, addr + 2u32, false)
+            c.code_cycles = f2
+            return (f1 + f2).to_i64().to_u64().to_u32()
+        }
+        let f: i32 = fetch_cost9(c, m, addr, true)
+        c.code_cycles = f
+        return f.to_i64().to_u64().to_u32()
+    }
+    c.cpsr &= ~FLAG_T
+    c.r[15u64] = addr + 4u32
+    let f1: i32 = fetch_cost9(c, m, addr, true)
+    let f2: i32 = fetch_cost9(c, m, addr + 4u32, false)
+    c.code_cycles = f2
+    (f1 + f2).to_i64().to_u64().to_u32()
+}
+
+/// What `jump7` does when the words need not be fetched.
+@overflow(wrap)
+@inline(always)
+fn enter_run7(mut c: Cpu, m: Mem, addr: u32, thumb: u32) -> u32 {
+    c.code_region = addr >> 24u32
+    let index: i32 = (addr >> 15u32).to_i32()
+    if index != c.code_cycles {
+        c.code_cycles = index
+        refresh_cyc(mut c, m)
+    }
+    let at: u64 = if thumb != 0u32 { 0u64 } else { 2u64 }
+    let n: i32 = t7(c, m, index, at) + t7(c, m, index, at + 1u64)
+    if thumb != 0u32 {
+        c.cpsr |= FLAG_T
+        c.r[15u64] = addr + 2u32
+    } else {
+        c.cpsr &= ~FLAG_T
+        c.r[15u64] = addr + 4u32
+    }
+    n.to_i64().to_u64().to_u32()
+}
+
+@overflow(wrap)
+@inline(always)
+fn nz_t(mut c: Cpu, res: u32) { set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32) }
+
+@overflow(wrap)
+@inline(always)
+fn adds(mut c: Cpu, a: u32, b: u32) -> u32 {
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    res
+}
+
+@overflow(wrap)
+@inline(always)
+fn subs(mut c: Cpu, a: u32, b: u32) -> u32 {
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    res
+}
+
+@inline(always)
+fn imm_carry(mut c: Cpu, code: u32) {
+    if code != 0u32 { set_c(mut c, code == 2u32) }
+}
+
+/// The operand of a register form: Rm shifted left by the entry's amount.
+@overflow(wrap)
+@inline(always)
+fn lsl_of(c: Cpu, e: u64) -> u32 { c.r[f_rm(e)] << f_sh(e) }
+
+/// The same, leaving the carry the shifter leaves.
+@inline(always)
+fn lsl_s_of(mut c: Cpu, e: u64) -> u32 {
+    let x: u32 = c.r[f_rm(e)]
+    lsl_imm_s(mut c, x, f_sh(e))
+}
+
+@overflow(wrap)
+@inline(always)
+fn offset_of(c: Cpu, e: u64) -> u32 {
+    let raw: u32 = lsl_of(c, e)
+    if f_imm(e) != 0u32 { raw } else { 0u32 - raw }
+}
+
+@overflow(wrap)
+@inline(always)
+fn pc_at(base: u32, i: u64, sh: u32) -> u32 { base + (i.to_u32() << sh) }
+
+// ---- the loop ----------------------------------------------------------------
+
+/// Runs entries from `start` until control goes somewhere unlinked or the slice is over, and
+/// returns the cycles of the last instruction.
+@overflow(wrap)
+fn run_entries(mut c: Cpu, mut m: Mem, ents: [u64], words: [u32], code: Code, start: u64) -> u32
+    requires ents.len() == 131072u64 && words.len() == 131072u64
+{
+    let i: u64 = start
+    let first: u64 = start
+    let sh: u32 = if (c.cpsr & FLAG_T) != 0u32 { 1u32 } else { 2u32 }
+    let base: u32 = c.r[15u64] + (1u32 << sh) - (start.to_u32() << sh)
+    let left: i64 = (c.target - c.ts).to_i64()
+    while true {
+        let e: u64 = ents[i & EMASK]
+        //T if (e & 0xFFu64) != 0u64 { trace_entry(mut c, words[i & EMASK], pc_at(base, i, sh), sh, left) }
+        let stat: u32 = ST_DONE
+        let to: u32 = 0u32
+        if (e & E_COND) == 0u64 || passes(c.cpsr, e) {
+            match e & 0xFFu64 {
+                0u64 => stat = ST_END,
+                1u64 => c.r[f_rd(e)] = f_imm(e),
+                2u64 => c.r[f_rd(e)] = c.r[f_rn(e)] + f_imm(e),
+                3u64 => c.r[f_rd(e)] = f_imm(e) - c.r[f_rn(e)],
+                4u64 => c.r[f_rd(e)] = c.r[f_rn(e)] & f_imm(e),
+                5u64 => c.r[f_rd(e)] = c.r[f_rn(e)] | f_imm(e),
+                6u64 => c.r[f_rd(e)] = c.r[f_rn(e)] ^ f_imm(e),
+                7u64 => { let _ = subs(mut c, c.r[f_rn(e)], f_imm(e)) },
+                8u64 => { let _ = adds(mut c, c.r[f_rn(e)], f_imm(e)) },
+                9u64 => { imm_carry(mut c, f_sh(e)); let v: u32 = c.r[f_rn(e)] & f_imm(e); nz_t(mut c, v) },
+                10u64 => { imm_carry(mut c, f_sh(e)); c.r[f_rd(e)] = f_imm(e); nz_t(mut c, f_imm(e)) },
+                11u64 => c.r[f_rd(e)] = adds(mut c, c.r[f_rn(e)], f_imm(e)),
+                12u64 => c.r[f_rd(e)] = subs(mut c, c.r[f_rn(e)], f_imm(e)),
+                13u64 => { imm_carry(mut c, f_sh(e)); let v: u32 = c.r[f_rn(e)] & f_imm(e); c.r[f_rd(e)] = v; nz_t(mut c, v) },
+
+                14u64 => c.r[f_rd(e)] = lsl_of(c, e),
+                15u64 => c.r[f_rd(e)] = ~lsl_of(c, e),
+                16u64 => c.r[f_rd(e)] = c.r[f_rn(e)] + lsl_of(c, e),
+                17u64 => c.r[f_rd(e)] = c.r[f_rn(e)] - lsl_of(c, e),
+                18u64 => c.r[f_rd(e)] = lsl_of(c, e) - c.r[f_rn(e)],
+                19u64 => c.r[f_rd(e)] = c.r[f_rn(e)] & lsl_of(c, e),
+                20u64 => c.r[f_rd(e)] = c.r[f_rn(e)] | lsl_of(c, e),
+                21u64 => c.r[f_rd(e)] = c.r[f_rn(e)] ^ lsl_of(c, e),
+                22u64 => c.r[f_rd(e)] = c.r[f_rn(e)] & ~lsl_of(c, e),
+                23u64 => { let _ = subs(mut c, c.r[f_rn(e)], lsl_of(c, e)) },
+                24u64 => {
+                    let b: u32 = lsl_of(c, e)
+                    let a: u32 = c.r[f_rn(e)]
+                    let tmp: u32 = a + b
+                    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+                    let res: u32 = tmp + carry
+                    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry),
+                             ovf_adc(a, b, carry))
+                    c.r[f_rd(e)] = res
+                },
+                25u64 => c.r[f_rd(e)] = adds(mut c, c.r[f_rn(e)], lsl_of(c, e)),
+                26u64 => c.r[f_rd(e)] = subs(mut c, c.r[f_rn(e)], lsl_of(c, e)),
+                27u64 => { let v: u32 = lsl_s_of(mut c, e); c.r[f_rd(e)] = v; nz_t(mut c, v) },
+                28u64 => { let v: u32 = ~lsl_s_of(mut c, e); c.r[f_rd(e)] = v; nz_t(mut c, v) },
+                29u64 => { let b: u32 = lsl_s_of(mut c, e); let v: u32 = c.r[f_rn(e)] & b; c.r[f_rd(e)] = v; nz_t(mut c, v) },
+                30u64 => { let b: u32 = lsl_s_of(mut c, e); let v: u32 = c.r[f_rn(e)] | b; c.r[f_rd(e)] = v; nz_t(mut c, v) },
+                31u64 => { let b: u32 = lsl_s_of(mut c, e); let v: u32 = c.r[f_rn(e)] ^ b; c.r[f_rd(e)] = v; nz_t(mut c, v) },
+                32u64 => { let b: u32 = lsl_s_of(mut c, e); let v: u32 = c.r[f_rn(e)] & ~b; c.r[f_rd(e)] = v; nz_t(mut c, v) },
+                33u64 => { let b: u32 = lsl_s_of(mut c, e); let v: u32 = c.r[f_rn(e)] & b; nz_t(mut c, v) },
+                34u64 => c.r[f_rd(e)] = lsr_imm(c.r[f_rm(e)], f_sh(e)),
+                35u64 => c.r[f_rd(e)] = asr_imm(c.r[f_rm(e)], f_sh(e)),
+                36u64 => {
+                    let x: u32 = c.r[f_rm(e)]
+                    let v: u32 = lsr_imm_s(mut c, x, f_sh(e))
+                    c.r[f_rd(e)] = v
+                    nz_t(mut c, v)
+                },
+                37u64 => {
+                    let x: u32 = c.r[f_rm(e)]
+                    let v: u32 = asr_imm_s(mut c, x, f_sh(e))
+                    c.r[f_rd(e)] = v
+                    nz_t(mut c, v)
+                },
+
+                38u64 => {
+                    let addr: u32 = c.r[f_rn(e)] + f_imm(e)
+                    let r: u64 = ld32(mut c, m, addr)
+                    if r < MISS {
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().rotate_right((addr & 3u32) << 3u32)
+                    } else { stat = ST_SLOW }
+                },
+                39u64 => {
+                    let addr: u32 = c.r[f_rn(e)] + f_imm(e)
+                    let r: u64 = ld32(mut c, m, addr)
+                    if r < MISS {
+                        c.r[f_rn(e)] = addr
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().rotate_right((addr & 3u32) << 3u32)
+                    } else { stat = ST_SLOW }
+                },
+                40u64 => {
+                    let addr: u32 = c.r[f_rn(e)]
+                    let r: u64 = ld32(mut c, m, addr)
+                    if r < MISS {
+                        c.r[f_rn(e)] = addr + f_imm(e)
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().rotate_right((addr & 3u32) << 3u32)
+                    } else { stat = ST_SLOW }
+                },
+                41u64 => {
+                    let addr: u32 = f_imm(e)
+                    let r: u64 = ld32(mut c, m, addr)
+                    if r < MISS {
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().rotate_right((addr & 3u32) << 3u32)
+                    } else { stat = ST_SLOW }
+                },
+                42u64 => {
+                    let r: u64 = ld8(mut c, m, c.r[f_rn(e)] + f_imm(e))
+                    if r < MISS { left -= load_extra(c, e, r); c.r[f_rd(e)] = r.to_u32() } else { stat = ST_SLOW }
+                },
+                43u64 => {
+                    let r: u64 = ld16(mut c, m, c.r[f_rn(e)] + f_imm(e))
+                    if r < MISS { left -= load_extra(c, e, r); c.r[f_rd(e)] = r.to_u32() } else { stat = ST_SLOW }
+                },
+                44u64 => {
+                    let r: u64 = ld8(mut c, m, c.r[f_rn(e)] + f_imm(e))
+                    if r < MISS {
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().to_u8().to_i8().to_i32().to_u32()
+                    } else { stat = ST_SLOW }
+                },
+                45u64 => {
+                    let r: u64 = ld16(mut c, m, c.r[f_rn(e)] + f_imm(e))
+                    if r < MISS {
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().to_u16().to_i16().to_i32().to_u32()
+                    } else { stat = ST_SLOW }
+                },
+                46u64 => {
+                    let r: u64 = st32(mut c, mut m, c.r[f_rn(e)] + f_imm(e), c.r[f_rd(e)])
+                    if r < MISS { left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                47u64 => {
+                    let addr: u32 = c.r[f_rn(e)] + f_imm(e)
+                    let r: u64 = st32(mut c, mut m, addr, c.r[f_rd(e)])
+                    if r < MISS { c.r[f_rn(e)] = addr; left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                48u64 => {
+                    let addr: u32 = c.r[f_rn(e)]
+                    let r: u64 = st32(mut c, mut m, addr, c.r[f_rd(e)])
+                    if r < MISS { c.r[f_rn(e)] = addr + f_imm(e); left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                49u64 => {
+                    let r: u64 = st8(mut c, mut m, c.r[f_rn(e)] + f_imm(e), c.r[f_rd(e)])
+                    if r < MISS { left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                50u64 => {
+                    let r: u64 = st16(mut c, mut m, c.r[f_rn(e)] + f_imm(e), c.r[f_rd(e)])
+                    if r < MISS { left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                51u64 => {
+                    let addr: u32 = c.r[f_rn(e)] + offset_of(c, e)
+                    let r: u64 = ld32(mut c, m, addr)
+                    if r < MISS {
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().rotate_right((addr & 3u32) << 3u32)
+                    } else { stat = ST_SLOW }
+                },
+                52u64 => {
+                    let r: u64 = st32(mut c, mut m, c.r[f_rn(e)] + offset_of(c, e), c.r[f_rd(e)])
+                    if r < MISS { left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                53u64 => {
+                    let r: u64 = ld8(mut c, m, c.r[f_rn(e)] + offset_of(c, e))
+                    if r < MISS { left -= load_extra(c, e, r); c.r[f_rd(e)] = r.to_u32() } else { stat = ST_SLOW }
+                },
+                54u64 => {
+                    let r: u64 = st8(mut c, mut m, c.r[f_rn(e)] + offset_of(c, e), c.r[f_rd(e)])
+                    if r < MISS { left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                55u64 => {
+                    let r: u64 = ld16(mut c, m, c.r[f_rn(e)] + offset_of(c, e))
+                    if r < MISS { left -= load_extra(c, e, r); c.r[f_rd(e)] = r.to_u32() } else { stat = ST_SLOW }
+                },
+                56u64 => {
+                    let r: u64 = st16(mut c, mut m, c.r[f_rn(e)] + offset_of(c, e), c.r[f_rd(e)])
+                    if r < MISS { left -= store_extra(c, e, r) } else { stat = ST_SLOW }
+                },
+                57u64 => {
+                    let r: u64 = ld8(mut c, m, c.r[f_rn(e)] + offset_of(c, e))
+                    if r < MISS {
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().to_u8().to_i8().to_i32().to_u32()
+                    } else { stat = ST_SLOW }
+                },
+                58u64 => {
+                    let r: u64 = ld16(mut c, m, c.r[f_rn(e)] + offset_of(c, e))
+                    if r < MISS {
+                        left -= load_extra(c, e, r)
+                        c.r[f_rd(e)] = r.to_u32().to_u16().to_i16().to_i32().to_u32()
+                    } else { stat = ST_SLOW }
+                },
+
+                59u64 => { stat = ST_JUMP; to = f_imm(e) },
+                60u64 => {
+                    c.r[14u64] = pc_at(base, i, sh) - 4u32
+                    stat = ST_JUMP
+                    to = f_imm(e)
+                },
+                61u64 => { stat = ST_JUMP; to = c.r[f_rm(e)] },
+                62u64 => { stat = ST_JUMP; to = c.r[f_rm(e)] },
+                64u64 => c.r[14u64] = f_imm(e),
+                // the Thumb SP-relative load: an unaligned word is not rotated
+                65u64 => {
+                    let r: u64 = ld32(mut c, m, c.r[f_rn(e)] + f_imm(e))
+                    if r < MISS { left -= load_extra(c, e, r); c.r[f_rd(e)] = r.to_u32() } else { stat = ST_SLOW }
+                },
+                _ => stat = ST_SLOW,
+            }
+        }
+        if stat == ST_DONE {
+            let n: u32 = c.cyc[f_cls(e)]
+            left -= n.to_u64().to_i64()
+            if left <= 0i64 {
+                c.ts = c.target - left.to_u64()
+                c.r[15u64] = pc_at(base, i, sh)
+                c.cur = words[i & EMASK]
+                if c.num == 0u32 { c.code_cycles = n.to_i32() }
+                c.count += i - first + 1u64
+                return n
+            }
+            i += 1u64
+            continue
+        }
+        if stat == ST_SLOW {
+            c.ts = c.target - left.to_u64()
+            let n: i64 = full(mut c, mut m, words[i & EMASK], pc_at(base, i, sh), c.cyc[f_cls(e)], sh == 1u32)
+            // the handler may have moved the slice's end
+            left = (c.target - c.ts).to_i64() - n
+            if c.jumped || left <= 0i64 {
+                c.ts = c.target - left.to_u64()
+                c.cur = words[i & EMASK]
+                if !c.jumped && c.num == 0u32 { c.code_cycles = c.cyc[f_cls(e)].to_i32() }
+                c.jumped = false
+                c.count += i - first + 1u64
+                return n.to_u64().to_u32()
+            }
+            i += 1u64
+            continue
+        }
+        if stat == ST_JUMP {
+            let pc: u32 = pc_at(base, i, sh)
+            c.ts = c.target - left.to_u64()
+            let res: u64 = branch(mut c, mut m, code, to, pc)
+            if (e & 0xFFu64) == 62u64 { c.r[14u64] = pc - 4u32 }
+            c.count += i - first + 1u64
+            let n: u32 = res.to_u32()
+            left = (c.target - c.ts).to_i64() - n.to_u64().to_i64()
+            if res >= LINKED && left > 0i64 {
+                i = c.hint
+                first = i
+                sh = if (c.cpsr & FLAG_T) != 0u32 { 1u32 } else { 2u32 }
+                base = c.r[15u64] + (1u32 << sh) - (i.to_u32() << sh)
+                continue
+            }
+            c.ts = c.target - left.to_u64()
+            c.cur = words[i & EMASK]
+            return n
+        }
+        // the entry that ends a run: nothing to execute
+        let prev: u64 = ents[(i - 1u64) & EMASK]
+        let n: u32 = c.cyc[f_cls(prev)]
+        c.ts = c.target - left.to_u64()
+        c.r[15u64] = pc_at(base, i, sh) - (1u32 << sh)
+        c.cur = words[(i - 1u64) & EMASK]
+        if c.num == 0u32 { c.code_cycles = n.to_i32() }
+        c.count += i - first
+        return n
+    }
+    0u32
+}
+
+//T @overflow(wrap)
+//T @inline(never)
+//T fn trace_entry(mut c: Cpu, word: u32, pc: u32, sh: u32, left: i64) {
+//T     c.r[15u64] = pc
+//T     c.ts = c.target - left.to_u64()
+//T     if sh == 2u32 { record(mut c, pc - 8u32, word, 0u32) } else { record(mut c, pc - 4u32, word & 0xFFFFu32, 1u32) }
+//T }

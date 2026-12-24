@@ -1,0 +1,659 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The fetch, pipeline and timing rules follow melonDS (ARM.cpp, ARM.h). Copyright 2016-2026 melonDS team.
+
+/// Decoded runs as in `../cpu-decoded`, with each instruction packed into one u64 that the
+/// loop (`loop.blood`) loads once: op in bits 0-7, rd 8-11, rn 12-15, rm 16-19, shift
+/// 20-24, "has a condition" 25, condition 26-29, fetch-cost class 30-31, immediate 32-63.
+/// The instruction words are kept beside them, for the paths that need one.
+namespace cpu;
+
+pub const ENTRIES: u64 = 131072
+pub const EMASK: u64 = 131071
+pub const E_COND: u64 = 0x200_0000
+pub const BLOCKS: u64 = 1024
+pub const EPOCH: u64 = 4294967296u64
+pub const NONE: u64 = 0
+
+/// Set in a handler's result: control went elsewhere.
+pub const LEAVE: u32 = 0x8000_0000
+/// Set in a handler's result: control went to the decoded run at `c.hint`.
+pub const LINK: u32 = 0x4000_0000
+/// The result of the entry that ends a run: nothing was executed.
+pub const ENDED: u32 = 0xFFFF_FFFF
+
+// Physical places code can be fetched from, one address space for the marks.
+pub const PHYS_SWRAM: u32 = 0x40_0000
+pub const PHYS_WRAM7: u32 = 0x40_8000
+pub const PHYS_ITCM: u32 = 0x41_8000
+pub const PHYS_NONE: u32 = 0xFFFF_FFFF      // read-only: no marks
+pub const PAGE_NONE: u32 = 0x1FFF
+
+/// One decoded instruction.
+@derive(Copy)
+pub struct Ent {
+    op: u16 = 0,
+    cond: u8 = 14,
+    cls: u8 = 0,        // which of `c.cyc` its own fetch costs
+    rd: u8 = 0,
+    rn: u8 = 0,
+    rm: u8 = 0,
+    sh: u8 = 0,
+    imm: u32 = 0,
+    insn: u32 = 0,      // the word `CurInstr` holds while it runs
+}
+
+/// One CPU's decoded code. Entry 0 is never used: 0 means "no run".
+///
+/// The run that starts at an address is found through the address's 1 KiB page: `vtab`
+/// gives the page a block (0: none), and the block has one word per halfword of the page,
+/// the first entry's index shifted left, with bit 0 set for Thumb.
+pub struct Code {
+    ent: Vec<u64> = zeros64t(131072u64),
+    word: Vec<u32> = filled32(131072u64, 0u32),
+    used: u64 = 1,
+    vtab: Vec<u16> = zeros16(0x1_0000u64),   // by address bits 25-10
+    tag: Vec<u32> = filled32(BLOCKS, 0xFFFF_FFFFu32),   // the block's address bits 31-10
+    page: Vec<u32> = filled32(BLOCKS, 0u32),            // the physical page it reads
+    gen: Vec<u32> = filled32(BLOCKS, 0u32),             // that page's generation
+    slot: Vec<u32> = filled32(524288u64, 0u32),        // 512 per block
+    blocks: u64 = 1,
+    builds: u64 = 0,
+    built: u64 = 0,
+    clears: u64 = 0,
+}
+
+pub struct Codes {
+    c9: Code = Code {},
+    c7: Code = Code {},
+}
+
+fn zeros64t(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.new()
+    for _ in 0u64..n { v.push(0u64) }
+    v
+}
+
+@overflow(wrap)
+fn pack_ent(e: Ent, cls: u8) -> u64 {
+    let op: u64 = if e.op >= GEN_ARM { OP_GEN.to_u64() } else { e.op.to_u64() }
+    let cf: u64 = if e.cond == 14u8 { 0u64 } else { E_COND }
+    op | (e.rd.to_u64() << 8u32) | (e.rn.to_u64() << 12u32) | (e.rm.to_u64() << 16u32)
+        | ((e.sh & 31u8).to_u64() << 20u32) | cf | ((e.cond & 15u8).to_u64() << 26u32)
+        | ((cls & 3u8).to_u64() << 30u32) | (e.imm.to_u64() << 32u64)
+}
+
+fn zeros16(n: u64) -> Vec<u16> {
+    let v: Vec<u16> = Vec.new()
+    for _ in 0u64..n { v.push(0u16) }
+    v
+}
+
+fn filled32(n: u64, x: u32) -> Vec<u32> {
+    let v: Vec<u32> = Vec.new()
+    for _ in 0u64..n { v.push(x) }
+    v
+}
+
+@cold
+fn code_clear(mut code: Code) {
+    code.used = 1u64
+    code.blocks = 1u64
+    code.clears += 1u64
+    for i in 0u64..BLOCKS { code.tag[i] = 0xFFFF_FFFFu32 }
+    for i in 0u64..0x1_0000u64 { code.vtab[i] = 0u16 }
+}
+
+/// Drops every run of both CPUs: a mapping changed.
+@overflow(wrap)
+@cold
+pub fn code_flush(mut m: Mem) {
+    for i in 0u64..8192u64 { m.pgen[i] += 1u32 }
+    m.flushes += 1u64
+    m.cepoch += EPOCH
+}
+
+// ---- writes into decoded memory --------------------------------------------
+
+/// Every store to RAM that code can run from passes here before it writes.
+@overflow(wrap)
+@inline
+pub fn mark_check(mut c: Cpu, mut m: Mem, phys: u32) {
+    if m.cmap[((phys >> 5u32) & 0x3FFFFu32).to_u64()] != 0u8 { code_hit(mut c, mut m, phys) }
+}
+
+@overflow(wrap)
+@cold
+pub fn code_hit(mut c: Cpu, mut m: Mem, phys: u32) {
+    settle(mut c, m)
+    let page: u32 = phys >> 10u32
+    m.pgen[(page & 0x1FFFu32).to_u64()] += 1u32
+    m.pgen[((page - 1u32) & 0x1FFFu32).to_u64()] += 1u32
+    let base: u64 = ((page << 5u32) & 0x3FFFFu32).to_u64()
+    for i in 0u64..32u64 { m.cmap[(base + i) & 0x3FFFFu64] = 0u8 }
+    m.hits_code += 1u64
+    m.cepoch += EPOCH
+}
+
+/// Before memory or a mapping that code is read from changes: take the fetched words
+/// now, and end the run after this instruction.
+@cold
+pub fn settle(mut c: Cpu, m: Mem) {
+    if !c.lazy { return }
+    // a handler may have written R15 before it got here (writeback or SWP with R15):
+    // the fetched words are the ones at the R15 it started with, or jumped to
+    let now: u32 = c.r[15u64]
+    if c.in_generic { c.r[15u64] = c.pc0 }
+    materialize(mut c, m)
+    c.r[15u64] = now
+    c.lazy = false
+    kick(mut c)
+}
+
+// ---- reading code without fetching -----------------------------------------
+
+@overflow(wrap)
+fn peek9(c: Cpu, m: Mem, addr: u32) -> u32 {
+    if addr < m.itcm_size { return std.bytes.load_u32_le(m.itcm, (addr & 0x7FFCu32).to_u64()) }
+    let off: u64 = (addr & c.code_mask & ~3u32).to_u64()
+    match c.code_kind {
+        1u32 => std.bytes.load_u32_le(m.main, off),
+        2u32 => std.bytes.load_u32_le(m.swram, c.code_base + off),
+        _ => std.bytes.load_u32_le(m.bios9, off),
+    }
+}
+
+@overflow(wrap)
+fn peek7(m: Mem, addr: u32) -> u32 {
+    if addr < 0x4000u32 { return std.bytes.load_u32_le(m.bios7, (addr & 0x3FFCu32).to_u64()) }
+    if (addr >> 24u32) == 2u32 { return std.bytes.load_u32_le(m.main, (addr & 0x3F_FFFCu32).to_u64()) }
+    if (addr & 0x0080_0000u32) == 0u32 && m.sw7_on {
+        return std.bytes.load_u32_le(m.swram, m.sw7_base + (addr & m.sw7_mask & ~3u32).to_u64())
+    }
+    std.bytes.load_u32_le(m.wram7, (addr & 0xFFFCu32).to_u64())
+}
+
+@overflow(wrap)
+fn peek7h(m: Mem, addr: u32) -> u32 {
+    let w: u32 = peek7(m, addr & ~3u32)
+    (w >> ((addr & 2u32) << 3u32)) & 0xFFFFu32
+}
+
+/// Whether an instruction at `a` and the two fetches after it can be read with no side
+/// effect, from the memory the CPU is set up to fetch from.
+@overflow(wrap)
+fn readable9(c: Cpu, m: Mem, a: u32) -> bool {
+    let end: u32 = a + 12u32
+    if (end >> 24u32) != (a >> 24u32) { return false }
+    if end <= m.itcm_size { return true }
+    if a < m.itcm_size { return false }
+    let top: u32 = a >> 24u32
+    if top == 2u32 { return c.code_kind == 1u32 && c.code_mask == 0x3F_FFFFu32 }
+    if top == 3u32 {
+        return m.sw9_on && c.code_kind == 2u32 && c.code_base == m.sw9_base && c.code_mask == m.sw9_mask
+    }
+    (a & 0xFFFF_F000u32) == 0xFFFF_0000u32 && (end & 0xFFFF_F000u32) == 0xFFFF_0000u32 && c.code_kind == 3u32
+}
+
+@overflow(wrap)
+fn readable7(m: Mem, a: u32) -> bool {
+    let end: u32 = a + 12u32
+    if (end >> 24u32) != (a >> 24u32) { return false }
+    let top: u32 = a >> 24u32
+    if top == 2u32 || top == 3u32 { return true }
+    // the BIOS hides its lower part from code above it
+    end <= 0x4000u32 && (a >= m.biosprot || end <= m.biosprot)
+}
+
+fn readable(c: Cpu, m: Mem, a: u32) -> bool {
+    if c.num == 0u32 { readable9(c, m, a) } else { readable7(m, a) }
+}
+
+/// `next0` and `next1` as a fetch-by-fetch run would hold them before the instruction at
+/// `b`.
+@overflow(wrap)
+fn fetched0(c: Cpu, m: Mem, b: u32) -> u32 {
+    if c.num == 0u32 {
+        if (c.cpsr & FLAG_T) == 0u32 { return peek9(c, m, b) }
+        if (b & 2u32) != 0u32 { return peek9(c, m, b - 2u32) >> 16u32 }
+        peek9(c, m, b)
+    } else {
+        if (c.cpsr & FLAG_T) == 0u32 { return peek7(m, b) }
+        peek7h(m, b)
+    }
+}
+
+@overflow(wrap)
+fn fetched1(c: Cpu, m: Mem, b: u32) -> u32 {
+    if c.num == 0u32 {
+        if (c.cpsr & FLAG_T) == 0u32 { return peek9(c, m, b + 4u32) }
+        if (b & 2u32) != 0u32 { return peek9(c, m, b + 2u32) }
+        peek9(c, m, b) >> 16u32
+    } else {
+        if (c.cpsr & FLAG_T) == 0u32 { return peek7(m, b + 4u32) }
+        peek7h(m, b + 2u32)
+    }
+}
+
+/// The address of the next instruction: between instructions R15 is one step past it.
+@overflow(wrap)
+fn next_addr(c: Cpu) -> u32 {
+    c.r[15u64] - (if (c.cpsr & FLAG_T) != 0u32 { 2u32 } else { 4u32 })
+}
+
+pub fn materialize(mut c: Cpu, m: Mem) {
+    let b: u32 = next_addr(c)
+    let n0: u32 = fetched0(c, m, b)
+    let n1: u32 = fetched1(c, m, b)
+    c.next0 = n0
+    c.next1 = n1
+}
+
+/// Whether the words already fetched are what memory holds, so runs may be used.
+pub fn pipe_ok(c: Cpu, m: Mem) -> bool {
+    let b: u32 = next_addr(c)
+    if !readable(c, m, b) { return false }
+    c.next0 == fetched0(c, m, b) && c.next1 == fetched1(c, m, b)
+}
+
+// ---- timing ----------------------------------------------------------------
+
+/// What a sequential instruction's fetch costs, by the class of its entry.
+@overflow(wrap)
+pub fn refresh_cyc(mut c: Cpu, m: Mem) {
+    if c.num == 0u32 {
+        let cc: u32 = c.region_code_cycles.to_u32()
+        let nonbound: u32 = if cc == 0xFFu32 { 1u32 } else { cc }
+        let bound: u32 = if cc == 0xFFu32 { 3u32 } else { cc }
+        c.cyc[0u64] = nonbound
+        c.cyc[1u64] = bound
+        c.cyc[2u64] = 1u32
+        c.cyc[3u64] = 0u32
+    } else {
+        let s32: u32 = t7(c, m, c.code_cycles, 3u64).to_u32()
+        let s16: u32 = t7(c, m, c.code_cycles, 1u64).to_u32()
+        c.cyc[0u64] = s32
+        c.cyc[1u64] = s16
+        c.cyc[2u64] = t7(c, m, c.code_cycles, 2u64).to_u32()
+        c.cyc[3u64] = t7(c, m, c.code_cycles, 0u64).to_u32()
+    }
+}
+
+@overflow(wrap)
+fn class_of(c: Cpu, m: Mem, a: u32, thumb: bool) -> u8 {
+    if c.num != 0u32 { return if thumb { 1u8 } else { 0u8 } }
+    let f: u32 = a + (if thumb { 4u32 } else { 8u32 })
+    if thumb && (f & 2u32) != 0u32 { return 3u8 }
+    if f < m.itcm_size { return 2u8 }
+    if (f & 0x1Fu32) == 0u32 { 1u8 } else { 0u8 }
+}
+
+// ---- building and finding runs ---------------------------------------------
+
+@overflow(wrap)
+fn phys_of(c: Cpu, m: Mem, a: u32) -> u32 {
+    if c.num == 0u32 {
+        if a < m.itcm_size { return PHYS_ITCM + (a & 0x7FFFu32) }
+        match c.code_kind {
+            1u32 => a & 0x3F_FFFFu32,
+            2u32 => PHYS_SWRAM + c.code_base.to_u32() + (a & c.code_mask),
+            _ => PHYS_NONE,
+        }
+    } else {
+        if a < 0x4000u32 { return PHYS_NONE }
+        if (a >> 24u32) == 2u32 { return a & 0x3F_FFFFu32 }
+        if (a & 0x0080_0000u32) == 0u32 && m.sw7_on { return PHYS_SWRAM + m.sw7_base.to_u32() + (a & m.sw7_mask) }
+        PHYS_WRAM7 + (a & 0xFFFFu32)
+    }
+}
+
+fn page_of(phys: u32) -> u32 {
+    if phys == PHYS_NONE { PAGE_NONE } else { (phys >> 10u32) & 0x1FFFu32 }
+}
+
+/// The first entry of the run at `addr`, or `NONE`.
+@overflow(wrap)
+@inline(always)
+pub fn code_find(code: Code, m: Mem, addr: u32, thumb: u32) -> u64 {
+    let v: u32 = addr >> 10u32
+    let b: u64 = code.vtab[(v & 0xFFFFu32).to_u64()].to_u64()
+    if code.tag[b] != v { return NONE }
+    if code.gen[b] != m.pgen[(code.page[b] & 0x1FFFu32).to_u64()] { return NONE }
+    let x: u32 = code.slot[(b << 9u64) | ((addr >> 1u32) & 0x1FFu32).to_u64()]
+    if (x & 1u32) != thumb { return NONE }
+    (x >> 1u32).to_u64()
+}
+
+/// `code_find` with each CPU's small table of recent jumps in front: 1024 pairs of key
+/// and first entry. A key holds `m.cepoch`, which changes with every invalidation, so old
+/// keys stop matching.
+@overflow(wrap)
+@inline(always)
+pub fn jc_find(mut c: Cpu, code: Code, m: Mem, addr: u32, thumb: u32) -> u64 {
+    if !JUMP_CACHE { return code_find(code, m, addr, thumb) }
+    let h: u64 = jc_slot(addr)
+    if c.jc[h] == m.cepoch | (addr | thumb).to_u64() { return c.jc[h | 1u64] }
+    jc_fill(mut c, code, m, addr, thumb)
+}
+
+@overflow(wrap)
+@inline(always)
+fn jc_slot(addr: u32) -> u64 { (((addr >> 1u32) ^ (addr >> 11u32)) & 1023u32).to_u64() << 1u32 }
+
+@overflow(wrap)
+@inline(never)
+fn jc_fill(mut c: Cpu, code: Code, m: Mem, addr: u32, thumb: u32) -> u64 {
+    let first: u64 = code_find(code, m, addr, thumb)
+    if first != NONE {
+        let h: u64 = jc_slot(addr)
+        c.jc[h] = m.cepoch | (addr | thumb).to_u64()
+        c.jc[h | 1u64] = first
+    }
+    first
+}
+
+/// Notes where the run at `addr` is, under the page it reads.
+@overflow(wrap)
+fn code_note(mut code: Code, m: Mem, addr: u32, thumb: u32, phys_page: u32, first: u64) {
+    let v: u32 = addr >> 10u32
+    let b: u64 = code.vtab[(v & 0xFFFFu32).to_u64()].to_u64()
+    let fresh: bool = code.tag[b] != v
+    if fresh {
+        b = code.blocks
+        code.blocks += 1u64
+        code.tag[b] = v
+        code.vtab[(v & 0xFFFFu32).to_u64()] = b.to_u16()
+    }
+    let gen: u32 = m.pgen[(phys_page & 0x1FFFu32).to_u64()]
+    if fresh || code.gen[b] != gen || code.page[b] != phys_page {
+        for k in 0u64..512u64 { code.slot[(b << 9u64) | k] = 0u32 }
+        code.page[b] = phys_page
+        code.gen[b] = gen
+    }
+    code.slot[(b << 9u64) | ((addr >> 1u32) & 0x1FFu32).to_u64()] = (first.to_u32() << 1u32) | thumb
+}
+
+/// The word `CurInstr` holds while the instruction at `a` runs.
+@overflow(wrap)
+fn cur_word(c: Cpu, m: Mem, a: u32, thumb: bool) -> u32 {
+    if c.num == 0u32 {
+        let w: u32 = peek9(c, m, a & ~3u32)
+        if thumb && (a & 2u32) != 0u32 { w >> 16u32 } else { w }
+    } else {
+        if thumb { peek7h(m, a) } else { peek7(m, a) }
+    }
+}
+
+/// Decodes the run that starts at `addr` and returns its first entry, or `NONE` when
+/// that address cannot be decoded.
+@overflow(wrap)
+@cold
+pub fn code_build(c: Cpu, mut m: Mem, mut code: Code, addr: u32, thumb: bool) -> u64 {
+    if !readable(c, m, addr) { return NONE }
+    if code.used + 40u64 > ENTRIES || code.blocks >= BLOCKS {
+        code_clear(mut code)
+        m.cepoch += EPOCH
+    }
+    let step: u32 = if thumb { 2u32 } else { 4u32 }
+    let max: u64 = if c.one { 1u64 } else { RUN_MAX }
+    let first: u64 = code.used
+    let a: u32 = addr
+    let n: u64 = 0u64
+    while true {
+        let insn: u32 = cur_word(c, m, a, thumb)
+        let e: Ent = decode(insn, thumb, a + step + step, c.num == 0u32)
+        let cls: u8 = class_of(c, m, a, thumb)
+        let stop: bool = ends_run(e, thumb)
+        code.ent[code.used] = pack_ent(e, cls)
+        code.word[code.used] = insn
+        code.used += 1u64
+        n += 1u64
+        a += step
+        if stop || n >= max || (a & 0x3FFu32) == 0u32 || !readable(c, m, a) { break }
+    }
+    code.ent[code.used] = OP_END.to_u64()
+    code.used += 1u64
+
+    // mark every line a fetch of this run reads, the two after the last instruction too
+    let lo: u32 = addr & ~3u32
+    let hi: u32 = ((a - step + step + step) & ~3u32)
+    let at: u32 = lo
+    let p1: u32 = page_of(phys_of(c, m, lo))
+    while at <= hi {
+        let phys: u32 = phys_of(c, m, at)
+        if phys != PHYS_NONE { m.cmap[((phys >> 5u32) & 0x3FFFFu32).to_u64()] = 1u8 }
+        at += 4u32
+    }
+    code.builds += 1u64
+    code.built += n
+    if !c.one {
+        let t: u32 = if thumb { 1u32 } else { 0u32 }
+        code_note(mut code, m, addr, t, p1, first)
+        // a slice or a return can resume anywhere in the run: note the other addresses too
+        if MID_ENTRY {
+            let b: u64 = code.vtab[((addr >> 10u32) & 0xFFFFu32).to_u64()].to_u64()
+            for k in 1u64..n {
+                let at: u32 = addr + k.to_u32() * step
+                code.slot[(b << 9u64) | ((at >> 1u32) & 0x1FFu32).to_u64()] = ((first + k).to_u32() << 1u32) | t
+            }
+        }
+    }
+    first
+}
+
+// ---- running ---------------------------------------------------------------
+
+/// Runs decoded code from the next instruction on. Returns the cycles of the last
+/// instruction, or -1 when nothing ran because the address cannot be decoded.
+@overflow(wrap)
+pub fn run_decoded(mut c: Cpu, mut m: Mem, mut code: Code) -> i32 {
+    let last: i32 = -1i32
+    while true {
+        let thumb: bool = (c.cpsr & FLAG_T) != 0u32
+        let step: u32 = if thumb { 2u32 } else { 4u32 }
+        let addr: u32 = c.r[15u64] - step
+        let first: u64 = if c.one { NONE } else { jc_find(mut c, code, m, addr, if thumb { 1u32 } else { 0u32 }) }
+        if first == NONE {
+            first = code_build(c, mut m, mut code, addr, thumb)
+            if first == NONE { return last }
+        }
+        let n: u32 = if c.tr_on {
+            run_traced(mut c, mut m, code.ent.view_of(), code.word.view_of(), code, first)
+        } else {
+            run_plain(mut c, mut m, code.ent.view_of(), code.word.view_of(), code, first)
+        }
+        last = n.to_i32()
+        if !c.lazy || c.ts >= c.target || c.one { return last }
+    }
+    last
+}
+
+/// One instruction the fetch-by-fetch way, as the interpreter this one is measured
+/// against does it.
+@overflow(wrap)
+pub fn step(mut c: Cpu, mut m: Mem) -> i32 {
+    if c.num == 0u32 {
+        if (c.cpsr & FLAG_T) != 0u32 {
+            c.r[15u64] += 2u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            if (c.r[15u64] & 2u32) != 0u32 {
+                c.next1 >>= 16u32
+                c.code_cycles = 0i32
+            } else {
+                let w: u32 = code_read32_9(mut c, mut m, c.r[15u64], false)
+                c.next1 = w
+            }
+            if c.tr_on { record(mut c, c.r[15u64] - 4u32, c.cur & 0xFFFFu32, 1u32) }
+            run_thumb((c.cur >> 6u32) & 0x3FFu32, mut c, mut m)
+        } else {
+            c.r[15u64] += 4u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            let w: u32 = code_read32_9(mut c, mut m, c.r[15u64], false)
+            c.next1 = w
+            if c.tr_on { record(mut c, c.r[15u64] - 8u32, c.cur, 0u32) }
+            if check_cond(c.cpsr, c.cur >> 28u32) {
+                run_arm(((c.cur >> 4u32) & 0xFu32) | ((c.cur >> 16u32) & 0xFF0u32), mut c, mut m)
+            } else if (c.cur & 0xFE00_0000u32) == 0xFA00_0000u32 {
+                a_blx_imm(mut c, mut m)
+            } else {
+                add_c(mut c, m)
+            }
+        }
+    } else {
+        if (c.cpsr & FLAG_T) != 0u32 {
+            c.r[15u64] += 2u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            let w: u32 = bus7_read16(mut c, mut m, c.r[15u64])
+            c.next1 = w
+            if c.tr_on { record(mut c, c.r[15u64] - 4u32, c.cur & 0xFFFFu32, 1u32) }
+            run_thumb((c.cur >> 6u32) & 0x3FFu32, mut c, mut m)
+        } else {
+            c.r[15u64] += 4u32
+            c.cur = c.next0
+            c.next0 = c.next1
+            let w: u32 = bus7_read32(mut c, mut m, c.r[15u64])
+            c.next1 = w
+            if c.tr_on { record(mut c, c.r[15u64] - 8u32, c.cur, 0u32) }
+            if check_cond(c.cpsr, c.cur >> 28u32) {
+                run_arm(((c.cur >> 4u32) & 0xFu32) | ((c.cur >> 16u32) & 0xFF0u32), mut c, mut m)
+            } else {
+                add_c(mut c, m)
+            }
+        }
+    }
+    c.jumped = false
+    c.count += 1u64
+    c.stepped += 1u64
+    let n: i32 = c.cycles
+    c.ts += n.to_i64().to_u64()
+    c.cycles = 0i32
+    n
+}
+
+/// At least one instruction, decoded when that is safe. Returns its last one's cycles.
+fn advance(mut c: Cpu, mut m: Mem, mut code: Code) -> i32 {
+    // cycles already waiting belong to the next instruction: the plain step counts them
+    if !c.kicked && c.cycles == 0i32 {
+        if !c.lazy && pipe_ok(c, m) { c.lazy = true }
+        if c.lazy {
+            let r: i32 = run_decoded(mut c, mut m, mut code)
+            if r >= 0i32 { return r }
+        }
+    }
+    if c.lazy {
+        materialize(mut c, m)
+        c.lazy = false
+    }
+    step(mut c, mut m)
+}
+
+@overflow(wrap)
+fn run_slice(mut c: Cpu, mut m: Mem, mut code: Code) {
+    refresh_cyc(mut c, m)
+    let n: i32 = 0i32
+    while c.ts < c.target {
+        if (c.halted | c.irq) != 0u32 { kick(mut c) }
+        while true {
+            n = advance(mut c, mut m, mut code)
+            if c.ts >= c.target || c.one { break }
+        }
+        if c.kicked {
+            // the last instruction halted or raised something: take its cycles back and
+            // do what the reference does after it
+            c.kicked = false
+            c.target = c.saved
+            c.ts -= n.to_i64().to_u64()
+            c.cycles = n
+            if c.halted != 0u32 {
+                if c.halted == 1u32 && c.ts < c.target { c.ts = c.target }
+                break
+            }
+            if c.irq != 0u32 { trigger_irq(mut c, mut m) }
+            c.ts += c.cycles.to_i64().to_u64()
+            c.cycles = 0i32
+            c.jumped = false
+        }
+        if c.one { break }
+    }
+    if c.lazy {
+        materialize(mut c, m)
+        c.lazy = false
+    }
+    if c.halted == 2u32 { c.halted = 0u32 }
+}
+
+/// The ARM9 interpreter.
+pub fn execute9(mut c: Cpu, mut m: Mem, mut code: Code) {
+    if !enter(mut c, mut m) { return }
+    c.jumped = false
+    run_slice(mut c, mut m, mut code)
+}
+
+/// The ARM7 interpreter.
+pub fn execute7(mut c: Cpu, mut m: Mem, mut code: Code) {
+    if !enter(mut c, mut m) { return }
+    c.jumped = false
+    run_slice(mut c, mut m, mut code)
+}
+
+// ---- jumps while the fetched words are not kept ------------------------------
+
+@overflow(wrap)
+pub fn fetch_cost9(c: Cpu, m: Mem, a: u32, branch: bool) -> i32 {
+    if a < m.itcm_size { return 1i32 }
+    let cc: i32 = c.region_code_cycles
+    if cc != 0xFFi32 { return cc }
+    if branch || (a & 0x1Fu32) == 0u32 { 3i32 } else { 1i32 }
+}
+
+/// The rest of an ARM9 jump with nothing fetched: only the timing of the fetches. False
+/// when the target cannot be decoded, so the jump must fetch.
+@overflow(wrap)
+pub fn lean_jump9(mut c: Cpu, mut m: Mem, target: u32, moved: bool) -> bool {
+    let thumb: bool = (target & 1u32) != 0u32
+    let addr: u32 = if thumb { target & ~1u32 } else { target & ~3u32 }
+    if moved { setup_code_mem(mut c, m, addr) }
+    if !readable9(c, m, addr) { return false }
+    if thumb {
+        c.r[15u64] = addr + 2u32
+        if (addr & 2u32) != 0u32 {
+            let f1: i32 = fetch_cost9(c, m, addr - 2u32, true)
+            let f2: i32 = fetch_cost9(c, m, addr + 2u32, false)
+            c.cycles += f1 + f2
+            c.code_cycles = f2
+        } else {
+            let f: i32 = fetch_cost9(c, m, addr, true)
+            c.cycles += f
+            c.code_cycles = f
+        }
+        c.cpsr |= FLAG_T
+    } else {
+        c.r[15u64] = addr + 4u32
+        let f1: i32 = fetch_cost9(c, m, addr, true)
+        let f2: i32 = fetch_cost9(c, m, addr + 4u32, false)
+        c.cycles += f1 + f2
+        c.code_cycles = f2
+        c.cpsr &= ~FLAG_T
+    }
+    if (pu_bits(c, m, addr) & 4u8) == 0u8 { prefetch_abort(mut c, mut m) }
+    true
+}
+
+@overflow(wrap)
+pub fn lean_jump7(mut c: Cpu, m: Mem, target: u32) -> bool {
+    let thumb: bool = (target & 1u32) != 0u32
+    let addr: u32 = if thumb { target & ~1u32 } else { target & ~3u32 }
+    if !readable7(m, addr) { return false }
+    if thumb {
+        c.r[15u64] = addr + 2u32
+        c.cycles += t7(c, m, c.code_cycles, 0u64) + t7(c, m, c.code_cycles, 1u64)
+        c.cpsr |= FLAG_T
+    } else {
+        c.r[15u64] = addr + 4u32
+        c.cycles += t7(c, m, c.code_cycles, 2u64) + t7(c, m, c.code_cycles, 3u64)
+        c.cpsr &= ~FLAG_T
+    }
+    true
+}
