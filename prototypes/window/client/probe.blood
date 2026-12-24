@@ -1,0 +1,97 @@
+/// `client --probe LOG`: can SDL open audio and drain it, and does a (virtual)
+/// gamepad's button arrive? Plays only into whatever SDL_AUDIO_DRIVER names; run
+/// it through sandbox.sh, where no sound device exists.
+namespace client
+
+pub extern service Pad {
+    fn audio_driver() -> u64 = "SDL_GetCurrentAudioDriver";
+    fn open_audio(device: u32, @ptr spec: [u32], callback: u64, userdata: u64) -> u64 = "SDL_OpenAudioDeviceStream";
+    fn resume_audio(stream: u64) -> bool = "SDL_ResumeAudioStreamDevice";
+    fn put_audio(stream: u64, @ptr data: [u8], len: i32) -> bool = "SDL_PutAudioStreamData";
+    fn audio_queued(stream: u64) -> i32 = "SDL_GetAudioStreamQueued";
+    fn destroy_audio(stream: u64) = "SDL_DestroyAudioStream";
+    fn attach_virtual(@ptr desc: [u64]) -> u32 = "SDL_AttachVirtualJoystick";
+    fn detach_virtual(id: u32) -> bool = "SDL_DetachVirtualJoystick";
+    fn open_gamepad(id: u32) -> u64 = "SDL_OpenGamepad";
+    fn gamepad_joystick(gamepad: u64) -> u64 = "SDL_GetGamepadJoystick";
+    fn set_virtual_button(joystick: u64, button: i32, down: bool) -> bool = "SDL_SetJoystickVirtualButton";
+    fn update_joysticks() = "SDL_UpdateJoysticks";
+    fn close_gamepad(gamepad: u64) = "SDL_CloseGamepad";
+}
+
+fn probe_audio(mut log: Vec<u8>) needs { client.Sdl, client.Pad, std.Unsafe, std.sys.Stdio } {
+    if !client.Sdl.init(INIT_AUDIO) {
+        append(mut log, "audio: init failed\n")
+        report("audio")
+        return
+    }
+    append(mut log, "audio driver: ")
+    append_text(mut log, client.Pad.audio_driver())
+    // Signed 16-bit, stereo, 48000 Hz; default playback device.
+    let spec: [u32; 3] = [0x8010u32, 2u32, 48000u32]
+    let stream: u64 = client.Pad.open_audio(0xFFFFFFFFu32, spec, 0u64, 0u64)
+    if stream == 0u64 {
+        append(mut log, "\naudio: no stream\n")
+        report("audio")
+        return
+    }
+    let sound: Vec<u8> = []
+    // 200 ms of a quiet 500 Hz square wave.
+    for i in 0..9600u64 {
+        let high: bool = (i / 48u64) % 2u64 == 0u64
+        for _ in 0..2u64 {
+            sound.push(if high { 0x00u8 } else { 0x00u8 })
+            sound.push(if high { 0x02u8 } else { 0xFEu8 })
+        }
+    }
+    let put: bool = client.Pad.put_audio(stream, sound.view_of(), sound.len().to_i32())
+    let before: i32 = client.Pad.audio_queued(stream)
+    let resumed: bool = client.Pad.resume_audio(stream)
+    client.Sdl.delay(600u32)
+    let after: i32 = client.Pad.audio_queued(stream)
+    append(mut log, "\naudio: put ${put} resumed ${resumed} queued ${before} then ${after} bytes after 600 ms\n")
+    client.Pad.destroy_audio(stream)
+}
+
+fn probe_gamepad(mut log: Vec<u8>) needs { client.Sdl, client.Pad, std.Unsafe, std.sys.Stdio } {
+    if !client.Sdl.init(INIT_GAMEPAD) {
+        append(mut log, "gamepad: init failed\n")
+        report("gamepad")
+        return
+    }
+    // SDL_VirtualJoystickDesc is 136 bytes: version (its size), type GAMEPAD,
+    // then six axes and fifteen buttons. The rest is null.
+    let desc: [u64; 17] = [0u64; 17]
+    desc[0] = 136u64 | (1u64 << 32u64)
+    desc[1] = (6u64 << 32u64) | (15u64 << 48u64)
+    let id: u32 = client.Pad.attach_virtual(desc)
+    if id == 0u32 {
+        append(mut log, "gamepad: virtual joystick refused\n")
+        report("gamepad")
+        return
+    }
+    let pad: u64 = client.Pad.open_gamepad(id)
+    let ev: [u8; 128] = [0u8; 128]
+    while client.Sdl.poll_event(mut ev) {}
+    let pressed: bool = pad != 0u64 && client.Pad.set_virtual_button(client.Pad.gamepad_joystick(pad), 0i32, true)
+    client.Pad.update_joysticks()
+    let button: u64 = 999u64
+    while client.Sdl.poll_event(mut ev) {
+        if load_u32(ev, 0u64) == EVENT_GAMEPAD_BUTTON_DOWN { button = ev[20].to_u64() }
+    }
+    append(mut log, "gamepad: opened ${pad != 0u64} pressed ${pressed} button event ${button}\n")
+    if pad != 0u64 { client.Pad.close_gamepad(pad) }
+    let _ = client.Pad.detach_virtual(id)
+}
+
+pub fn probe(path: str) -> u8 needs { client.Sdl, client.Pad, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+    let log: Vec<u8> = []
+    probe_audio(mut log)
+    probe_gamepad(mut log)
+    client.Sdl.quit()
+    let ok: bool = try {
+        std.sys.Fs.write(path, log)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok { 0u8 } else { 5u8 }
+}

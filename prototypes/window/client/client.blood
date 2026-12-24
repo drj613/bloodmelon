@@ -1,0 +1,271 @@
+/// Shows the producer's picture at a whole-number scale, sends keys and clicks
+/// back, and quits on Escape, window close or when the producer goes away.
+///
+///   client SOCKET SHM-NAME LOG [--scale N] [--sleep-ms N] [--skip-every N]
+///          [--windows N] [--no-window] [--presentation]
+///
+/// LOG gets one line per event, "kind time a b":
+///   R received a frame (seq, applied input serial)
+///   K key press (serial, scancode)   B button press (serial, x*1000+y)
+///   C the present call for a frame returned (seq, applied input serial)
+///   P presented at (seq, applied), X discarded: with --presentation
+///   N renderer name, not timed
+namespace client
+
+@derive(Copy)
+pub struct Options {
+    scale: u64 = 2u64
+    sleep_ms: u64 = 0u64
+    skip_every: u64 = 0u64
+    windows: u64 = 1u64
+    no_window: bool = false
+    presentation: bool = false
+}
+
+@derive(Copy)
+struct View {
+    window: u64 = 0u64
+    renderer: u64 = 0u64
+    texture: u64 = 0u64
+}
+
+fn line(mut log: Vec<u8>, kind: str, t: u64, a: u64, b: u64) {
+    append(mut log, "$kind $t $a $b\n")
+}
+
+fn load_u32(ev: [u8], at: u64) -> u64 { std.bytes.load_u32_le(ev, at).to_u64() }
+
+/// Take every waiting frame message; return the newest (seq 0 if none) and
+/// whether the producer closed the socket.
+fn drain_frames(sock: i32, mut log: Vec<u8>) -> (u64, u64, bool) needs { common.Libc } {
+    let seq: u64 = 0u64
+    let applied: u64 = 0u64
+    loop {
+        let msg: [u64; 4] = [0u64; 4]
+        let n: i64 = common.Libc.recv(sock, mut msg, 32u64, common.MSG_DONTWAIT)
+        if n == 0i64 { return (seq, applied, true) }
+        if n != 32i64 { break }
+        seq = msg[1]
+        applied = msg[3]
+        line(mut log, "R", common.now_ns(), seq, applied)
+    }
+    (seq, applied, false)
+}
+
+/// The transport alone: receive, read the frame number from shared memory, no window.
+fn run_without_window(sock: i32, frames: u64, mut log: Vec<u8>) needs { common.Libc, std.Unsafe } {
+    loop {
+        let fds: [u32; 2] = [sock.to_u32(), common.POLLIN]
+        let _ = common.Libc.poll(mut fds, 1u64, -1i32)
+        let (seq, applied, closed) = drain_frames(sock, mut log)
+        if seq != 0u64 {
+            let at: u64 = frames + (seq % common.SLOTS) * common.FRAME_BYTES
+            let first: u32 = std.ffi.MutPtr.from_raw<u32>(at).read_at(0u64)
+            assert first == 0xFF00FFu32
+            line(mut log, "C", common.now_ns(), seq, applied)
+        }
+        if closed { break }
+    }
+}
+
+fn open_view(o: client.Options, mut log: Vec<u8>) -> View needs { client.Sdl, std.Unsafe } {
+    let title: Vec<u8> = common.c_string("window prototype")
+    let v: View = View {}
+    v.window = client.Sdl.create_window(title.view_of(), (common.W * o.scale).to_i32(), (common.H * o.scale).to_i32(), 0u64)
+    if v.window == 0u64 { return v }
+    v.renderer = client.Sdl.create_renderer(v.window, 0u64)
+    if v.renderer == 0u64 { return v }
+    let _ = client.Sdl.set_vsync(v.renderer, 0i32)
+    v.texture = client.Sdl.create_texture(v.renderer, PIXELFORMAT_XRGB8888, TEXTUREACCESS_STREAMING, common.W.to_i32(), common.H.to_i32())
+    let _ = client.Sdl.set_texture_scale_mode(v.texture, SCALEMODE_NEAREST)
+    let _ = client.Sdl.set_logical_presentation(v.renderer, common.W.to_i32(), common.H.to_i32(), PRESENTATION_INTEGER_SCALE)
+    append(mut log, "N 0 ")
+    append_text(mut log, client.Sdl.renderer_name(v.renderer))
+    append(mut log, " 0\n")
+    v
+}
+
+fn present(v: View, sleep_ms: u64) needs { client.Sdl } {
+    let _ = client.Sdl.render_clear(v.renderer)
+    let _ = client.Sdl.render_texture(v.renderer, v.texture, 0u64, 0u64)
+    if sleep_ms > 0u64 { client.Sdl.delay(sleep_ms.to_u32()) }
+    let _ = client.Sdl.render_present(v.renderer)
+}
+
+fn close_view(v: View) needs { client.Sdl } {
+    if v.texture != 0u64 { client.Sdl.destroy_texture(v.texture) }
+    if v.renderer != 0u64 { client.Sdl.destroy_renderer(v.renderer) }
+    if v.window != 0u64 { client.Sdl.destroy_window(v.window) }
+}
+
+fn run_window(o: client.Options, sock: i32, frames: u64, mut log: Vec<u8>) -> u8 needs { client.Sdl, client.Wl, client.Callbacks, common.Libc, std.Unsafe, std.sys.Stdio } {
+    if !client.Sdl.init(client.INIT_VIDEO) {
+        report("SDL_Init")
+        return 1u8
+    }
+    defer client.Sdl.quit()
+    let main_view: View = open_view(o, mut log)
+    let other: View = if o.windows > 1u64 { open_view(o, mut log) } else { View {} }
+    if main_view.texture == 0u64 {
+        report("window")
+        return 1u8
+    }
+    defer close_view(main_view)
+    defer close_view(other)
+
+    // Wayland's own file descriptor, so one poll wakes for frames and for input.
+    let prop: Vec<u8> = common.c_string("SDL.window.wayland.display")
+    let display: u64 = client.Sdl.get_pointer_property(client.Sdl.get_window_properties(main_view.window), prop.view_of(), 0u64)
+    let wl: i32 = if display == 0u64 { -1i32 } else { client.Sdl.wayland_fd(display) }
+
+    let surface_prop: Vec<u8> = common.c_string("SDL.window.wayland.surface")
+    let surface: u64 = client.Sdl.get_pointer_property(client.Sdl.get_window_properties(main_view.window), surface_prop.view_of(), 0u64)
+    let presentation: client.Presentation = client.Presentation {}
+    if o.presentation && display != 0u64 && surface != 0u64 {
+        presentation = presentation_open(display)
+        if presentation.proxy == 0u64 { report("no wp_presentation") }
+    }
+
+    let ev: [u8; 128] = [0u8; 128]
+    let serial: u64 = 0u64
+    let received: u64 = 0u64
+    let shown: u64 = 0u64
+    let applied: u64 = 0u64
+    let delayed: u64 = 0u64
+    let running: bool = true
+    while running {
+        let (seq, now_applied, closed) = drain_frames(sock, mut log)
+        if closed { break }
+        let redraw: bool = false
+        if seq != 0u64 {
+            received += 1u64
+            if o.skip_every == 0u64 || received % o.skip_every != 0u64 {
+                shown = seq
+                applied = now_applied
+                let at: u64 = frames + (seq % common.SLOTS) * common.FRAME_BYTES
+                let pitch: i32 = (common.W * 4u64).to_i32()
+                let _ = client.Sdl.update_texture(main_view.texture, 0u64, at, pitch)
+                if other.texture != 0u64 { let _ = client.Sdl.update_texture(other.texture, 0u64, at, pitch) }
+                redraw = true
+            }
+        }
+        if redraw {
+            // The delay meter's check: hold back only the first commit that shows an
+            // input, so the sleep adds its own length and nothing else.
+            let sleep_ms: u64 = if applied != delayed { o.sleep_ms } else { 0u64 }
+            delayed = applied
+            presentation_request(mut presentation, surface, shown, applied)
+            present(main_view, sleep_ms)
+            line(mut log, "C", common.now_ns(), shown, applied)
+            if other.texture != 0u64 { present(other, 0u64) }
+        }
+        let exposed: bool = false
+        while client.Sdl.poll_event(mut ev) {
+            let kind: u64 = load_u32(ev, 0u64)
+            if kind == EVENT_QUIT || kind == EVENT_CLOSE_REQUESTED {
+                running = false
+            } else if kind == EVENT_EXPOSED {
+                exposed = true
+            } else if kind == EVENT_KEY_DOWN || kind == EVENT_KEY_UP {
+                let scancode: u64 = load_u32(ev, 24u64)
+                let down: u64 = if kind == EVENT_KEY_DOWN { 1u64 } else { 0u64 }
+                if ev[37] != 0u8 { continue }
+                if scancode == SCANCODE_ESCAPE {
+                    running = false
+                    continue
+                }
+                if down == 1u64 {
+                    serial += 1u64
+                    line(mut log, "K", common.now_ns(), serial, scancode)
+                    let msg: [u64; 4] = [common.KEY, scancode, down, serial]
+                    let _ = common.Libc.send(sock, msg, 32u64, 0x4000i32)
+                }
+            } else if kind == EVENT_MOUSE_DOWN {
+                let _ = client.Sdl.to_render_coordinates(main_view.renderer, mut ev)
+                let x: f32 = std.f32.from_bits(std.bytes.load_u32_le(ev, 28u64))
+                let y: f32 = std.f32.from_bits(std.bytes.load_u32_le(ev, 32u64))
+                // Outside the picture (the border of a scaled window) is not a touch.
+                if x >= 0.0 && x < 256.0 && y >= 0.0 && y < 384.0 {
+                    serial += 1u64
+                    line(mut log, "B", common.now_ns(), serial, x.to_u64() * 1000u64 + y.to_u64())
+                    let msg: [u64; 4] = [common.BUTTON, x.to_u64(), y.to_u64(), serial]
+                    let _ = common.Libc.send(sock, msg, 32u64, 0x4000i32)
+                }
+            }
+        }
+        if !running { break }
+        if exposed && shown != 0u64 {
+            present(main_view, 0u64)
+            if other.texture != 0u64 { present(other, 0u64) }
+        }
+        let fds: [u32; 4] = [sock.to_u32(), common.POLLIN, wl.to_u32(), common.POLLIN]
+        // Without the Wayland descriptor, wake every few milliseconds for input.
+        let _ = common.Libc.poll(mut fds, if wl < 0i32 { 1u64 } else { 2u64 }, if wl < 0i32 { 4i32 } else { 1000i32 })
+    }
+    presentation_log(presentation, mut log)
+    let bye: [u64; 4] = [common.QUIT, 0u64, 0u64, 0u64]
+    let _ = common.Libc.send(sock, bye, 32u64, 0x4000i32)
+    0u8
+}
+
+fn number(s: str) -> u64 { std.num.parse_u64(s) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 } }
+
+fn run(a: Vec<str>) -> u8 needs { client.Sdl, client.Pad, client.Wl, client.Callbacks, common.Libc, std.Unsafe, std.sys.Fs, std.sys.Stdio } {
+    if a.len() == 2u64 && a[0] == "--probe" { return probe(a[1]) }
+    if a.len() < 3u64 { return 2u8 }
+    let o: client.Options = client.Options {}
+    let i: u64 = 3u64
+    while i < a.len() {
+        let flag: str = a[i]
+        let value: str = if i + 1u64 < a.len() { a[i + 1u64] } else { "" }
+        if flag == "--presentation" {
+            o.presentation = true
+            i += 1u64
+            continue
+        }
+        if flag == "--no-window" {
+            o.no_window = true
+            i += 1u64
+            continue
+        }
+        if flag == "--scale" { o.scale = number(value) }
+        else if flag == "--sleep-ms" { o.sleep_ms = number(value) }
+        else if flag == "--skip-every" { o.skip_every = number(value) }
+        else if flag == "--windows" { o.windows = number(value) }
+        else { return 2u8 }
+        i += 2u64
+    }
+    let sock: i32 = common.connect_to(a[0])
+    if sock < 0i32 { return 3u8 }
+    let frames: u64 = common.map_frames(a[1], false)
+    if frames == 0u64 { return 4u8 }
+    let log: Vec<u8> = []
+    let status: u8 = 0u8
+    if o.no_window {
+        run_without_window(sock, frames, mut log)
+    } else {
+        status = run_window(o, sock, frames, mut log)
+    }
+    let ok: bool = try {
+        std.sys.Fs.write(a[2], log)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok { status } else { 5u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a: Vec<str> = std.os.args()
+        provide { std.Unsafe } {
+            provide { common.Libc } {
+                provide { client.Sdl } {
+                    provide { client.Wl } {
+                        provide { client.Callbacks } {
+                            provide { client.Pad } { run(a) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

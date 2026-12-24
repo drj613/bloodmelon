@@ -1,0 +1,221 @@
+/// Wayland's presentation-time protocol, spoken to libwayland-client from Blood:
+/// for each commit, when the compositor showed it, or that it never did. SDL does
+/// not expose this. No C file: the two protocol interfaces are built as C structs
+/// in anonymous memory, and the listeners are `@c_fn` callbacks.
+namespace client
+
+/// Records of 32 bytes: frame seq, applied input serial, presented at, 0 waiting /
+/// 1 presented / 2 discarded.
+pub const RECORDS: u64 = 16384u64
+/// The mapping: tables in the first page, then the records.
+const AREA_BYTES: u64 = 528384u64
+const GLOBAL_NAME: u64 = 3072u64
+const CLOCK_ID: u64 = 3080u64
+
+pub extern service Wl {
+    fn marshal(proxy: u64, opcode: u32, interface: u64, version: u32, flags: u32, @ptr mut args: [u64]) -> u64 = "wl_proxy_marshal_array_flags";
+    fn add_listener(proxy: u64, implementation: u64, data: u64) -> i32 = "wl_proxy_add_listener";
+    fn get_version(proxy: u64) -> u32 = "wl_proxy_get_version";
+    fn destroy(proxy: u64) = "wl_proxy_destroy";
+    fn roundtrip(display: u64) -> i32 = "wl_display_roundtrip";
+    fn dlsym(handle: u64, @ptr name: [u8]) -> u64 = "dlsym";
+}
+
+fn word(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+fn read_word(at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).read() }
+
+@c_fn("p_global")
+fn on_global(data: u64, registry: u64, name: u32, interface: u64, version: u32) {
+    provide { std.Unsafe } {
+        let want: [u8] = "wp_presentation"
+        let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(interface)
+        let same: bool = true
+        for i in 0..want.len() {
+            if p.read_at(i) != want[i] { same = false; break }
+        }
+        if same && p.read_at(want.len()) == 0u8 { word(data + GLOBAL_NAME, name.to_u64()) }
+    }
+}
+
+@c_fn("p_global_remove")
+fn on_global_remove(data: u64, registry: u64, name: u32) {}
+
+@c_fn("p_clock_id")
+fn on_clock_id(data: u64, presentation: u64, clock: u32) {
+    provide { std.Unsafe } { word(data + CLOCK_ID, clock.to_u64()) }
+}
+
+@c_fn("p_sync_output")
+fn on_sync_output(data: u64, feedback: u64, output: u64) {}
+
+@c_fn("p_presented")
+fn on_presented(record: u64, feedback: u64, sec_hi: u32, sec_lo: u32, nsec: u32, refresh: u32, seq_hi: u32, seq_lo: u32, flags: u32) {
+    provide { std.Unsafe } {
+        let sec: u64 = (sec_hi.to_u64() << 32u64) | sec_lo.to_u64()
+        word(record + 16u64, sec * 1_000_000_000u64 + nsec.to_u64())
+        word(record + 24u64, 1u64)
+        provide { client.Wl } { client.Wl.destroy(feedback) }
+    }
+}
+
+@c_fn("p_discarded")
+fn on_discarded(record: u64, feedback: u64) {
+    provide { std.Unsafe } {
+        word(record + 24u64, 2u64)
+        provide { client.Wl } { client.Wl.destroy(feedback) }
+    }
+}
+
+extern service Callbacks {
+    @c_symbol("p_global") fn global() -> std.ffi.CFn<u64>;
+    @c_symbol("p_global_remove") fn global_remove() -> std.ffi.CFn<u64>;
+    @c_symbol("p_clock_id") fn clock_id() -> std.ffi.CFn<u64>;
+    @c_symbol("p_sync_output") fn sync_output() -> std.ffi.CFn<u64>;
+    @c_symbol("p_presented") fn presented() -> std.ffi.CFn<u64>;
+    @c_symbol("p_discarded") fn discarded() -> std.ffi.CFn<u64>;
+}
+
+@derive(Copy)
+pub struct Presentation {
+    area: u64 = 0u64
+    proxy: u64 = 0u64
+    feedback_interface: u64 = 0u64
+    feedback_listener: u64 = 0u64
+    count: u64 = 0u64
+}
+
+/// Bytes written so far into the first page, for the strings and tables.
+@derive(Copy)
+struct Tables { at: u64 }
+
+fn put_word(mut t: Tables, v: u64) -> u64 needs { std.Unsafe } {
+    let here: u64 = t.at
+    word(here, v)
+    t.at += 8u64
+    here
+}
+
+fn put_str(mut t: Tables, s: str) -> u64 needs { std.Unsafe } {
+    let b: [u8] = s
+    let here: u64 = t.at
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(here)
+    for i in 0..b.len() { p.write_at(i, b[i]) }
+    p.write_at(b.len(), 0u8)
+    t.at += ((b.len() + 8u64) / 8u64) * 8u64
+    here
+}
+
+/// A `struct wl_interface`: name, version, method count, methods, event count, events.
+fn put_interface(mut t: Tables, name: u64, methods: u64, method_count: u64, events: u64, event_count: u64) -> u64 needs { std.Unsafe } {
+    let here: u64 = put_word(mut t, name)
+    let _ = put_word(mut t, 1u64 | (method_count << 32u64))
+    let _ = put_word(mut t, methods)
+    let _ = put_word(mut t, event_count)
+    let _ = put_word(mut t, events)
+    here
+}
+
+/// The address of a symbol the program already loaded.
+fn symbol(name: str) -> u64 needs { client.Wl } {
+    let n: Vec<u8> = common.c_string(name)
+    client.Wl.dlsym(0u64, n.view_of())
+}
+
+/// A `struct wl_message`: name, signature, argument types.
+fn put_message(mut t: Tables, name: u64, signature: u64, types: u64) -> u64 needs { std.Unsafe } {
+    let here: u64 = put_word(mut t, name)
+    let _ = put_word(mut t, signature)
+    let _ = put_word(mut t, types)
+    here
+}
+
+/// Bind wp_presentation on SDL's display. `proxy` is 0 if the compositor has none.
+pub fn presentation_open(display: u64) -> client.Presentation needs { client.Wl, client.Callbacks, common.Libc, std.Unsafe } {
+    let p: client.Presentation = client.Presentation {}
+    let at: i64 = common.Libc.mmap(0u64, AREA_BYTES, 3i32, 0x22i32, -1i32, 0i64)
+    if at == -1i64 { return p }
+    p.area = at.to_u64()
+    let t: Tables = Tables { at: p.area }
+
+    let registry_interface: u64 = symbol("wl_registry_interface")
+
+    // Argument types of the messages: the interface for each object, else null.
+    let nulls: u64 = t.at
+    for _ in 0..8u64 { let _ = put_word(mut t, 0u64) }
+    let on_types: u64 = put_word(mut t, symbol("wl_surface_interface"))
+    let feedback_slot: u64 = put_word(mut t, 0u64)
+    let output_types: u64 = put_word(mut t, symbol("wl_output_interface"))
+
+    let n_destroy: u64 = put_str(mut t, "destroy")
+    let n_feedback: u64 = put_str(mut t, "feedback")
+    let n_clock: u64 = put_str(mut t, "clock_id")
+    let n_sync: u64 = put_str(mut t, "sync_output")
+    let n_presented: u64 = put_str(mut t, "presented")
+    let n_discarded: u64 = put_str(mut t, "discarded")
+    let s_none: u64 = put_str(mut t, "")
+    let s_on: u64 = put_str(mut t, "on")
+    let s_u: u64 = put_str(mut t, "u")
+    let s_o: u64 = put_str(mut t, "o")
+    let s_times: u64 = put_str(mut t, "uuuuuuu")
+    let n_presentation: u64 = put_str(mut t, "wp_presentation")
+    let n_fb: u64 = put_str(mut t, "wp_presentation_feedback")
+
+    let requests: u64 = put_message(mut t, n_destroy, s_none, nulls)
+    let _ = put_message(mut t, n_feedback, s_on, on_types)
+    let events: u64 = put_message(mut t, n_clock, s_u, nulls)
+    let fb_events: u64 = put_message(mut t, n_sync, s_o, output_types)
+    let _ = put_message(mut t, n_presented, s_times, nulls)
+    let _ = put_message(mut t, n_discarded, s_none, nulls)
+
+    let presentation_interface: u64 = put_interface(mut t, n_presentation, requests, 2u64, events, 1u64)
+    p.feedback_interface = put_interface(mut t, n_fb, 0u64, 0u64, fb_events, 3u64)
+    word(feedback_slot, p.feedback_interface)
+
+    let registry_listener: u64 = put_word(mut t, std.ffi.CFn.raw(client.Callbacks.global()))
+    let _ = put_word(mut t, std.ffi.CFn.raw(client.Callbacks.global_remove()))
+    let clock_listener: u64 = put_word(mut t, std.ffi.CFn.raw(client.Callbacks.clock_id()))
+    p.feedback_listener = put_word(mut t, std.ffi.CFn.raw(client.Callbacks.sync_output()))
+    let _ = put_word(mut t, std.ffi.CFn.raw(client.Callbacks.presented()))
+    let _ = put_word(mut t, std.ffi.CFn.raw(client.Callbacks.discarded()))
+    assert t.at <= p.area + GLOBAL_NAME
+
+    // wl_display.get_registry, then wl_registry.bind.
+    let args: [u64; 4] = [0u64; 4]
+    let registry: u64 = client.Wl.marshal(display, 1u32, registry_interface, client.Wl.get_version(display), 0u32, mut args)
+    let _ = client.Wl.add_listener(registry, registry_listener, p.area)
+    let _ = client.Wl.roundtrip(display)
+    let name: u64 = read_word(p.area + GLOBAL_NAME)
+    if name == 0u64 { return p }
+    let bind: [u64; 4] = [name, n_presentation, 1u64, 0u64]
+    p.proxy = client.Wl.marshal(registry, 0u32, presentation_interface, 1u32, 0u32, mut bind)
+    let _ = client.Wl.add_listener(p.proxy, clock_listener, p.area)
+    let _ = client.Wl.roundtrip(display)
+    // Only CLOCK_MONOTONIC times compare with the rest of the log.
+    if read_word(p.area + CLOCK_ID) != 1u64 { p.proxy = 0u64 }
+    p
+}
+
+/// Ask about the next commit of `surface`.
+pub fn presentation_request(mut p: client.Presentation, surface: u64, seq: u64, applied: u64) needs { client.Wl, std.Unsafe } {
+    if p.proxy == 0u64 || p.count >= RECORDS { return }
+    let record: u64 = p.area + 4096u64 + p.count * 32u64
+    word(record, seq)
+    word(record + 8u64, applied)
+    let args: [u64; 2] = [surface, 0u64]
+    let fb: u64 = client.Wl.marshal(p.proxy, 1u32, p.feedback_interface, 1u32, 0u32, mut args)
+    let _ = client.Wl.add_listener(fb, p.feedback_listener, record)
+    p.count += 1u64
+}
+
+/// "P time seq applied" for each commit shown, "X 0 seq applied" for each discarded.
+pub fn presentation_log(p: client.Presentation, mut log: Vec<u8>) needs { std.Unsafe } {
+    for i in 0..p.count {
+        let record: u64 = p.area + 4096u64 + i * 32u64
+        let status: u64 = read_word(record + 24u64)
+        if status == 1u64 {
+            line(mut log, "P", read_word(record + 16u64), read_word(record), read_word(record + 8u64))
+        } else if status == 2u64 {
+            line(mut log, "X", 0u64, read_word(record), read_word(record + 8u64))
+        }
+    }
+}

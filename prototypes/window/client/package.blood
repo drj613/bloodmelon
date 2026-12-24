@@ -1,0 +1,13 @@
+/// The window client: Blood calling SDL3 through its C interface, no C glue.
+/// The link needs `libSDL3.so`. Where only the runtime `libSDL3.so.0` is installed,
+/// run.sh puts a copy at `lib/libSDL3.so` in its build folder; the program still
+/// loads the system library.
+Package {
+    name: "client"
+    entry: "client.main"
+    deps: [Dep { name: "common", allow_ffi: true }]
+    ffi: .Some { value: Ffi {
+        symbols: ["SDL_*", "wl_display_get_fd", "wl_display_roundtrip", "wl_proxy_*", "dlsym", "p_*"]
+        linux: Link { libs: ["SDL3", "wayland-client"], lib_dirs: ["lib"] }
+    } }
+}

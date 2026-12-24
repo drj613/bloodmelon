@@ -1,0 +1,4 @@
+Package {
+    name: "common"
+    ffi: Ffi { symbols: ["accept4", "bind", "clock_gettime", "close", "connect", "ftruncate", "listen", "mmap", "poll", "read", "recv", "send", "shm_open", "socket", "timerfd_create", "timerfd_settime", "unlink", "usleep"] }
+}

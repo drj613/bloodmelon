@@ -1,0 +1,111 @@
+/// What the producer and a client share: the picture layout, the messages and the
+/// libc calls. Linux x86-64.
+namespace common
+
+pub const W: u64 = 256u64
+pub const H: u64 = 384u64
+pub const FRAME_BYTES: u64 = 393216u64
+/// The picture for frame `seq` is in slot `seq % SLOTS` of the shared memory.
+pub const SLOTS: u64 = 3u64
+pub const SHM_BYTES: u64 = 1179648u64
+
+/// A message is four u64 over a SOCK_SEQPACKET socket.
+/// Producer to client: [FRAME, seq, produced at, serial of the last input applied].
+pub const FRAME: u64 = 1u64
+/// Client to producer: [KEY, scancode, down, serial] and [BUTTON, x, y, serial],
+/// x and y in picture pixels.
+pub const KEY: u64 = 2u64
+pub const BUTTON: u64 = 3u64
+pub const QUIT: u64 = 4u64
+
+pub const POLLIN: u32 = 1u32
+pub const MSG_DONTWAIT: i32 = 0x40i32
+
+pub extern service Libc {
+    fn socket(domain: i32, kind: i32, proto: i32) -> i32 = "socket";
+    fn bind(fd: i32, @ptr addr: [u8], len: u32) -> i32 = "bind";
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen";
+    fn accept4(fd: i32, addr: u64, len: u64, flags: i32) -> i32 = "accept4";
+    fn connect(fd: i32, @ptr addr: [u8], len: u32) -> i32 = "connect";
+    fn send(fd: i32, @ptr msg: [u64], n: u64, flags: i32) -> i64 = "send";
+    fn recv(fd: i32, @ptr mut msg: [u64], n: u64, flags: i32) -> i64 = "recv";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+    fn close(fd: i32) -> i32 = "close";
+    fn unlink(@ptr path: [u8]) -> i32 = "unlink";
+    fn poll(@ptr mut fds: [u32], n: u64, timeout_ms: i32) -> i32 = "poll";
+    fn shm_open(@ptr name: [u8], flags: i32, mode: u32) -> i32 = "shm_open";
+    fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate";
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+    fn timerfd_create(clock: i32, flags: i32) -> i32 = "timerfd_create";
+    fn timerfd_settime(fd: i32, flags: i32, @ptr new: [u64], @ptr mut old: [u64]) -> i32 = "timerfd_settime";
+    fn clock_gettime(clock: i32, @ptr mut ts: [i64]) -> i32 = "clock_gettime";
+    fn usleep(us: u32) -> i32 = "usleep";
+}
+
+/// CLOCK_MONOTONIC in nanoseconds: the same clock in every process.
+pub fn now_ns() -> u64 needs { Libc } {
+    let ts: [i64; 2] = [0i64, 0i64]
+    let _ = Libc.clock_gettime(1i32, mut ts)
+    ts[0].to_u64() * 1_000_000_000u64 + ts[1].to_u64()
+}
+
+/// The bytes of `s` followed by a NUL.
+pub fn c_string(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    let out: Vec<u8> = []
+    for i in 0..b.len() { out.push(b[i]) }
+    out.push(0u8)
+    out
+}
+
+/// A `sockaddr_un` for `path`, and its length.
+priv fn unix_addr(path: str) -> (Vec<u8>, u32) {
+    let b: [u8] = path
+    assert b.len() < 107u64
+    let a: Vec<u8> = []
+    a.push(1u8)
+    a.push(0u8)
+    for i in 0..b.len() { a.push(b[i]) }
+    a.push(0u8)
+    let n: u32 = a.len().to_u32()
+    (move a, n)
+}
+
+/// A listening socket at `path`, or -1.
+pub fn listen_at(path: str) -> i32 needs { Libc } {
+    let fd: i32 = Libc.socket(1i32, 5i32, 0i32)
+    let p: Vec<u8> = c_string(path)
+    let _ = Libc.unlink(p.view_of())
+    let (a, n) = unix_addr(path)
+    if Libc.bind(fd, a.view_of(), n) != 0i32 { return -1i32 }
+    if Libc.listen(fd, 1i32) != 0i32 { return -1i32 }
+    fd
+}
+
+/// Connect to `path`, retrying for about five seconds. -1 if nobody listens.
+pub fn connect_to(path: str) -> i32 needs { Libc } {
+    let (a, n) = unix_addr(path)
+    for _ in 0..500u64 {
+        let fd: i32 = Libc.socket(1i32, 5i32, 0i32)
+        if Libc.connect(fd, a.view_of(), n) == 0i32 { return fd }
+        let _ = Libc.close(fd)
+        let _ = Libc.usleep(10_000u32)
+    }
+    -1i32
+}
+
+/// Map the shared picture memory `name` (like "/frames"). 0 on failure.
+pub fn map_frames(name: str, create: bool) -> u64 needs { Libc } {
+    let p: Vec<u8> = c_string(name)
+    // O_RDWR, plus O_CREAT for the producer.
+    let flags: i32 = if create { 0x42i32 } else { 0x2i32 }
+    let fd: i32 = Libc.shm_open(p.view_of(), flags, 0x180u32)
+    if fd < 0i32 { return 0u64 }
+    if create && Libc.ftruncate(fd, SHM_BYTES.to_i64()) != 0i32 { return 0u64 }
+    // The producer reads and writes; a client only reads.
+    let prot: i32 = if create { 3i32 } else { 1i32 }
+    let at: i64 = Libc.mmap(0u64, SHM_BYTES, prot, 1i32, fd, 0i64)
+    let _ = Libc.close(fd)
+    if at == -1i64 { return 0u64 }
+    at.to_u64()
+}

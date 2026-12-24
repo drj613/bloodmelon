@@ -1,0 +1,7 @@
+/// A stand-in for the headless core. It links nothing but libc.
+Package {
+    name: "producer"
+    entry: "producer.main"
+    deps: [Dep { name: "common", allow_ffi: true }]
+    ffi: Ffi { symbols: [] }
+}

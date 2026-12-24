@@ -1,0 +1,75 @@
+/// The part of SDL3 the client uses. Constants and event offsets are SDL 3's ABI.
+namespace client
+
+pub const INIT_AUDIO: u32 = 0x10u32
+pub const INIT_VIDEO: u32 = 0x20u32
+pub const INIT_GAMEPAD: u32 = 0x2000u32
+
+pub const EVENT_QUIT: u64 = 0x100u64
+pub const EVENT_EXPOSED: u64 = 0x204u64
+pub const EVENT_CLOSE_REQUESTED: u64 = 0x210u64
+pub const EVENT_KEY_DOWN: u64 = 0x300u64
+pub const EVENT_KEY_UP: u64 = 0x301u64
+pub const EVENT_MOUSE_DOWN: u64 = 0x401u64
+pub const EVENT_GAMEPAD_BUTTON_DOWN: u64 = 0x651u64
+
+pub const SCANCODE_ESCAPE: u64 = 41u64
+
+pub const PIXELFORMAT_XRGB8888: u32 = 0x16161804u32
+pub const TEXTUREACCESS_STREAMING: i32 = 1i32
+pub const SCALEMODE_NEAREST: i32 = 0i32
+pub const PRESENTATION_INTEGER_SCALE: i32 = 4i32
+
+pub extern service Sdl {
+    fn init(flags: u32) -> bool = "SDL_Init";
+    fn quit() = "SDL_Quit";
+    fn get_error() -> u64 = "SDL_GetError";
+    fn create_window(@ptr title: [u8], w: i32, h: i32, flags: u64) -> u64 = "SDL_CreateWindow";
+    fn destroy_window(window: u64) = "SDL_DestroyWindow";
+    fn get_window_properties(window: u64) -> u32 = "SDL_GetWindowProperties";
+    fn get_pointer_property(props: u32, @ptr name: [u8], fallback: u64) -> u64 = "SDL_GetPointerProperty";
+    fn create_renderer(window: u64, name: u64) -> u64 = "SDL_CreateRenderer";
+    fn destroy_renderer(renderer: u64) = "SDL_DestroyRenderer";
+    fn renderer_name(renderer: u64) -> u64 = "SDL_GetRendererName";
+    fn set_vsync(renderer: u64, vsync: i32) -> bool = "SDL_SetRenderVSync";
+    fn set_logical_presentation(renderer: u64, w: i32, h: i32, mode: i32) -> bool = "SDL_SetRenderLogicalPresentation";
+    fn create_texture(renderer: u64, format: u32, access: i32, w: i32, h: i32) -> u64 = "SDL_CreateTexture";
+    fn set_texture_scale_mode(texture: u64, mode: i32) -> bool = "SDL_SetTextureScaleMode";
+    fn update_texture(texture: u64, rect: u64, pixels: u64, pitch: i32) -> bool = "SDL_UpdateTexture";
+    fn render_clear(renderer: u64) -> bool = "SDL_RenderClear";
+    fn render_texture(renderer: u64, texture: u64, src: u64, dst: u64) -> bool = "SDL_RenderTexture";
+    fn render_present(renderer: u64) -> bool = "SDL_RenderPresent";
+    fn destroy_texture(texture: u64) = "SDL_DestroyTexture";
+    fn poll_event(@ptr mut event: [u8]) -> bool = "SDL_PollEvent";
+    fn to_render_coordinates(renderer: u64, @ptr mut event: [u8]) -> bool = "SDL_ConvertEventToRenderCoordinates";
+    fn delay(ms: u32) = "SDL_Delay";
+    fn wayland_fd(display: u64) -> i32 = "wl_display_get_fd";
+}
+
+/// Append the NUL-terminated string at `at` to `out`, at most 200 bytes of it.
+pub fn append_text(mut out: Vec<u8>, at: u64) needs { std.Unsafe } {
+    if at == 0u64 { return }
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..200u64 {
+        let c: u8 = p.read_at(i)
+        if c == 0u8 { break }
+        out.push(c)
+    }
+}
+
+pub fn append(mut out: Vec<u8>, s: str) {
+    let b: [u8] = s
+    for i in 0..b.len() { out.push(b[i]) }
+}
+
+/// "what: SDL's last error" on standard error.
+pub fn report(what: str) needs { client.Sdl, std.Unsafe, std.sys.Stdio } {
+    let line: Vec<u8> = []
+    append(mut line, "${what}: ")
+    append_text(mut line, client.Sdl.get_error())
+    line.push(10u8)
+    let _ = try {
+        std.sys.Stdio.write_out(line.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

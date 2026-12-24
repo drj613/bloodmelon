@@ -1,0 +1,15 @@
+/// Ask `ui` for a window on the current display, and for an offscreen surface.
+namespace ui_probe
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { ui.WindowHost } {
+        let shown = ui.Window.open(256.0, 384.0, "probe", .Dark, ui.SurfaceMode.Standard {})
+        let off = ui.Window.open(256.0, 384.0, "probe", .Dark, ui.SurfaceMode.Headless {})
+        std.sys.Stdio.eprintln(if shown.is_open() { "window: open" } else { "window: not open" })
+        std.sys.Stdio.eprintln(if off.is_open() { "offscreen: open" } else { "offscreen: not open" })
+        let ok = shown.is_open()
+        shown.close()
+        off.close()
+        if ok { 0u8 } else { 2u8 }
+    }
+}

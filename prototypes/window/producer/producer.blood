@@ -1,0 +1,152 @@
+/// Draws a moving 256x384 picture 59.8 times a second into shared memory and
+/// tells the attached client. Keys and clicks from the client change the picture
+/// in the next frame. Space pauses, period steps one frame.
+///
+///   producer SOCKET SHM-NAME
+namespace producer
+
+/// 1e9 / 59.8.
+const PERIOD_NS: u64 = 16722408u64
+
+@derive(Copy)
+struct State {
+    seq: u64 = 0u64
+    serial: u64 = 0u64
+    keys: u64 = 0u64
+    paused: bool = false
+    step: bool = false
+    mark_x: u64 = 128u64
+    mark_y: u64 = 288u64
+}
+
+fn fill(mut px: std.ffi.MutPtr<u32>, x: u64, y: u64, w: u64, h: u64, color: u32) needs { std.Unsafe } {
+    for row in y..y + h {
+        for col in x..x + w {
+            if col < common.W && row < common.H { px.write_at(row * common.W + col, color) }
+        }
+    }
+}
+
+/// Five rows of three bits for each digit, top row in the high bits.
+fn glyph(d: u64) -> u64 {
+    match d {
+        0u64 => 0x7B6Fu64, 1u64 => 0x2C97u64, 2u64 => 0x73E7u64, 3u64 => 0x72CFu64, 4u64 => 0x5BC9u64,
+        5u64 => 0x79CFu64, 6u64 => 0x79EFu64, 7u64 => 0x7249u64, 8u64 => 0x7BEFu64, _ => 0x7BCFu64
+    }
+}
+
+fn digit(mut px: std.ffi.MutPtr<u32>, x: u64, y: u64, d: u64) needs { std.Unsafe } {
+    let bits: u64 = glyph(d)
+    for row in 0..5u64 {
+        for col in 0..3u64 {
+            if (bits >> (14u64 - row * 3u64 - col)) & 1u64 != 0u64 {
+                fill(mut px, x + col * 8u64, y + row * 8u64, 8u64, 8u64, 0xFFFFFFu32)
+            }
+        }
+    }
+}
+
+fn number(mut px: std.ffi.MutPtr<u32>, x: u64, y: u64, v: u64) needs { std.Unsafe } {
+    let n: u64 = v
+    for i in 0..6u64 {
+        digit(mut px, x + (5u64 - i) * 32u64, y, n % 10u64)
+        n = n / 10u64
+    }
+}
+
+/// The picture. The top strip is read back by the measuring side: a magenta and a
+/// green block that locate it, then 16 black or white bits of the frame number
+/// from x = 16 and 16 of the input serial from x = 96, four pixels each.
+fn draw(s: State, mut px: std.ffi.MutPtr<u32>) needs { std.Unsafe } {
+    fill(mut px, 0u64, 0u64, 256u64, 192u64, 0x203040u32)
+    fill(mut px, 0u64, 192u64, 256u64, 192u64, 0x304020u32)
+    fill(mut px, 0u64, 0u64, 8u64, 4u64, 0xFF00FFu32)
+    fill(mut px, 8u64, 0u64, 8u64, 4u64, 0x00FF00u32)
+    for b in 0..16u64 {
+        let on_seq: bool = (s.seq >> b) & 1u64 != 0u64
+        let on_in: bool = (s.serial >> b) & 1u64 != 0u64
+        fill(mut px, 16u64 + b * 4u64, 0u64, 4u64, 4u64, if on_seq { 0xFFFFFFu32 } else { 0x000000u32 })
+        fill(mut px, 96u64 + b * 4u64, 0u64, 4u64, 4u64, if on_in { 0xFFFFFFu32 } else { 0x000000u32 })
+    }
+    // A one-pixel checkerboard: any blur in the scaling turns it grey.
+    for y in 8u64..40u64 {
+        for x in 0u64..32u64 {
+            px.write_at(y * common.W + x, if (x + y) & 1u64 == 0u64 { 0xFFFFFFu32 } else { 0x000000u32 })
+        }
+    }
+    number(mut px, 32u64, 48u64, s.seq)
+    fill(mut px, s.seq % 248u64, 112u64, 8u64, 64u64, 0xE0C040u32)
+    fill(mut px, 112u64, 8u64, 32u64, 32u64, if s.keys & 1u64 == 0u64 { 0x2060E0u32 } else { 0xE04020u32 })
+    fill(mut px, std.u64.saturating_sub(s.mark_x, 3u64), std.u64.saturating_sub(s.mark_y, 3u64), 7u64, 7u64, 0xFFFFFFu32)
+}
+
+fn apply(mut s: State, msg: [u64; 4]) {
+    if msg[0] == common.KEY {
+        s.serial = msg[3]
+        if msg[2] == 0u64 { return }
+        if msg[1] == 44u64 { s.paused = !s.paused }
+        else if msg[1] == 55u64 { s.step = true }
+        else { s.keys += 1u64 }
+    } else if msg[0] == common.BUTTON {
+        s.serial = msg[3]
+        s.mark_x = std.num.min(msg[1], common.W - 1u64)
+        s.mark_y = std.num.min(msg[2], common.H - 1u64)
+    }
+}
+
+fn run(sock: str, shm: str) -> u8 needs { common.Libc, std.Unsafe } {
+    let frames: u64 = common.map_frames(shm, true)
+    let server: i32 = common.listen_at(sock)
+    if frames == 0u64 || server < 0i32 { return 1u8 }
+    let timer: i32 = common.Libc.timerfd_create(1i32, 0i32)
+    let spec: [u64; 4] = [0u64, PERIOD_NS, 0u64, PERIOD_NS]
+    let old: [u64; 4] = [0u64; 4]
+    let _ = common.Libc.timerfd_settime(timer, 0i32, spec, mut old)
+
+    let s: State = State {}
+    let client: i32 = -1i32
+    loop {
+        let fds: [u32; 4] = [timer.to_u32(), common.POLLIN, (if client < 0i32 { server } else { client }).to_u32(), common.POLLIN]
+        let _ = common.Libc.poll(mut fds, 2u64, -1i32)
+        if fds[3] >> 16u32 != 0u32 {
+            if client < 0i32 {
+                client = common.Libc.accept4(server, 0u64, 0u64, 0i32)
+            } else {
+                let msg: [u64; 4] = [0u64; 4]
+                let n: i64 = common.Libc.recv(client, mut msg, 32u64, 0i32)
+                if n <= 0i64 {
+                    let _ = common.Libc.close(client)
+                    client = -1i32
+                    s.paused = false
+                } else {
+                    if msg[0] == common.QUIT { break }
+                    apply(mut s, msg)
+                }
+            }
+        }
+        if fds[1] >> 16u32 != 0u32 {
+            let ticks: [u64; 1] = [0u64]
+            let _ = common.Libc.read(timer, mut ticks, 8u64)
+            if client >= 0i32 && (!s.paused || s.step) {
+                s.step = false
+                s.seq += 1u64
+                let at: u64 = frames + (s.seq % common.SLOTS) * common.FRAME_BYTES
+                draw(s, mut std.ffi.MutPtr.from_raw<u32>(at))
+                let msg: [u64; 4] = [common.FRAME, s.seq, common.now_ns(), s.serial]
+                // MSG_NOSIGNAL | MSG_DONTWAIT: a slow client loses frames, the core never waits.
+                let _ = common.Libc.send(client, msg, 32u64, 0x4040i32)
+            }
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a: Vec<str> = std.os.args()
+        if a.len() != 2u64 { return 2u8 }
+        provide { std.Unsafe } {
+            provide { common.Libc } { run(a[0], a[1]) }
+        }
+    }
+}

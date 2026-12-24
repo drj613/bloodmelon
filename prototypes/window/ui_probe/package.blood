@@ -1,0 +1,6 @@
+/// The smallest program that asks `ui` for a window. `run.sh ui` builds it.
+Package {
+    name: "ui_probe"
+    entry: "ui_probe.main"
+    deps: [Dep { name: "ui", allow_ffi: true }]
+}
