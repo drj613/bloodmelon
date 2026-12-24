@@ -79,7 +79,7 @@ Why the pins exist:
 
 Behaviour to expect from a load, compared with running on from the frame where the state was taken:
 
-- The first frame's 3D layer can differ, because the load clears the texture cache.
+- The first frame's 3D layer can differ. The rendered 3D image is not saved, so a fresh process shows an empty layer until the first 3D frame is drawn, and the load also clears the copies of texture memory.
 - Resampled audio differs, because the resampler state is not saved. The mixer's own samples (`audioraw`) do not.
 
 **Audio bit depth.** A newly constructed SPU always produces 16-bit output, whatever `NDSArgs::BitDepth` says. The stock frontend switches to 10-bit on a DS only when it re-applies settings to an existing console. `--audio-bits 10` matches that case. Only the output samples change.

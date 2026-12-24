@@ -1,0 +1,12 @@
+QADD saturates without setting the Q flag, every time.
+
+--- a/src/ARMInterpreter_ALU.cpp
++++ b/src/ARMInterpreter_ALU.cpp
+@@ -1082,7 +1082,6 @@
+     if (OverflowAdd(rm, rn))
+     {
+         res = (res & 0x80000000) ? 0x7FFFFFFF : 0x80000000;
+-        cpu->CPSR |= 0x08000000;
+     }
+ 
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = res;

@@ -33,6 +33,10 @@ Exit status 0 means success. `trace` exits 3 if the window was not finished. Any
 non-zero status is a failure. The judge treats early end of output, a stall, a timeout,
 a non-zero exit and malformed output as failures, never as a match.
 
+Output is ASCII. A program must not depend on anything else in the files the judge
+writes to or reads from: before each `bisect` step the judge removes the event logs and
+dump files of an earlier run.
+
 ## `run`
 
 Text, one `\n`-terminated line at a time, **flushed after every frame**:
@@ -71,6 +75,10 @@ Counters are decimal.
 | `unsaved` | `unsaved` | State savestates omit: DIV numerator, denominator, quotient, remainder and SQRT value (8 bytes each), SQRT result, key input, specular reciprocal table (4 x s32), then the current firmware image. |
 | `events` | `events_n` `events` | Event count and hash of the frame's events, each as `u64 sys_ts, u32 kind, u32 a, b, c, d, u32 0` (32 bytes). |
 | `insns` | `arm9_insns_n` `arm9_insns` `arm7_insns_n` `arm7_insns` | Instructions executed this frame per CPU and hash of their trace records (below). |
+
+A hash column never holds the hash of no data (`ef46db3751d8e999`) unless its `_n` column
+is 0, and no `_n` column is 0 in every frame of a comparison. A group a side cannot produce
+is left out with `--columns`, not filled with a placeholder.
 
 Columns appear in this group order: `cpu mainram swram wram7 itcm dtcm vram palette oam io
 fb audio audioraw state unsaved events insns`.
@@ -119,11 +127,26 @@ timestamp, the kind and four 8-digit hex values. CPU numbers are 0 for ARM9, 1 f
 
 Event and function ids are melonDS's scheduler numbers.
 
+## The three commands must agree
+
+`judge bisect` reads `trace` and `dumpstate` only if they are the same execution as `run`.
+Each side is checked against its own `run` record of the traced or dumped frame:
+
+- each memory, framebuffer and audio dump, and `state.mln`, hashes to its column;
+- per CPU, the number and the xxh64 of the trace records equal the `insns` columns;
+- the number of event log lines and the hash of their 32-byte records equal the `events`
+  columns.
+
+Without the `insns` or `events` group only the parts that have a column are checked, and
+an empty trace is still an error. `judge bisect` may trace two frames, the differing one
+and the one before it.
+
 ## `dumpstate`
 
 Writes these files into DIR, all required:
 
 `mainram.bin swram.bin wram7.bin itcm.bin dtcm.bin vram_a.bin` to `vram_i.bin`,
 `palette.bin oam.bin fb_top.bin fb_bottom.bin`,
+`firmware.bin` (the firmware image the run started from),
 `audio.bin audioraw.bin` (last frame's samples, interleaved s16 stereo),
 `regs.txt` (`key value` lines), `io.tsv` (`name<TAB>hex` lines), `state.mln`.

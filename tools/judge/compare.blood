@@ -6,6 +6,11 @@ pub struct CompareResult {
     pub frames_matched: u64,
     pub diff: Option<FrameDiff>,
     pub failure: Option<Failure>,
+    /// The record of the last frame both sides agreed on, empty if there is none.
+    pub before: Vec<str>,
+    /// Both records of the differing frame.
+    pub at_a: Vec<str>,
+    pub at_b: Vec<str>,
 }
 
 struct Preamble { firmware: str, start: str }
@@ -75,6 +80,16 @@ pub fn check_record(line: str, want: Vec<str>, frame: u64, side: str) -> Vec<str
         if fields[i].is_empty() || fields[i] == "-" {
             fail broken("protocol", side, "frame $frame has no value for column ${want[i]}")
         }
+        let kind: str = column_kind(want[i])
+        if !well_formed(fields[i], kind) {
+            fail broken("protocol", side, "frame $frame: '${fields[i]}' is not a $kind value for column ${want[i]}")
+        }
+        if fields[i] == EMPTY_HASH {
+            let counted: bool = i > 0u64 && want[i - 1u64] == "${want[i]}_n" && fields[i - 1u64] == "0"
+            if !counted {
+                fail broken("protocol", side, "frame $frame: column ${want[i]} is the hash of no data, so it compares nothing")
+            }
+        }
     }
     fields
 }
@@ -111,11 +126,12 @@ fn lockstep(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb
     if ha.start != hb.start {
         fail broken("setup_mismatch", "both", "start state differs: a '${ha.start}', b '${hb.start}'")
     }
+    // A count column that is 0 in every frame means its hash never covered data.
+    let seen: Vec<bool> = []
+    for _k in 0u64..want.len() { seen.push(false) }
     for i in 0u64..job.frames {
         let la: str = need_line(mut a, mut pa, job.stall_ns, i)?
         let lb: str = need_line(mut b, mut pb, job.stall_ns, i)?
-        drain_stderr(mut a, mut pa)
-        drain_stderr(mut b, mut pb)
         let fa: Vec<str> = check_record(la, want, i, "a")?
         let fb: Vec<str> = check_record(lb, want, i, "b")?
         if la != lb {
@@ -126,12 +142,23 @@ fn lockstep(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb
                 }
             }
             res.diff = .Some(FrameDiff { frame: i, columns })
+            res.at_a = fa
+            res.at_b = fb
             return
         }
+        for k in 0u64..want.len() {
+            if fa[k] != "0" { seen[k] = true }
+        }
+        res.before = fa
         res.frames_matched += 1u64
     }
     finish_side(mut a, mut pa, job)?
     finish_side(mut b, mut pb, job)?
+    for k in 0u64..want.len() {
+        if want[k].ends_with("_n") && !seen[k] {
+            fail broken("protocol", "both", "column ${want[k]} is 0 in every frame: nothing was compared for it (leave its group out with --columns if that is expected)")
+        }
+    }
 }
 
 pub fn run_args(job: Job) -> Vec<str> {
@@ -139,7 +166,14 @@ pub fn run_args(job: Job) -> Vec<str> {
 }
 
 pub fn compare_run(job: Job) -> CompareResult needs { std.sys.Process } {
-    let res: CompareResult = CompareResult { frames_matched: 0u64, diff: .None, failure: .None }
+    let res: CompareResult = CompareResult {
+        frames_matched: 0u64,
+        diff: .None,
+        failure: .None,
+        before: [],
+        at_a: [],
+        at_b: [],
+    }
     let extra: Vec<str> = run_args(job)
     let ca: std.sys.Command = command_for(job, job.a, "run", extra)
     let cb: std.sys.Command = command_for(job, job.b, "run", extra)
@@ -177,13 +211,16 @@ pub fn compare_run(job: Job) -> CompareResult needs { std.sys.Process } {
     res
 }
 
-pub fn compare_report(job: Job, res: CompareResult, milliseconds: u64) -> CompareReport {
+pub fn compare_report(job: Job, res: CompareResult, programs: Vec<ProgramId>, milliseconds: u64) -> CompareReport {
+    // A match is every requested frame compared, not merely no complaint.
     let verdict: str = if res.failure.is_some() {
         "failure"
     } else if res.diff.is_some() {
         "difference"
-    } else {
+    } else if res.frames_matched == job.frames && job.frames > 0u64 {
         "match"
+    } else {
+        "failure"
     }
     let next: str = if verdict == "match" {
         "nothing to do"
@@ -197,6 +234,7 @@ pub fn compare_report(job: Job, res: CompareResult, milliseconds: u64) -> Compar
     CompareReport {
         tool: "judge compare",
         protocol: PROTOCOL,
+        programs: programs.clone(),
         verdict,
         state: job.state.clone(),
         frames_requested: job.frames,

@@ -1,0 +1,12 @@
+One ADPCM sample step is off by one.
+
+--- a/src/SPU.cpp
++++ b/src/SPU.cpp
+@@ -580,6 +580,7 @@
+ 
+         u16 val = ADPCMTable[ADPCMIndex];
+         u16 diff = val >> 3;
++        { static u32 n = 0; if (++n == 9000) { diff += 1; fprintf(stderr, "planted-fault fired: adpcm ch=%u pos=%d nds_frame=%u\n", Num, Pos, NDS.NumFrames); } }
+         if (ADPCMCurByte & 0x1) diff += (val >> 2);
+         if (ADPCMCurByte & 0x2) diff += (val >> 1);
+         if (ADPCMCurByte & 0x4) diff += val;

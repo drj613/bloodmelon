@@ -16,6 +16,7 @@ const USAGE: str = r#"usage: judge <compare|bisect|suite> --a PROGRAM --b PROGRA
   --stall-s N         limit without any output (default 120)
   --work DIR          bisect: where dumps and event logs go (default ./judge-work)
   --jobs N            suite: comparisons at once, two processes each (default 1)
+  --self-match        allow A and B to be the same program with the same arguments
 
 exit status: 0 no difference, 1 difference, 2 usage error, 3 an emulator failed
 "#
@@ -26,6 +27,8 @@ struct Args {
     states: Vec<str>,
     work: str,
     jobs: u64,
+    self_match: bool,
+    programs: Vec<ProgramId>,
     pass: Vec<str>,
 }
 
@@ -61,6 +64,8 @@ fn parse(words: Vec<str>) -> Args fails { Usage } {
         states: [],
         work: "judge-work",
         jobs: 1u64,
+        self_match: false,
+        programs: [],
         pass: [],
     }
     let i: u64 = 1u64
@@ -69,6 +74,12 @@ fn parse(words: Vec<str>) -> Args fails { Usage } {
         if !w.starts_with("--") {
             if verb != "suite" { fail Usage { message: "unexpected argument '$w'" } }
             out.states.push(w)
+            i += 1u64
+            continue
+        }
+        if w == "--self-match" {
+            out.self_match = true
+            out.pass.push(w.clone())
             i += 1u64
             continue
         }
@@ -114,6 +125,33 @@ fn parse(words: Vec<str>) -> Args fails { Usage } {
     out
 }
 
+/// The SHA-256 of a side's executable, empty when it was named for a PATH lookup
+/// or cannot be read (the spawn then reports it).
+fn program_id(side: Side) -> ProgramId needs { std.sys.Fs } {
+    let digest: str = ""
+    if side.program.contains("/") {
+        try {
+            let data: Vec<u8> = std.sys.Fs.read(side.program)?
+            let sum: [u8; 32] = std.crypto.sha256(data)
+            for i in 0u64..32u64 { digest.push(hex(sum[i].to_u64(), 2u64).lower()) }
+        } catch {
+            std.sys.IoError { .. } => { digest = "" }
+        }
+    }
+    ProgramId { side: side.name.clone(), path: side.program.clone(), sha256: digest, args: side.args.clone(), env: side.env.clone() }
+}
+
+/// Comparing a program with itself always matches, so it has to be asked for.
+fn identify(mut args: Args) needs { std.sys.Fs } fails { Usage } {
+    let a: ProgramId = program_id(args.job.a)
+    let b: ProgramId = program_id(args.job.b)
+    let same_program: bool = a.path == b.path || (!a.sha256.is_empty() && a.sha256 == b.sha256)
+    if same_program && a.args == b.args && a.env == b.env && !args.self_match {
+        fail Usage { message: "--a and --b are the same program with the same arguments; pass --self-match if that is intended" }
+    }
+    args.programs = [a, b]
+}
+
 fn since_ms(start: u64) -> u64 { (std.perf.now_ns() - start) / 1_000_000u64 }
 
 fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -124,7 +162,7 @@ fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 fn do_compare(args: Args) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let start: u64 = std.perf.now_ns()
     let res: CompareResult = compare_run(args.job)
-    let report: CompareReport = compare_report(args.job, res, since_ms(start))
+    let report: CompareReport = compare_report(args.job, res, args.programs.clone(), since_ms(start))
     print(std.json.encode(report))?
     let n: u64 = report.frames_matched
     if res.failure is .Some(f) {
@@ -136,6 +174,10 @@ fn do_compare(args: Args) -> u8 needs { std.sys.Process, std.sys.Stdio } fails {
         for c in d.columns { names.push(c.name.clone()) }
         std.sys.Stdio.eprintln("judge: DIFFERENCE at frame ${d.frame}: ${std.text.join(names, " ")}")
         return 1u8
+    }
+    if report.verdict != "match" {
+        std.sys.Stdio.eprintln("judge: FAILURE: only $n of ${report.frames_requested} frames were compared")
+        return 3u8
     }
     std.sys.Stdio.eprintln("judge: no difference in $n frames")
     0u8
@@ -180,7 +222,9 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
             let args: Args = try {
-                parse(std.os.args())?
+                let parsed: Args = parse(std.os.args())?
+                identify(mut parsed)?
+                parsed
             } catch {
                 Usage { message } => {
                     std.sys.Stdio.eprintln("judge: $message\n$USAGE")

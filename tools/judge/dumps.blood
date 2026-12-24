@@ -7,8 +7,66 @@ pub const REGIONS: [str; 17] = [
     "vram_f", "vram_g", "vram_h", "vram_i", "palette", "oam", "firmware",
 ]
 
+/// Every file `dumpstate` must write.
+pub const DUMP_FILES: [str; 24] = [
+    "mainram.bin", "swram.bin", "wram7.bin", "itcm.bin", "dtcm.bin", "vram_a.bin", "vram_b.bin", "vram_c.bin",
+    "vram_d.bin", "vram_e.bin", "vram_f.bin", "vram_g.bin", "vram_h.bin", "vram_i.bin", "palette.bin", "oam.bin",
+    "fb_top.bin", "fb_bottom.bin", "audio.bin", "audioraw.bin", "firmware.bin", "regs.txt", "io.tsv", "state.mln",
+]
+
+pub fn remove_old(path: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } catch {
+        std.sys.IoError { .. } => {
+            fail Failure { kind: "io", side: "judge", detail: "cannot remove the old file $path", stderr_tail: "" }
+        }
+    }
+}
+
+fn hash_hex(d: [u8]) -> str { hex16(std.hash.xxh64(d, 0u64)).lower() }
+
+/// Each dumped memory, screen, audio buffer and savestate must hash to what the
+/// same side reported from `run` for that frame.
+pub fn check_dump(dir: str, want: Vec<str>, record: Vec<str>, side: str) needs { std.sys.Fs } fails { Failure } {
+    for i in 0u64..std.num.min(want.len(), record.len()) {
+        let column: str = want[i].clone()
+        let got: str = if column == "mainram" || column == "swram" || column == "wram7" || column == "itcm"
+            || column == "dtcm" || column == "palette" || column == "oam" || column == "fb_top"
+            || column == "fb_bottom" || column == "audio" || column == "audioraw"
+        {
+            let data: Vec<u8> = load(dir, "$column.bin", side)?
+            hash_hex(data)
+        } else if column == "vram" {
+            let h: std.hash.Xxh64 = std.hash.Xxh64.new(0u64)
+            let banks: Vec<str> = "a b c d e f g h i".split(" ")
+            for bank in banks {
+                let data: Vec<u8> = load(dir, "vram_$bank.bin", side)?
+                h.update(data)
+            }
+            hex16(h.finish()).lower()
+        } else if column == "state" {
+            let data: Vec<u8> = load(dir, "state.mln", side)?
+            hash_hex(data)
+        } else {
+            continue
+        }
+        if got != record[i] {
+            fail Failure {
+                kind: "dump_mismatch",
+                side: side.clone(),
+                detail: "dumpstate does not reproduce run: column $column is ${record[i]} in run and $got in the dump",
+                stderr_tail: "",
+            }
+        }
+    }
+}
+
 /// Runs both dumps at once into `dir_a` and `dir_b`.
 pub fn dump_both(job: Job, frames: u64, dir_a: str, dir_b: str) needs { std.sys.Process, std.sys.Fs } fails { Failure } {
+    for dir in [dir_a.clone(), dir_b.clone()] {
+        for file in DUMP_FILES { remove_old("$dir/$file")? }
+    }
     let cmds: Vec<std.sys.Command> = [
         command_for(job, job.a, "dumpstate", ["--at", "$frames", "--dir", dir_a.clone()]),
         command_for(job, job.b, "dumpstate", ["--at", "$frames", "--dir", dir_b.clone()]),

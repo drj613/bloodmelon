@@ -1,17 +1,26 @@
-Thumb ADD Rd,Rn,Rm gives a wrong sum once, on the ARM7 only.
+ARM ADD gives a wrong sum once, on the ARM7 only.
 
 --- a/src/ARMInterpreter_ALU.cpp
 +++ b/src/ARMInterpreter_ALU.cpp
-@@ -1203,6 +1203,12 @@
-     u32 a = cpu->R[(cpu->CurInstr >> 3) & 0x7];
-     u32 b = cpu->R[(cpu->CurInstr >> 6) & 0x7];
-     u32 res = a + b;
+@@ -440,9 +440,20 @@
+ A_IMPLEMENT_ALU_OP(RSB,)
+ 
+ 
++static u32 FaultSum(ARM* cpu, u32 res)
++{
 +    static u32 n = 0;
-+    if (cpu->Num == 1 && ++n == 3000)
++    if (cpu->Num == 1 && ((cpu->CurInstr>>12) & 0xF) != 15 && ++n == 50000)
 +    {
 +        res ^= 1;
-+        fprintf(stderr, "planted-fault fired: cpu=7 pc=%08X instr=%04X\n", cpu->R[15] - 4, cpu->CurInstr & 0xFFFF);
++        fprintf(stderr, "planted-fault fired: cpu=7 pc=%08X instr=%08X\n", cpu->R[15] - 8, cpu->CurInstr);
 +    }
-     cpu->R[cpu->CurInstr & 0x7] = res;
-     cpu->SetNZCV(res & 0x80000000,
-                  !res,
++    return res;
++}
++
+ #define A_ADD(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    u32 res = a + b; \
++    u32 res = FaultSum(cpu, a + b); \
+     if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \

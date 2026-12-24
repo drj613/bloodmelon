@@ -62,6 +62,50 @@ pub fn header_for(groups: Vec<str>) -> Vec<str> {
     out
 }
 
+/// xxh64 of no bytes at all. A column may carry it only next to a count of 0.
+pub const EMPTY_HASH: str = "ef46db3751d8e999"
+
+/// How a column's value is written: `dec`, `reg` (8 uppercase hex digits) or
+/// `hash` (16 lowercase hex digits).
+pub fn column_kind(c: str) -> str {
+    if c == "frame" || c == "nds_frame" || c == "lag" || c == "lines" || c.ends_with("_ts") || c.ends_with("_n") {
+        return "dec"
+    }
+    if c.ends_with("_r15") || c.ends_with("_cpsr") { return "reg" }
+    "hash"
+}
+
+pub fn well_formed(value: str, kind: str) -> bool {
+    let n: u64 = value.len()
+    if kind == "reg" && n != 8u64 { return false }
+    if kind == "hash" && n != 16u64 { return false }
+    if n == 0u64 || n > 20u64 { return false }
+    for i in 0u64..n {
+        let c: u8 = value.byte(i)
+        // ASCII: '0' is 48, 'A' 65, 'a' 97.
+        let digit: bool = c >= 48u8 && c <= 57u8
+        let ok: bool = if kind == "dec" {
+            digit
+        } else if kind == "reg" {
+            digit || (c >= 65u8 && c <= 70u8)
+        } else {
+            digit || (c >= 97u8 && c <= 102u8)
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Columns that cover memory, registers or IO. "CPU and memory still match" may
+/// only be said when every one of them was compared.
+pub fn compares_all_state(groups: Vec<str>) -> bool {
+    let need: Vec<str> = "cpu mainram swram wram7 itcm dtcm vram palette oam io".split(" ")
+    for g in need {
+        if !groups.contains(g) { return false }
+    }
+    true
+}
+
 pub fn is_output_column(c: str) -> bool {
     c == "fb_top" || c == "fb_bottom" || c.starts_with("audio")
 }
@@ -86,10 +130,15 @@ pub struct Failure {
 @derive(std.Json)
 pub struct FrameDiff { pub frame: u64, pub columns: Vec<ValueDiff> }
 
+/// Which executable ran as a side, so a report shows what was compared.
+@derive(std.Json)
+pub struct ProgramId { pub side: str, pub path: str, pub sha256: str, pub args: Vec<str>, pub env: Vec<str> }
+
 @derive(std.Json)
 pub struct CompareReport {
     pub tool: str,
     pub protocol: u64,
+    pub programs: Vec<ProgramId>,
     /// match, difference or failure
     pub verdict: str,
     pub state: str,

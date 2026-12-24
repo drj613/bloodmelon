@@ -1,4 +1,4 @@
-A timer reloads one tick late once.
+The ARM7 tick timer gains one count, once.
 
 --- a/src/NDS.cpp
 +++ b/src/NDS.cpp
@@ -7,7 +7,7 @@ A timer reloads one tick late once.
  
      timer->Counter += (timer->Reload << 10);
 +    static u32 n = 0;
-+    if (++n == 200)
++    if (tid == 4 && ++n == 20)
 +    {
 +        timer->Counter += (1 << 10);
 +        fprintf(stderr, "planted-fault fired: timer=%u reload=%04X sys_ts=%llu\n", tid, timer->Reload, (unsigned long long)SysTimestamp);

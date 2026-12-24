@@ -39,6 +39,7 @@ fn narrow(job: Job, work: str, mut report: BisectReport)
     if res.diff is .None {
         let n: u64 = res.frames_matched
         report.summary = "no difference in $n frames of the compared columns"
+        report.cpu_and_memory_match = compares_all_state(job.groups)
         report.next = "nothing to do; a difference that never reaches a compared column is not visible"
         return
     }
@@ -59,7 +60,10 @@ fn narrow(job: Job, work: str, mut report: BisectReport)
 
     let dir_a: str = "$work/dump-a"
     let dir_b: str = "$work/dump-b"
+    let want: Vec<str> = header_for(job.groups)
     dump_both(job, frame + 1u64, dir_a, dir_b)?
+    check_dump(dir_a, want, res.at_a, "a")?
+    check_dump(dir_b, want, res.at_b, "b")?
     let video: bool = false
     let audio: bool = false
     for n in names {
@@ -69,36 +73,54 @@ fn narrow(job: Job, work: str, mut report: BisectReport)
     if video { report.pixel = pixel_diff(dir_a, dir_b)? }
     if audio { report.sample = sample_diff(dir_a, dir_b)? }
 
-    if outputs_only {
+    report.memory = memory_diffs(dir_a, dir_b)?
+    report.io = io_diffs(dir_a, dir_b)?
+    report.registers = register_diffs(dir_a, dir_b)?
+    report.state_sections = state_diffs(dir_a, dir_b)?
+    // "Only video or audio differs" also needs the dumps to agree on the rest.
+    let rest_same: bool = report.memory.len() == 0u64 && report.io.len() == 0u64 && report.registers.len() == 0u64
+    report.cpu_and_memory_match = outputs_only && rest_same && compares_all_state(job.groups)
+    let matched_note: str = if report.cpu_and_memory_match {
+        "CPU and memory still match"
+    } else {
+        "not every CPU and memory group was compared"
+    }
+
+    if outputs_only && rest_same {
         report.verdict = "unlocated"
         report.summary = "frame $frame differs in [$listed] but dumpstate at that frame agrees"
         report.next = "a side is not deterministic, or dumpstate does not reproduce run; compare each side with itself"
         if report.sample is .Some(s) {
             report.verdict = "sample"
-            report.summary = "frame $frame: ${s.stream} sample ${s.index} (${s.channel}) is ${s.a} in a, ${s.b} in b; CPU and memory still match"
+            report.summary = "frame $frame: ${s.stream} sample ${s.index} (${s.channel}) is ${s.a} in a, ${s.b} in b; $matched_note"
             report.next = "look at the mixer or resampler; no CPU or memory column differs"
         }
         if report.pixel is .Some(p) {
             report.verdict = "pixel"
-            report.summary = "frame $frame: pixel x=${p.x} y=${p.y} of the ${p.screen} screen is ${p.a} in a, ${p.b} in b; CPU and memory still match"
+            report.summary = "frame $frame: pixel x=${p.x} y=${p.y} of the ${p.screen} screen is ${p.a} in a, ${p.b} in b; $matched_note"
             report.next = "look at the 2D or 3D renderer for that line; no CPU or memory column differs"
         }
         return
     }
 
-    report.memory = memory_diffs(dir_a, dir_b)?
-    report.io = io_diffs(dir_a, dir_b)?
-    report.registers = register_diffs(dir_a, dir_b)?
-    report.state_sections = state_diffs(dir_a, dir_b)?
-
     let events_a: str = "$work/events-a.tsv"
     let events_b: str = "$work/events-b.tsv"
-    let scan: TraceScan = trace_frame(job, frame, events_a, events_b)?
-    report.traced_frame = .Some(frame)
+    let none: Vec<str> = []
+    let from: u64 = frame
+    let scan: TraceScan = trace_frame(job, from, frame, events_a, events_b,
+        expect_of(want, res.at_a, none), expect_of(want, res.at_b, none))?
+    // A CPU that already differs at the first traced record diverged at the end
+    // of the frame before, where no column could show it yet.
+    if frame > 0u64 && res.before.len() > 0u64 && starts_differing(scan) {
+        from = frame - 1u64
+        scan = trace_frame(job, from, frame, events_a, events_b,
+            expect_of(want, res.at_a, res.before), expect_of(want, res.at_b, res.before))?
+    }
+    report.traced_frame = .Some(from)
     let d9: Option<InsnDiff> = cpu_diff(scan.arm9, scan.complete)
     let d7: Option<InsnDiff> = cpu_diff(scan.arm7, scan.complete)
-    let t9: u64 = if d9 is .Some(d) { system_time(d) } else { 0u64 }
-    let t7: u64 = if d7 is .Some(d) { system_time(d) } else { 0u64 }
+    let t9: u64 = if d9 is .Some(d) { shown_at(d).at } else { 0u64 }
+    let t7: u64 = if d7 is .Some(d) { shown_at(d).at } else { 0u64 }
     let arm7_first: bool = d7.is_some() && (d9.is_none() || t7 < t9)
     if arm7_first {
         report.instruction = move d7
@@ -139,7 +161,11 @@ fn narrow(job: Job, work: str, mut report: BisectReport)
     } else if report.instruction is .Some(d) {
         report.verdict = "instruction"
         report.summary = "frame $frame: arm${d.cpu} instruction #${d.index} at ${d.pc} (${d.opcode}): ${d.explanation}"
-        report.next = "compare that instruction's implementation; its inputs are in instruction.before and both results follow"
+        report.next = "compare that instruction's implementation (inputs in instruction.before, both results follow); if it is a load, the wrong value may come from what it read: memory or an I/O device"
+        if report.memory.len() > 0u64 {
+            report.summary.push(". Memory also differs: ${report.memory[0].area} at ${report.memory[0].address}; ${report.memory[0].last_dma}")
+            report.next = "if that instruction only read a value that already differed, the cause is what wrote it: see memory[] for the last DMA and IO write"
+        }
     } else if report.memory.len() > 0u64 {
         report.verdict = "memory"
         let m: str = "${report.memory[0].area} at ${report.memory[0].address}, ${report.memory[0].differing_bytes} byte(s)"
@@ -163,6 +189,18 @@ fn narrow(job: Job, work: str, mut report: BisectReport)
         report.summary = "frame $frame differs in [$listed] but neither traces, events nor dumps reproduce it"
         report.next = "compare each side with itself; if both are deterministic, the difference is between `run` and `trace`/`dumpstate` on one side"
     }
+}
+
+fn starts_differing(scan: TraceScan) -> bool {
+    let d9: Option<InsnDiff> = cpu_diff(scan.arm9, scan.complete)
+    if d9 is .Some(d) {
+        if d.before.is_none() { return true }
+    }
+    let d7: Option<InsnDiff> = cpu_diff(scan.arm7, scan.complete)
+    if d7 is .Some(d) {
+        if d.before.is_none() { return true }
+    }
+    false
 }
 
 pub fn bisect_run(job: Job, work: str) -> BisectReport needs { std.sys.Process, std.sys.Fs } {

@@ -37,6 +37,49 @@ fn check_event(line: str, side: str) fails { Failure } {
     }
 }
 
+fn kind_code(name: str) -> u32 {
+    match name {
+        "irq_set" => 1u32,
+        "irq_taken" => 2u32,
+        "dma_start" => 3u32,
+        "scheduler" => 4u32,
+        "io_write" => 5u32,
+        _ => 0u32,
+    }
+}
+
+/// The log must hold exactly the events that side's `run` records counted and
+/// hashed, so a short or stale log cannot be read as "no event differs".
+pub fn check_events(path: str, want: Expect, side: str) needs { std.sys.Fs } fails { Failure } {
+    let lines: Lines = open_events(path, side)?
+    let count: u64 = 0u64
+    let h: std.hash.Xxh64 = std.hash.Xxh64.new(0u64)
+    let record: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let .Some(line) = lines.next() else { break }
+        check_event(line, side)?
+        if count >= want.skip_events {
+            let f: Vec<str> = line.split("\t")
+            record.clear()
+            record.push_u64_le(number(f[2]))
+            record.push_u32_le(kind_code(f[3]))
+            for k in 4u64..8u64 { record.push_u32_le(parse_hex(f[k]).to_u32()) }
+            record.push_u32_le(0u32)
+            h.update(record.view_of())
+        }
+        count += 1u64
+    }
+    if want.events is .Some(w) {
+        let need: u64 = want.skip_events + w.n
+        if count != need {
+            fail Failure { kind: "trace_mismatch", side: side.clone(), detail: "the event log has $count events, the run records say $need", stderr_tail: "" }
+        }
+        if hex16(h.finish()).lower() != w.hash {
+            fail Failure { kind: "trace_mismatch", side: side.clone(), detail: "the event log does not hash to its run record", stderr_tail: "" }
+        }
+    }
+}
+
 pub fn first_event_diff(path_a: str, path_b: str) -> Option<EventDiff> needs { std.sys.Fs } fails { Failure } {
     let a: Lines = open_events(path_a, "a")?
     let b: Lines = open_events(path_b, "b")?
@@ -103,12 +146,16 @@ pub fn parse_hex(s: str) -> u64 {
     v
 }
 
-/// Whether an event was logged before the instruction `d` began.
+/// Whether an event was logged before the difference `d` could have come from
+/// its instruction: before it began, or, if it shows only after a wait, during
+/// the wait.
 pub fn event_precedes(line: str, d: InsnDiff) -> bool {
     let f: Vec<str> = line.split("\t")
     if f.len() != 8u64 { return false }
     let count: u64 = if d.cpu == 9u64 { number(f[0]) } else { number(f[1]) }
-    count <= d.index
+    if count <= d.index { return true }
+    let shown: Shown = shown_at(d)
+    shown.late && number(f[2]) < shown.at
 }
 
 // ---- memory diffs ------------------------------------------------------------

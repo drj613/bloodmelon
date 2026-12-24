@@ -1,0 +1,12 @@
+One 4x4 matrix product of the geometry engine is slightly wrong.
+
+--- a/src/GPU3D.cpp
++++ b/src/GPU3D.cpp
+@@ -602,6 +602,7 @@
+     m[13] = ((s64)s[12]*tmp[1] + (s64)s[13]*tmp[5] + (s64)s[14]*tmp[9] + (s64)s[15]*tmp[13]) >> 12;
+     m[14] = ((s64)s[12]*tmp[2] + (s64)s[13]*tmp[6] + (s64)s[14]*tmp[10] + (s64)s[15]*tmp[14]) >> 12;
+     m[15] = ((s64)s[12]*tmp[3] + (s64)s[13]*tmp[7] + (s64)s[14]*tmp[11] + (s64)s[15]*tmp[15]) >> 12;
++    { static u32 n = 0; if (++n == 30000) { m[5] += 64; fprintf(stderr, "planted-fault fired: matrix 4x4 m5=%d\n", m[5]); } }
+ }
+ 
+ void MatrixMult4x3(s32* m, s32* s)

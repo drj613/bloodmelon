@@ -70,6 +70,8 @@ pub fn fill(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) fails { Failure 
     try {
         let n: u64 = c.read_stdout_within(mut p.buf, stall_ns)?
         if n == 0u64 { p.eof = true }
+        // Reading stdout also collects stderr inside the child handle.
+        drain_stderr(mut c, mut p)
     } catch {
         std.sys.IoError { kind, .. } => {
             let what: str = if kind is .TimedOut { "stall" } else { "io" }
@@ -89,6 +91,13 @@ pub fn read_line(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) -> Option<s
         let len: u64 = p.buf.len()
         let at: u64 = std.bytes.find_byte(p.buf.view_of(), p.pos, len, '\n')
         if at < len {
+            // The protocol is ASCII. Decoding anything else would replace bytes,
+            // and two different values could then compare equal.
+            for i in p.pos..at {
+                if p.buf.view_of()[i] >= 128u8 || p.buf.view_of()[i] == 0u8 {
+                    fail Failure { kind: "protocol", side: p.side.clone(), detail: "a line holds a byte that is not ASCII text", stderr_tail: "" }
+                }
+            }
             let line: str = std.text.from_utf8_lossy(p.buf.view_of()[p.pos..at])
             p.pos = at + 1u64
             return .Some(line)
@@ -127,7 +136,8 @@ pub fn exit_ok(e: std.sys.Exit) -> bool {
 
 /// Adds what the failed side said and how it ended.
 pub fn explain(mut c: std.sys.IoChild, mut p: Pipe, mut f: Failure) {
-    loop {
+    // Bounded, so a child that never stops writing cannot hold the judge.
+    for _round in 0u64..64u64 {
         try {
             let n: u64 = c.read_stderr_within(mut p.err, 500_000_000u64)?
             if n == 0u64 { break }

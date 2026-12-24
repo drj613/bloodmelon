@@ -57,7 +57,10 @@ fn row_of(state: str, out: std.sys.Output) -> SuiteRow {
             if code != expected {
                 return failed_row(state, "compare said ${r.verdict} but ended with ${out.status}", out.elapsed_ms)
             }
-            if r.verdict == "match" && r.frames_matched != r.frames_requested {
+            if r.state != state {
+                return failed_row(state, "compare reported another state: ${r.state}", out.elapsed_ms)
+            }
+            if r.verdict == "match" && (r.frames_matched != r.frames_requested || r.frames_requested == 0u64) {
                 return failed_row(state, "compare said match without all frames", out.elapsed_ms)
             }
             let row: SuiteRow = SuiteRow {

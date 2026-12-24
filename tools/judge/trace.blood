@@ -54,6 +54,121 @@ pub struct TraceSide {
 
 fn TraceSide.new() -> TraceSide { TraceSide { history: [], a: [], b: [] } }
 
+/// What a side's `run` record says about the frame being traced, so that a trace
+/// which is short, empty or of another execution is refused instead of read.
+pub struct Expect {
+    /// Records of each CPU that belong to earlier frames of the window.
+    pub skip9: u64,
+    pub skip7: u64,
+    pub skip_events: u64,
+    /// `.None` when the group was not compared.
+    pub insns: Option<InsnTotals>,
+    pub events: Option<EventTotals>,
+}
+
+pub struct InsnTotals { pub n9: u64, pub hash9: str, pub n7: u64, pub hash7: str }
+pub struct EventTotals { pub n: u64, pub hash: str }
+
+fn field(want: Vec<str>, fields: Vec<str>, name: str) -> str {
+    for i in 0u64..std.num.min(want.len(), fields.len()) {
+        if want[i] == name { return fields[i].clone() }
+    }
+    ""
+}
+
+fn count_of(want: Vec<str>, fields: Vec<str>, name: str) -> u64 {
+    std.text.parse_u64(field(want, fields, name)) ?? 0u64
+}
+
+/// `at` is the side's record of the last traced frame; `before`, when the window
+/// is two frames, the record of the one before it.
+pub fn expect_of(want: Vec<str>, at: Vec<str>, before: Vec<str>) -> Expect {
+    let insns: Option<InsnTotals> = if want.contains("arm9_insns") {
+        .Some(InsnTotals {
+            n9: count_of(want, at, "arm9_insns_n"),
+            hash9: field(want, at, "arm9_insns"),
+            n7: count_of(want, at, "arm7_insns_n"),
+            hash7: field(want, at, "arm7_insns"),
+        })
+    } else {
+        .None
+    }
+    let events: Option<EventTotals> = if want.contains("events") {
+        .Some(EventTotals { n: count_of(want, at, "events_n"), hash: field(want, at, "events") })
+    } else {
+        .None
+    }
+    Expect {
+        skip9: count_of(want, before, "arm9_insns_n"),
+        skip7: count_of(want, before, "arm7_insns_n"),
+        skip_events: count_of(want, before, "events_n"),
+        insns,
+        events,
+    }
+}
+
+/// Running count and hash of one side's records.
+struct Tally {
+    skip9: u64,
+    skip7: u64,
+    seen9: u64,
+    seen7: u64,
+    hash9: std.hash.Xxh64,
+    hash7: std.hash.Xxh64,
+}
+
+fn Tally.new(want: Expect) -> Tally {
+    Tally {
+        skip9: want.skip9,
+        skip7: want.skip7,
+        seen9: 0u64,
+        seen7: 0u64,
+        hash9: std.hash.Xxh64.new(0u64),
+        hash7: std.hash.Xxh64.new(0u64),
+    }
+}
+
+/// Adds the whole records in `d`.
+fn Tally.add(mut t: Tally, d: [u8]) {
+    let n: u64 = d.len() / RECORD
+    for i in 0u64..n {
+        let at: u64 = i * RECORD
+        if d[at + 92u64] == 9u8 {
+            if t.seen9 >= t.skip9 { t.hash9.update(d[at..at + RECORD]) }
+            t.seen9 += 1u64
+        } else if d[at + 92u64] == 7u8 {
+            if t.seen7 >= t.skip7 { t.hash7.update(d[at..at + RECORD]) }
+            t.seen7 += 1u64
+        }
+    }
+}
+
+fn Tally.check(t: Tally, want: Expect, side: str) fails { Failure } {
+    if t.seen9 + t.seen7 == 0u64 {
+        fail Failure { kind: "protocol", side: side.clone(), detail: "the trace holds no instructions", stderr_tail: "" }
+    }
+    if want.insns is .Some(w) {
+        let need9: u64 = t.skip9 + w.n9
+        let need7: u64 = t.skip7 + w.n7
+        if t.seen9 != need9 || t.seen7 != need7 {
+            fail Failure {
+                kind: "trace_mismatch",
+                side: side.clone(),
+                detail: "the trace has ${t.seen9} ARM9 and ${t.seen7} ARM7 instructions, its run records say $need9 and $need7",
+                stderr_tail: "",
+            }
+        }
+        if hex16(t.hash9.finish()).lower() != w.hash9 || hex16(t.hash7.finish()).lower() != w.hash7 {
+            fail Failure {
+                kind: "trace_mismatch",
+                side: side.clone(),
+                detail: "the trace does not hash to its run record: `trace` and `run` executed differently",
+                stderr_tail: "",
+            }
+        }
+    }
+}
+
 pub struct TraceScan {
     pub arm9: TraceSide,
     pub arm7: TraceSide,
@@ -107,8 +222,8 @@ fn remember(mut history: Vec<Rec>, d: [u8], cpu: u8) {
 }
 
 /// Takes up to `WINDOW` records from a stream, split by CPU, then reads the rest
-/// away so the program can finish writing its event log.
-fn collect(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64, mut arm9: Vec<Rec>, mut arm7: Vec<Rec>) -> bool fails { Failure } {
+/// away so the program can finish writing its event log. Every record is counted.
+fn collect(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64, mut arm9: Vec<Rec>, mut arm7: Vec<Rec>, mut tally: Tally) -> bool fails { Failure } {
     let taken: u64 = 0u64
     let whole: bool = true
     loop {
@@ -116,6 +231,7 @@ fn collect(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64, mut arm9: Vec<Rec
         if n == 0u64 { break }
         let base: u64 = p.pos
         let d: [u8] = p.buf.view_of()
+        tally.add(d[base..base + n * RECORD])
         for i in 0u64..n {
             if taken >= WINDOW {
                 whole = false
@@ -136,7 +252,8 @@ fn collect(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64, mut arm9: Vec<Rec
     whole
 }
 
-fn scan(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb: Pipe, stall_ns: u64, mut out: TraceScan)
+fn scan(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb: Pipe, stall_ns: u64, mut out: TraceScan,
+    mut ta: Tally, mut tb: Tally)
     fails { Failure }
 {
     open_stream(mut a, mut pa, stall_ns)?
@@ -164,6 +281,8 @@ fn scan(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb: Pi
             }
             out.differs = true
         }
+        ta.add(da[0u64..same * RECORD])
+        tb.add(db[0u64..same * RECORD])
         remember(mut out.arm9.history, da[0u64..same * RECORD], 9u8)
         remember(mut out.arm7.history, da[0u64..same * RECORD], 7u8)
         out.records_matched += same
@@ -172,19 +291,25 @@ fn scan(mut a: std.sys.IoChild, mut pa: Pipe, mut b: std.sys.IoChild, mut pb: Pi
         if out.differs { break }
     }
     if !out.differs { return }
-    let whole_a: bool = collect(mut a, mut pa, stall_ns, mut out.arm9.a, mut out.arm7.a)?
-    let whole_b: bool = collect(mut b, mut pb, stall_ns, mut out.arm9.b, mut out.arm7.b)?
+    let whole_a: bool = collect(mut a, mut pa, stall_ns, mut out.arm9.a, mut out.arm7.a, mut ta)?
+    let whole_b: bool = collect(mut b, mut pb, stall_ns, mut out.arm9.b, mut out.arm7.b, mut tb)?
     out.complete = whole_a && whole_b
 }
 
-/// Traces frame `frame` on both sides. Event logs go to `events_a` and `events_b`.
-pub fn trace_frame(job: Job, frame: u64, events_a: str, events_b: str) -> TraceScan
-    needs { std.sys.Process }
+/// Traces frames `from` to `frame` on both sides and checks each trace and event
+/// log against that side's run record. Event logs go to `events_a`, `events_b`.
+pub fn trace_frame(job: Job, from: u64, frame: u64, events_a: str, events_b: str, want_a: Expect, want_b: Expect) -> TraceScan
+    needs { std.sys.Process, std.sys.Fs }
     fails { Failure }
 {
     let end: u64 = frame + 1u64
-    let xa: Vec<str> = ["--frames", "$end", "--from", "$frame", "--to", "$end", "--unit", "frame", "--events", events_a.clone()]
-    let xb: Vec<str> = ["--frames", "$end", "--from", "$frame", "--to", "$end", "--unit", "frame", "--events", events_b.clone()]
+    // A log left by an earlier run must not stand in for one that was not written.
+    remove_old(events_a)?
+    remove_old(events_b)?
+    let ta: Tally = Tally.new(want_a)
+    let tb: Tally = Tally.new(want_b)
+    let xa: Vec<str> = ["--frames", "$end", "--from", "$from", "--to", "$end", "--unit", "frame", "--events", events_a.clone()]
+    let xb: Vec<str> = ["--frames", "$end", "--from", "$from", "--to", "$end", "--unit", "frame", "--events", events_b.clone()]
     let out: TraceScan = TraceScan {
         arm9: TraceSide.new(),
         arm7: TraceSide.new(),
@@ -206,7 +331,7 @@ pub fn trace_frame(job: Job, frame: u64, events_a: str, events_b: str) -> TraceS
             a.close_stdin()
             b.close_stdin()
             let ran: std.Result<(), Failure> = try {
-                scan(mut a, mut pa, mut b, mut pb, job.stall_ns, mut out)?
+                scan(mut a, mut pa, mut b, mut pb, job.stall_ns, mut out, mut ta, mut tb)?
                 finish_trace(mut a, mut pa, job.stall_ns)?
                 finish_trace(mut b, mut pb, job.stall_ns)?
             }
@@ -225,6 +350,10 @@ pub fn trace_frame(job: Job, frame: u64, events_a: str, events_b: str) -> TraceS
             if failed is .Some(f) { fail f.clone() }
         }
     }
+    ta.check(want_a, "a")?
+    tb.check(want_b, "b")?
+    check_events(events_a, want_a, "a")?
+    check_events(events_b, want_b, "b")?
     out
 }
 
@@ -380,14 +509,42 @@ pub fn cpu_diff(s: TraceSide, complete: bool) -> Option<InsnDiff> {
     })
 }
 
-/// When the culprit started, in system cycles (ARM9 runs at twice that rate).
-pub fn system_time(d: InsnDiff) -> u64 {
-    let ts: u64 = if d.before is .Some(r) {
-        r.timestamp
-    } else if d.after_a is .Some(r) {
-        r.timestamp
-    } else {
-        0u64
+/// Whether the instruction itself left a wrong value: the same next address,
+/// with a register or a flag different.
+fn wrong_value(d: InsnDiff) -> bool {
+    if d.after_a is .Some(x) {
+        if d.after_b is .Some(y) {
+            if x.pc != y.pc { return false }
+            if x.cpsr != y.cpsr { return true }
+            for i in 0u64..15u64 {
+                if x.r[i] != y.r[i] { return true }
+            }
+        }
     }
-    if d.cpu == 9u64 { ts >> 1u64 } else { ts }
+    false
+}
+
+/// When the difference shows, in system cycles (ARM9 runs at twice that rate),
+/// and whether that can be long after the instruction started. A wrong value is
+/// the instruction's own doing, so its start counts. A difference in time or in
+/// control flow shows at the next record, which is far off if the CPU waited.
+pub struct Shown { pub at: u64, pub late: bool }
+
+pub fn shown_at(d: InsnDiff) -> Shown {
+    let ts: u64 = if d.before is .Some(r) { r.timestamp } else { 0u64 }
+    let late: bool = false
+    if !wrong_value(d) {
+        let next: Option<u64> = if d.after_a is .Some(x) {
+            if d.after_b is .Some(y) { .Some(std.num.min(x.timestamp, y.timestamp)) } else { .Some(x.timestamp) }
+        } else if d.after_b is .Some(y) {
+            .Some(y.timestamp)
+        } else {
+            .None
+        }
+        if next is .Some(n) {
+            ts = n
+            late = true
+        }
+    }
+    Shown { at: if d.cpu == 9u64 { ts >> 1u64 } else { ts }, late }
 }
