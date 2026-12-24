@@ -909,7 +909,7 @@ frames. The counts in the last column are over 123 sample states from one title.
 | 14 | the "display FIFO is running" flag, rebuilt only at frame start | `GPU.h:803`, `GPU.cpp:1135` | display FIFO or its DMA in use and the frame start is skipped on CPU wakeup (*inferred*) | false | previous | not counted |
 | 15 | sound resampler, its timer and the output ring | `SPU.cpp:253-262`, `1019-1046` | host audio only; the mix written to emulated memory by capture is not affected | silence | old audio plays | - |
 | 16 | Wi-Fi access point state and RF channel tables | `WifiAP.cpp`, `Wifi.cpp:95-240` | only with Wi-Fi powered | reset values | previous | `PowerOn` false in 123 of 123 |
-| 17 | cartridge KEY1 key buffer | `NDSCart.cpp:121-177` | only if `CmdEncMode` = 1 (during the boot handshake) | empty | previous | `CmdEncMode` = 2 in 123 of 123 |
+| 17 | cartridge KEY1 key buffer | `NDSCart.cpp:121-177` | only if `CmdEncMode` = 1 (during the boot handshake) | empty, or for a decrypted dump the table left by re-encrypting the secure area at insertion or direct boot (`NDSCart.cpp:334-363`, `525-552`) | previous | `CmdEncMode` = 2 in 123 of 123 |
 | 18 | infrared cartridge position `IRPos` | `NDSCart/CartRetailIR.cpp:64-75` | state taken inside an infrared transfer | 0 | previous | - |
 | 19 | BIOS images | not saved | different BIOS than at save time | as loaded | as loaded | - |
 
