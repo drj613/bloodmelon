@@ -1,0 +1,81 @@
+/// What one emulated frame hands to the writer, and what the reader gives back.
+/// This is the whole interface a core needs: fill one `FrameData` per frame.
+namespace framelog;
+
+/// Rows one table gained during a frame, in order. `values` holds one entry per column
+/// per row. For a byte column the entry is the length and the bytes are in `blobs`.
+pub struct RowBuf {
+    pub values: Vec<u64>,
+    pub blobs: Vec<u8>,
+}
+
+pub fn RowBuf.new() -> RowBuf {
+    RowBuf { values: [], blobs: [] }
+}
+
+pub struct FrameData {
+    /// The emulator's own frame counter.
+    pub frame: u64,
+    pub start_tick: u64,
+    pub end_tick: u64,
+    pub keys: u32,
+    /// The mixer's last output before this frame, as 16-bit patterns.
+    pub held_left: u32,
+    pub held_right: u32,
+    /// XRGB8888, screens one after another. Empty when the capture holds no pictures.
+    pub pixels: Vec<u32>,
+    pub audio_tick: Vec<u64>,
+    pub audio_period: Vec<u32>,
+    /// Left in the low half, right in the high half.
+    pub audio_pcm: Vec<u32>,
+    /// Every watch's bytes, in declaration order.
+    pub watch: Vec<u8>,
+    /// Per watch: 1 if it could be read.
+    pub present: Vec<u8>,
+    /// Per watch: the address finally read, or 0.
+    pub addr: Vec<u32>,
+    /// Per watch: number of pointer hops in `path`.
+    pub path_len: Vec<u32>,
+    /// (address read, pointer found) pairs for every hop of every watch.
+    pub path: Vec<u32>,
+    pub tables: Vec<RowBuf>,
+}
+
+pub fn FrameData.new() -> FrameData {
+    FrameData {
+        frame: 0u64,
+        start_tick: 0u64,
+        end_tick: 0u64,
+        keys: 0u32,
+        held_left: 0u32,
+        held_right: 0u32,
+        pixels: [],
+        audio_tick: [],
+        audio_period: [],
+        audio_pcm: [],
+        watch: [],
+        present: [],
+        addr: [],
+        path_len: [],
+        path: [],
+        tables: [],
+    }
+}
+
+/// Empties every list, keeping its storage, and leaves `tables` empty `RowBuf`s.
+pub fn FrameData.clear(mut f: FrameData, tables: u64) {
+    f.pixels.clear()
+    f.audio_tick.clear()
+    f.audio_period.clear()
+    f.audio_pcm.clear()
+    f.watch.clear()
+    f.present.clear()
+    f.addr.clear()
+    f.path_len.clear()
+    f.path.clear()
+    while f.tables.len() < tables { f.tables.push(RowBuf.new()) }
+    for t in 0..f.tables.len() {
+        f.tables[t].values.clear()
+        f.tables[t].blobs.clear()
+    }
+}

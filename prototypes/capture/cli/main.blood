@@ -1,0 +1,601 @@
+/// Command line for framelog files. Every answer is one JSON object with exact frame
+/// numbers: "seq" is the position in the capture, "frame" the emulator's counter.
+/// Times are in microseconds, measured inside the process.
+namespace framelogcli;
+
+struct Out {
+    b: std.bytes.Bytes,
+}
+
+fn Out.new() -> Out { Out { b: std.bytes.Bytes.new() } }
+
+fn Out.s(mut o: Out, text: str) { o.b.push_str(text) }
+
+fn Out.n(mut o: Out, v: u64) { o.b.push_u64(v) }
+
+fn Out.str(mut o: Out, text: str) {
+    o.b.push_byte(34u8)
+    let t: [u8] = text
+    for i in 0..t.len() {
+        let c: u8 = t[i]
+        if c == 34u8 || c == 92u8 {
+            o.b.push_byte(92u8)
+            o.b.push_byte(c)
+        } else if c < 32u8 {
+            o.b.push_str(" ")
+        } else {
+            o.b.push_byte(c)
+        }
+    }
+    o.b.push_byte(34u8)
+}
+
+fn Out.hex(mut o: Out, data: [u8]) {
+    let digits: str = "0123456789abcdef"
+    let d: [u8] = digits
+    o.b.push_byte(34u8)
+    for i in 0..data.len() {
+        o.b.push_byte(d[(data[i] >> 4u8).to_u64()])
+        o.b.push_byte(d[(data[i] & 15u8).to_u64()])
+    }
+    o.b.push_byte(34u8)
+}
+
+fn Out.line(mut o: Out) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    o.b.push_str("\n")
+    std.sys.Stdio.write_out(o.b.view_of())?
+    o.b.clear()
+}
+
+fn number(a: [str], i: u64, fallback: u64) -> u64 {
+    if i >= a.len() { return fallback }
+    try {
+        std.num.parse_u64(a[i])?
+    } catch {
+        _ => fallback,
+    }
+}
+
+fn mode_of(name: str) -> u32 {
+    if name == "none" { framelog.VIDEO_NONE }
+    else if name == "delta" { framelog.VIDEO_DELTA }
+    else { framelog.VIDEO_TILES }
+}
+
+fn codec_of(name: str) -> u32 {
+    if name == "raw" { framelog.CODEC_RAW }
+    else if name == "deflate1" { framelog.CODEC_DEFLATE1 }
+    else if name == "deflate6" { framelog.CODEC_DEFLATE6 }
+    else { framelog.CODEC_ZSTD }
+}
+
+fn flag(a: [str], name: str, fallback: str) -> str {
+    for i in 0..a.len() {
+        if a[i] == name && i + 1u64 < a.len() { return a[i + 1u64].clone() }
+    }
+    fallback.clone()
+}
+
+/// Writes a synthetic capture, timing only the writer.
+fn synth(a: [str]) needs { std.sys.Fs, std.sys.Stdio, framelog.Sys } fails { std.sys.IoError } {
+    let path: str = a[1].clone()
+    let frames: u64 = number(a, 2u64, 1000u64)
+    let c: framelog.Config = synth_config()
+    c.video = mode_of(flag(a, "--mode", "tiles"))
+    c.codec = codec_of(flag(a, "--codec", "zstd"))
+    c.segment_frames = flag_number(a, "--seg", 64u64).to_u32()
+    c.epoch_segments = flag_number(a, "--epoch", 8u64).to_u32()
+    let w: framelog.Writer = framelog.Writer.new(move c)
+    let s: Synth = Synth.new(12345u64)
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer { let _ = try std.sys.Fs.close(move fd); }
+    let counter: i32 = framelog.instruction_counter()
+    let spent: u64 = 0
+    let cpu: u64 = 0
+    let o: Out = Out.new()
+    let rss: Out = Out.new()
+    let every: u64 = std.num.max(frames / 10u64, 1u64)
+    let began: u64 = framelog.wall_ns()
+    for i in 0..frames {
+        s.step()
+        let c0: u64 = framelog.cpu_ns()
+        let i0: u64 = framelog.counter_value(counter)
+        if !w.add(s.f) { fail std.sys.io(std.sys.IoKind.Invalid, "frame refused") }
+        spent += framelog.counter_value(counter) - i0
+        cpu += framelog.cpu_ns() - c0
+        if w.out.len() > 0u64 {
+            std.sys.Fs.write_all(fd, w.out)?
+            w.taken()
+        }
+        if (i + 1u64) % every == 0u64 {
+            if rss.b.len() > 0u64 { rss.s(",") }
+            rss.s("{\"frames\":")
+            rss.n(i + 1u64)
+            rss.s(",\"rss_kb\":")
+            rss.n(framelog.status_kb("VmRSS:")?)
+            rss.s(",\"peak_kb\":")
+            rss.n(framelog.status_kb("VmHWM:")?)
+            rss.s("}")
+        }
+    }
+    let i0: u64 = framelog.counter_value(counter)
+    let none: Vec<framelog.Attachment> = []
+    w.finish("complete", "", none)
+    spent += framelog.counter_value(counter) - i0
+    std.sys.Fs.write_all(fd, w.out)?
+    w.taken()
+    o.s("{\"frames\":")
+    o.n(frames)
+    o.s(",\"bytes\":")
+    o.n(w.size())
+    o.s(",\"instructions_per_frame\":")
+    o.n(spent / std.num.max(frames, 1u64))
+    o.s(",\"cpu_us_per_frame\":")
+    o.n(cpu / std.num.max(frames, 1u64) / 1000u64)
+    o.s(",\"total_ms\":")
+    o.n((framelog.wall_ns() - began) / 1_000_000u64)
+    o.s(",\"problems\":")
+    o.n(w.problem_count)
+    o.s(",\"memory\":[")
+    o.b.push_bytes(rss.b.view_of())
+    o.s("]}")
+    o.line()?
+}
+
+fn flag_number(a: [str], name: str, fallback: u64) -> u64 {
+    for i in 0..a.len() {
+        if a[i] == name && i + 1u64 < a.len() { return number(a, i + 1u64, fallback) }
+    }
+    fallback
+}
+
+fn info(mut o: Out, d: [u8], r: framelog.Reader) {
+    o.s("\"frames\":")
+    o.n(r.frames)
+    o.s(",\"complete\":")
+    o.s(if r.complete { "true" } else { "false" })
+    o.s(",\"status\":")
+    o.str(r.status)
+    o.s(",\"error\":")
+    o.str(r.error)
+    o.s(",\"problems\":")
+    o.n(r.problem_count)
+    o.s(",\"first_problems\":[")
+    for i in 0..r.problems.len() {
+        if i > 0u64 { o.s(",") }
+        o.str(r.problems[i])
+    }
+    o.s("],\"video\":")
+    o.n(r.cfg.video.to_u64())
+    o.s(",\"codec\":")
+    o.n(r.cfg.codec.to_u64())
+    o.s(",\"segments\":")
+    o.n(r.segments.len())
+    o.s(",\"segment_frames\":")
+    o.n(r.cfg.segment_frames.to_u64())
+    o.s(",\"bytes\":")
+    o.n(d.len())
+    o.s(",\"watches\":")
+    o.n(r.cfg.watches.len())
+    o.s(",\"tables\":[")
+    for i in 0..r.cfg.tables.len() {
+        if i > 0u64 { o.s(",") }
+        o.str(r.cfg.tables[i].name)
+    }
+    o.s("]")
+}
+
+/// Stored size of each kind of block, over all segments.
+fn sizes(mut o: Out, d: [u8], r: framelog.Reader) fails { framelog.Bad } {
+    let raw: [u64; 11] = [0u64; 11]
+    let comp: [u64; 11] = [0u64; 11]
+    let total: u64 = 0
+    for i in 0..r.segments.len() {
+        let s: framelog.Segment = framelog.segment_at(d, r.segments[i].offset)?
+        for b in 0..s.blocks.len() {
+            let k: u64 = std.num.min(s.blocks[b].kind.to_u64(), 10u64)
+            raw[k] += s.blocks[b].raw_len
+            comp[k] += s.blocks[b].comp_len
+            total += s.blocks[b].comp_len
+        }
+    }
+    let names: [str; 11] = ["", "frames", "audio", "watch", "watchmeta", "table", "keys", "hash", "tiles", "tileidx", "delta"]
+    o.s("\"blocks\":{")
+    let first: bool = true
+    for k in 1..11u64 {
+        if comp[k] == 0u64 { continue }
+        if !first { o.s(",") }
+        first = false
+        o.str(names[k])
+        o.s(":[")
+        o.n(raw[k])
+        o.s(",")
+        o.n(comp[k])
+        o.s("]")
+    }
+    o.s("},\"payload\":")
+    o.n(total)
+}
+
+fn frame_json(mut o: Out, d: [u8], r: framelog.Reader, n: u64) fails { framelog.Bad } {
+    let i: u64 = r.segment_of(n)?
+    let g: framelog.SegData = framelog.SegData.new()
+    g.load(d, r, i, framelog.WANT_ALL)?
+    let f: framelog.FrameData = framelog.FrameData.new()
+    g.frame_into(r, n - g.first, mut f)
+    o.s("\"seq\":")
+    o.n(n)
+    o.s(",\"frame\":")
+    o.n(f.frame)
+    o.s(",\"start_tick\":")
+    o.n(f.start_tick)
+    o.s(",\"end_tick\":")
+    o.n(f.end_tick)
+    o.s(",\"keys\":")
+    o.n(f.keys.to_u64())
+    o.s(",\"audio_samples\":")
+    o.n(f.audio_tick.len())
+    o.s(",\"watches\":[")
+    let at: u64 = 0
+    for w in 0..r.cfg.watches.len() {
+        let len: u64 = r.cfg.watches[w].length.to_u64()
+        if w > 0u64 { o.s(",") }
+        o.s("{\"addr\":")
+        o.n(f.addr[w].to_u64())
+        o.s(",\"present\":")
+        o.n(f.present[w].to_u64())
+        o.s(",\"hex\":")
+        o.hex(f.watch.view_of()[at..at + len])
+        o.s("}")
+        at += len
+    }
+    o.s("],\"rows\":{")
+    for t in 0..r.cfg.tables.len() {
+        if t > 0u64 { o.s(",") }
+        o.str(r.cfg.tables[t].name)
+        o.s(":")
+        o.n(f.tables[t].values.len() / r.cfg.tables[t].columns.len())
+    }
+    o.s("}")
+}
+
+fn rows_json(mut o: Out, d: [u8], r: framelog.Reader, t: u64, rows: Vec<framelog.Row>, limit: u64) {
+    o.s("\"count\":")
+    o.n(rows.len())
+    o.s(",\"rows\":[")
+    for i in 0..std.num.min(rows.len(), limit) {
+        if i > 0u64 { o.s(",") }
+        o.s("{\"seq\":")
+        o.n(rows[i].sequence)
+        o.s(",\"frame\":")
+        o.n(rows[i].frame)
+        let at: u64 = 0
+        for c in 0..r.cfg.tables[t].columns.len() {
+            o.s(",")
+            o.str(r.cfg.tables[t].columns[c].name)
+            o.s(":")
+            if r.cfg.tables[t].columns[c].bytes {
+                let n: u64 = rows[i].values[c]
+                o.hex(rows[i].blobs.view_of()[at..at + n])
+                at += n
+            } else {
+                o.n(rows[i].values[c])
+            }
+        }
+        o.s("}")
+    }
+    o.s("]")
+}
+
+fn comparison_json(mut o: Out, c: framelog.Comparison) {
+    o.s("\"frames_a\":")
+    o.n(c.frames_a)
+    o.s(",\"frames_b\":")
+    o.n(c.frames_b)
+    let first: u64 = c.first_any()
+    let common: u64 = std.num.min(c.frames_a, c.frames_b)
+    o.s(",\"first_difference\":")
+    if first == std.u64.MAX && c.frames_a != c.frames_b {
+        // Equal as far as both go: the first difference is the first missing frame.
+        o.s("{\"seq\":")
+        o.n(common)
+        o.s(",\"frame\":null,\"streams\":[\"length\"]}")
+    } else if first == std.u64.MAX {
+        o.s("null")
+    } else {
+        o.s("{\"seq\":")
+        o.n(first)
+        o.s(",\"frame\":")
+        o.n(c.first_frame)
+        o.s(",\"streams\":[")
+        let any: bool = false
+        for i in 0..5u64 {
+            if c.first[i] == first {
+                if any { o.s(",") }
+                any = true
+                o.str(framelog.stream_name(i))
+            }
+        }
+        o.s("]}")
+    }
+    o.s(",\"streams\":{")
+    for i in 0..5u64 {
+        if i > 0u64 { o.s(",") }
+        o.str(framelog.stream_name(i))
+        o.s(":{\"differing\":")
+        o.n(c.differing[i])
+        o.s(",\"first_seq\":")
+        if c.first[i] == std.u64.MAX { o.s("null") } else { o.n(c.first[i]) }
+        o.s("}")
+    }
+    o.s("},\"skipped\":[")
+    for i in 0..c.skipped.len() {
+        if i > 0u64 { o.s(",") }
+        o.str(c.skipped[i])
+    }
+    o.s("]")
+}
+
+/// Flips one byte at each of `count` spread positions, one at a time, and counts the
+/// flips that `verify` misses.
+fn flips(mut o: Out, d: [u8], count: u64) {
+    let copy: Vec<u8> = []
+    copy.push_bytes(d)
+    let missed: u64 = 0
+    let x: u64 = 0x9E37_79B9_7F4A_7C15u64
+    let tried: u64 = 0
+    for i in 0..count {
+        x = x ^ (x << 13u64)
+        x = x ^ (x >> 7u64)
+        x = x ^ (x << 17u64)
+        // The first positions cover the header, the trailer and the end chunk.
+        let at: u64 = if i < 16u64 { i * 3u64 % copy.len() }
+            else if i < 48u64 { copy.len() - 1u64 - (i - 16u64) % copy.len() }
+            else { x % copy.len() }
+        let was: u8 = copy[at]
+        copy[at] = was ^ ((x >> 32u64).to_u8() | 1u8)
+        if framelog.verify(copy).ok {
+            missed += 1u64
+            o.s("\"missed_at\":")
+            o.n(at)
+            o.s(",")
+        }
+        copy[at] = was
+        tried += 1u64
+    }
+    o.s("\"positions\":")
+    o.n(tried)
+    o.s(",\"missed\":")
+    o.n(missed)
+    o.s(",\"unchanged_file_ok\":")
+    o.s(if framelog.verify(copy).ok { "true" } else { "false" })
+}
+
+/// Cuts the file at `count` lengths and reports the frames each cut leaves readable.
+fn cuts(mut o: Out, d: [u8], count: u64) {
+    o.s("\"file_bytes\":")
+    o.n(d.len())
+    o.s(",\"cuts\":[")
+    for i in 1..count + 1u64 {
+        let n: u64 = d.len() * i / (count + 1u64)
+        let rep: framelog.Report = framelog.verify(d[0..n])
+        if i > 1u64 { o.s(",") }
+        o.s("{\"bytes\":")
+        o.n(n)
+        o.s(",\"ok\":")
+        o.s(if rep.ok { "true" } else { "false" })
+        o.s(",\"intact_frames\":")
+        o.n(rep.intact_frames)
+        o.s("}")
+    }
+    o.s("]")
+}
+
+fn usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("framelog info|sizes|verify FILE
+framelog frame FILE N
+framelog png FILE N OUT [top|bottom|both]
+framelog watch FILE WATCH FROM TO
+framelog rows FILE TABLE FROM TO [KEY] [--limit N]
+framelog audio FILE FROM TO [OUT]
+framelog diff A B | compare A B
+framelog flips FILE [N] | cuts FILE [N]
+framelog synth OUT FRAMES [--mode tiles|delta|none] [--codec zstd|deflate1|deflate6|raw] [--seg N] [--epoch N]")
+}
+
+fn since(t: u64) -> u64 needs { framelog.Sys } { (framelog.wall_ns() - t) / 1000u64 }
+
+/// Reports on a whole file; false when any of it is damaged or missing.
+fn verify(d: [u8], mut o: Out, began: u64) -> bool needs { framelog.Sys } {
+    let rep: framelog.Report = framelog.verify(d)
+    o.s("\"ok\":")
+    o.s(if rep.ok { "true" } else { "false" })
+    o.s(",\"complete\":")
+    o.s(if rep.complete { "true" } else { "false" })
+    o.s(",\"intact_frames\":")
+    o.n(rep.intact_frames)
+    o.s(",\"fault\":")
+    o.str(rep.fault)
+    o.s(",\"query_us\":")
+    o.n(since(began))
+    rep.ok
+}
+
+/// The commands that read one open file.
+fn read_command(a: [str], d: [u8], mut o: Out, began: u64) needs { std.sys.Fs, std.sys.Stdio, framelog.Sys } fails { std.sys.IoError, framelog.Bad } {
+    let cmd: str = a[0].clone()
+    if cmd == "flips" {
+        flips(mut o, d, number(a, 2u64, 200u64))
+        return
+    }
+    if cmd == "cuts" {
+        cuts(mut o, d, number(a, 2u64, 20u64))
+        return
+    }
+    let r: framelog.Reader = framelog.open(d)?
+    let opened: u64 = since(began)
+    let t: u64 = framelog.wall_ns()
+    if cmd == "info" {
+        info(mut o, d, r)
+    } else if cmd == "sizes" {
+        sizes(mut o, d, r)?
+    } else if cmd == "frame" {
+        frame_json(mut o, d, r, number(a, 2u64, 0u64))?
+    } else if cmd == "png" {
+        let n: u64 = number(a, 2u64, 0u64)
+        let pic: framelog.Pictures = framelog.Pictures.new()
+        pic.seek(d, r, n)?
+        let which: str = if a.len() > 4u64 { a[4].clone() } else { "both" }
+        let h: u64 = r.cfg.height.to_u64()
+        let screen: u64 = r.cfg.width.to_u64() * h * 3u64
+        let from: u64 = if which == "bottom" { screen } else { 0u64 }
+        let shown: u64 = if which == "both" { r.cfg.screens.to_u64() } else { 1u64 }
+        if from + shown * screen > pic.rgb.len() { fail framelog.Bad.Range }
+        let png: Vec<u8> = framelog.png_rgb(r.cfg.width, (h * shown).to_u32(), pic.rgb.view_of()[from..from + shown * screen])
+        let size: u64 = png.len()
+        std.sys.Fs.write(a[3].clone(), png)?
+        o.s("\"seq\":")
+        o.n(n)
+        o.s(",\"png_bytes\":")
+        o.n(size)
+    } else if cmd == "watch" {
+        let values: Vec<framelog.WatchValue> = framelog.watch_range(d, r, number(a, 2u64, 0u64), number(a, 3u64, 0u64), number(a, 4u64, r.frames))?
+        o.s("\"count\":")
+        o.n(values.len())
+        o.s(",\"values\":[")
+        for i in 0..std.num.min(values.len(), flag_number(a, "--limit", 8u64)) {
+            if i > 0u64 { o.s(",") }
+            o.s("{\"seq\":")
+            o.n(values[i].sequence)
+            o.s(",\"frame\":")
+            o.n(values[i].frame)
+            o.s(",\"addr\":")
+            o.n(values[i].addr.to_u64())
+            o.s(",\"hex\":")
+            o.hex(values[i].bytes)
+            o.s("}")
+        }
+        o.s("]")
+    } else if cmd == "rows" {
+        let table: u64 = r.table(a[2])?
+        let key: Option<u64> = if a.len() > 5u64 && !a[5].starts_with("--") { Option<u64>.Some(number(a, 5u64, 0u64)) } else { Option<u64>.None }
+        let rows: Vec<framelog.Row> = framelog.table_rows(d, r, table, number(a, 3u64, 0u64), number(a, 4u64, r.frames), key)?
+        rows_json(mut o, d, r, table, rows, flag_number(a, "--limit", 8u64))
+    } else if cmd == "audio" {
+        let from: u64 = number(a, 2u64, 0u64)
+        let to: u64 = number(a, 3u64, r.frames)
+        if from >= to || to > r.frames { fail framelog.Bad.Range }
+        let g: framelog.SegData = framelog.SegData.new()
+        let i: u64 = r.segment_of(from)?
+        let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+        let count: u64 = 0
+        let first_tick: u64 = 0
+        let last_tick: u64 = 0
+        while i < r.segments.len() && r.segments[i].first < to {
+            g.load(d, r, i, framelog.WANT_AUDIO)?
+            for k in 0..g.frames {
+                if g.first + k < from || g.first + k >= to { continue }
+                for j in g.sample_at[k]..g.sample_at[k + 1u64] {
+                    if count == 0u64 { first_tick = g.audio_tick[j] }
+                    last_tick = g.audio_tick[j]
+                    count += 1u64
+                    raw.push_u32_le(g.audio_pcm[j])
+                }
+            }
+            i += 1u64
+        }
+        o.s("\"from_seq\":")
+        o.n(from)
+        o.s(",\"to_seq\":")
+        o.n(to)
+        o.s(",\"samples\":")
+        o.n(count)
+        o.s(",\"first_tick\":")
+        o.n(first_tick)
+        o.s(",\"last_tick\":")
+        o.n(last_tick)
+        if a.len() > 4u64 {
+            let bytes: Vec<u8> = []
+            bytes.push_bytes(raw.view_of())
+            std.sys.Fs.write(a[4].clone(), bytes)?
+        }
+    } else {
+        fail framelog.Bad.Range
+    }
+    o.s(",\"open_us\":")
+    o.n(opened)
+    o.s(",\"query_us\":")
+    o.n(since(t))
+}
+
+/// False when the command was misused or `verify` found damage.
+fn run(a: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, framelog.Sys } fails { std.sys.IoError, std.os.Errno, framelog.Bad } {
+    if a.len() < 2u64 {
+        usage()?
+        return false
+    }
+    let cmd: str = a[0].clone()
+    if cmd == "synth" {
+        synth(a)?
+        return true
+    }
+    let o: Out = Out.new()
+    let sound: bool = true
+    o.s("{")
+    let began: u64 = framelog.wall_ns()
+    let map: std.ReadMap = std.os.mmap_ro(a[1])?
+    defer { let _ = try std.ReadMap.close(move map); }
+    if cmd == "diff" || cmd == "compare" {
+        if a.len() < 3u64 {
+            usage()?
+            return false
+        }
+        let other: std.ReadMap = std.os.mmap_ro(a[2])?
+        defer { let _ = try std.ReadMap.close(move other); }
+        let ra: framelog.Reader = framelog.open(map.view_of())?
+        let rb: framelog.Reader = framelog.open(other.view_of())?
+        let opened: u64 = since(began)
+        let t: u64 = framelog.wall_ns()
+        let c: framelog.Comparison = framelog.compare(map.view_of(), ra, other.view_of(), rb, cmd == "diff")?
+        comparison_json(mut o, c)
+        o.s(",\"open_us\":")
+        o.n(opened)
+        o.s(",\"query_us\":")
+        o.n(since(t))
+    } else if cmd == "verify" {
+        sound = verify(map.view_of(), mut o, began)
+    } else {
+        read_command(a, map.view_of(), mut o, began)?
+    }
+    // Peak resident set, and how much of the current set is pages of the mapped files.
+    o.s(",\"peak_kb\":")
+    o.n(framelog.status_kb("VmHWM:")?)
+    o.s(",\"file_kb\":")
+    o.n(framelog.status_kb("RssFile:")?)
+    o.s("}")
+    o.line()?
+    sound
+}
+
+/// Exits 1 when the command fails (one line on stderr) or `verify` finds damage (in its answer).
+pub fn main() needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, framelog.Sys } {
+            provide { std.Unsafe } {
+                let a: Vec<str> = std.os.args()
+                let failed: bool = true
+                try {
+                    failed = !run(a)?
+                } catch {
+                    framelog.Bad.Magic => std.sys.Stdio.eprintln("error: not a framelog file"),
+                    framelog.Bad.Crc { offset } => std.sys.Stdio.eprintln("error: checksum mismatch at byte $offset"),
+                    framelog.Bad.Truncated { offset } => std.sys.Stdio.eprintln("error: file ends early at byte $offset"),
+                    framelog.Bad.Malformed { offset } => std.sys.Stdio.eprintln("error: malformed data at byte $offset"),
+                    framelog.Bad.Range => std.sys.Stdio.eprintln("error: request outside the capture"),
+                    _ => std.sys.Stdio.eprintln("error: input or output failed"),
+                }
+                if failed { std.sys.Process.exit(1u8) }
+            }
+        }
+    }
+}

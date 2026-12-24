@@ -1,0 +1,545 @@
+/// The writer. It never touches a file: finished bytes collect in `out`, which the
+/// caller writes and then drops with `taken`. Its memory is bounded by the segment
+/// length and the dictionary size, whatever the length of the capture.
+namespace framelog;
+
+pub struct SegEntry {
+    pub offset: u64,
+    pub first: u64,
+    pub frames: u32,
+    /// Bit 0: the tile dictionary starts empty in this segment.
+    pub flags: u32,
+}
+
+struct Block {
+    kind: u32,
+    codec: u32,
+    table: u32,
+    raw_len: u64,
+    comp_len: u64,
+    crc: u32,
+}
+
+struct TableBuf {
+    counts: Vec<u8>,
+    cols: Vec<Vec<u8>>,
+    blobs: Vec<u8>,
+    prev: Vec<u64>,
+    rows: u64,
+    keys: Vec<u64>,
+    many_keys: bool,
+}
+
+pub struct Writer {
+    pub cfg: Config,
+    /// Finished bytes the caller has not taken yet.
+    pub out: Vec<u8>,
+    taken_bytes: u64,
+    pub total: u64,
+    seg_first: u64,
+    seg_frames: u32,
+    seg_flags: u32,
+    epoch_segs: u32,
+    // Frame columns.
+    m_frame: Vec<u8>,
+    m_start: Vec<u8>,
+    m_dur: Vec<u8>,
+    m_keys: Vec<u8>,
+    m_left: Vec<u8>,
+    m_right: Vec<u8>,
+    m_samples: Vec<u8>,
+    // Audio columns.
+    a_tick: Vec<u8>,
+    a_period: Vec<u8>,
+    a_left: Vec<u8>,
+    a_right: Vec<u8>,
+    // Watch columns.
+    w_rows: Vec<u8>,
+    w_present: Vec<u8>,
+    w_addr: Vec<u8>,
+    w_plen: Vec<u8>,
+    w_path: Vec<u8>,
+    w_prev: Vec<u8>,
+    addr_prev: Vec<u32>,
+    path_prev: Vec<u32>,
+    tables: Vec<TableBuf>,
+    hashes: Vec<u8>,
+    tile_idx: Vec<u8>,
+    delta_raw: Vec<u8>,
+    delta_packed: Vec<u8>,
+    delta_len: u64,
+    encoder: std.compress.zstd.Encoder,
+    epoch_first_entry: u64,
+    video: Video,
+    codec: Codec,
+    pub index: Vec<SegEntry>,
+    // Values of the previous frame, for the column deltas and the checks.
+    d_frame: u64,
+    d_end: u64,
+    d_keys: u32,
+    d_tick: u64,
+    d_period: u32,
+    d_left: u32,
+    d_right: u32,
+    d_sample_left: u32,
+    d_sample_right: u32,
+    last_frame: u64,
+    last_end: u64,
+    last_tick: u64,
+    last_pcm: u32,
+    have_audio: bool,
+    /// What the checks found: a count and the first few messages.
+    pub problem_count: u64,
+    pub problems: Vec<str>,
+    body: Vec<u8>,
+    blocks: Vec<Block>,
+    scratch: Vec<u8>,
+}
+
+pub fn Writer.new(move cfg: Config) -> Writer {
+    let video: Video = Video.new(cfg)
+    let tables: Vec<TableBuf> = []
+    for t in 0..cfg.tables.len() {
+        let cols: Vec<Vec<u8>> = []
+        for _ in 0..cfg.tables[t].columns.len() {
+            let c: Vec<u8> = []
+            cols.push(move c)
+        }
+        tables.push(TableBuf {
+            counts: [],
+            cols: move cols,
+            blobs: [],
+            prev: Vec.filled(cfg.tables[t].columns.len(), 0u64),
+            rows: 0u64,
+            keys: [],
+            many_keys: false,
+        })
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("BMFL0001"))
+    let head: Vec<u8> = []
+    put_config(mut head, cfg)
+    put_u32(mut out, head.len().to_u32())
+    out.push_bytes(head)
+    let crc: u32 = std.hash.crc32(out)
+    put_u32(mut out, crc)
+    let nw: u64 = cfg.watches.len()
+    Writer {
+        cfg: move cfg,
+        out: move out,
+        taken_bytes: 0u64,
+        total: 0u64,
+        seg_first: 0u64,
+        seg_frames: 0u32,
+        seg_flags: 0u32,
+        epoch_segs: 0u32,
+        m_frame: [], m_start: [], m_dur: [], m_keys: [], m_left: [], m_right: [], m_samples: [],
+        a_tick: [], a_period: [], a_left: [], a_right: [],
+        w_rows: [], w_present: [], w_addr: [], w_plen: [], w_path: [],
+        w_prev: [],
+        addr_prev: Vec.filled(nw, 0u32),
+        path_prev: [],
+        tables: move tables,
+        hashes: [],
+        tile_idx: [],
+        delta_raw: [],
+        delta_packed: [],
+        delta_len: 0u64,
+        encoder: std.compress.zstd.Encoder.new(),
+        epoch_first_entry: 0u64,
+        video: move video,
+        codec: Codec.new(),
+        index: [],
+        d_frame: 0u64, d_end: 0u64, d_keys: 0u32, d_tick: 0u64, d_period: 0u32, d_left: 0u32, d_right: 0u32,
+        d_sample_left: 0u32, d_sample_right: 0u32,
+        last_frame: 0u64, last_end: 0u64, last_tick: 0u64, last_pcm: 0u32,
+        have_audio: false,
+        problem_count: 0u64,
+        problems: [],
+        body: [],
+        blocks: [],
+        scratch: [],
+    }
+}
+
+/// Call after writing `out` somewhere.
+pub fn Writer.taken(mut w: Writer) {
+    w.taken_bytes += w.out.len()
+    w.out.clear()
+}
+
+/// Bytes produced so far, taken or not.
+pub fn Writer.size(w: Writer) -> u64 {
+    w.taken_bytes + w.out.len()
+}
+
+fn Writer.problem(mut w: Writer, text: str) {
+    w.problem_count += 1u64
+    if w.problems.len() < 16u64 { w.problems.push("frame ${w.total}: $text") }
+}
+
+/// The checks made while writing. A failure is recorded, and the frame is still stored.
+fn Writer.check(mut w: Writer, f: FrameData) {
+    if w.total > 0u64 {
+        if f.frame != w.last_frame + 1u64 { w.problem("frame counter did not rise by one") }
+        if f.start_tick != w.last_end { w.problem("start tick is not the previous end tick") }
+    }
+    if f.end_tick < f.start_tick { w.problem("frame ends before it starts") }
+    let n: u64 = f.audio_tick.len()
+    if n != f.audio_period.len() || n != f.audio_pcm.len() {
+        w.problem("audio columns differ in length")
+        return
+    }
+    if w.have_audio && n > 0u64 {
+        if (f.held_left | (f.held_right << 16u32)) != w.last_pcm { w.problem("held samples are not the previous frame's last sample") }
+    }
+    for i in 0..n {
+        let t: u64 = f.audio_tick[i]
+        if w.have_audio && t != w.last_tick + f.audio_period[i].to_u64() { w.problem("audio tick gap") }
+        if t <= f.start_tick || t > f.end_tick { w.problem("audio sample outside its frame") }
+        w.last_tick = t
+        w.have_audio = true
+    }
+    if n > 0u64 { w.last_pcm = f.audio_pcm[n - 1u64] }
+}
+
+fn Writer.shape_ok(w: Writer, f: FrameData) -> bool {
+    let nw: u64 = w.cfg.watches.len()
+    if f.watch.len() != w.cfg.watch_bytes() || f.present.len() != nw || f.addr.len() != nw || f.path_len.len() != nw {
+        return false
+    }
+    if w.cfg.video != VIDEO_NONE && f.pixels.len() != w.cfg.pixels() { return false }
+    if f.tables.len() != w.cfg.tables.len() { return false }
+    let hops: u64 = 0
+    for i in 0..nw {
+        if f.path_len[i] > 255u32 { return false }
+        hops += f.path_len[i].to_u64()
+    }
+    if f.path.len() != hops * 2u64 { return false }
+    for t in 0..w.cfg.tables.len() {
+        let ncols: u64 = w.cfg.tables[t].columns.len()
+        if f.tables[t].values.len() % ncols != 0u64 { return false }
+        let want: u64 = 0
+        for i in 0..f.tables[t].values.len() {
+            if w.cfg.tables[t].columns[i % ncols].bytes { want += f.tables[t].values[i] }
+        }
+        if want != f.tables[t].blobs.len() { return false }
+    }
+    true
+}
+
+fn Writer.begin_segment(mut w: Writer) {
+    w.seg_first = w.total
+    w.d_frame = 0u64
+    w.d_end = 0u64
+    w.d_keys = 0u32
+    w.d_tick = 0u64
+    w.d_period = 0u32
+    w.d_left = 0u32
+    w.d_right = 0u32
+    w.d_sample_left = 0u32
+    w.d_sample_right = 0u32
+    std.slice.fill(mut w.addr_prev.view_of_mut(), 0u32)
+    w.path_prev.clear()
+    w.w_prev.clear()
+    w.w_prev.resize_u8(w.cfg.watch_bytes(), 0u8)
+    for t in 0..w.tables.len() {
+        std.slice.fill(mut w.tables[t].prev.view_of_mut(), 0u64)
+    }
+    w.seg_flags = 0u32
+    if w.cfg.video == VIDEO_TILES && w.epoch_segs == 0u32 {
+        w.video.reset_dict()
+        w.seg_flags = 1u32
+    }
+    if w.cfg.video == VIDEO_TILES { w.epoch_first_entry = w.video.entries }
+    if w.cfg.video == VIDEO_DELTA && w.cfg.codec == CODEC_ZSTD { w.encoder.reset() }
+}
+
+fn Writer.add_video(mut w: Writer, px: [u32]) {
+    w.video.add(w.cfg, px)
+    for s in 0..w.cfg.screens.to_u64() {
+        let h: u64 = w.video.screen_hash(w.cfg, s)
+        put_u64(mut w.hashes, h)
+    }
+    if w.cfg.video == VIDEO_TILES {
+        // The first frame of a segment stores whole entry numbers.
+        if w.seg_frames == 0u32 {
+            for t in 0..w.video.cur.len() { put_u16(mut w.tile_idx, w.video.cur[t]) }
+        } else {
+            w.tile_idx.push_bytes(w.video.idx_delta)
+        }
+    } else {
+        let whole: bool = w.seg_frames == 0u32
+        w.delta_len += w.video.rgb.len()
+        if w.cfg.codec == CODEC_ZSTD {
+            if whole {
+                w.encoder.push(w.video.rgb, mut w.delta_packed)
+            } else {
+                w.encoder.push(w.video.diff, mut w.delta_packed)
+            }
+        } else if whole {
+            w.delta_raw.push_bytes(w.video.rgb)
+        } else {
+            w.delta_raw.push_bytes(w.video.diff)
+        }
+    }
+}
+
+/// Stores one frame. Returns false, storing nothing, if `f` does not fit the configuration.
+pub fn Writer.add(mut w: Writer, f: FrameData) -> bool {
+    if !w.shape_ok(f) { return false }
+    // A frame could need a whole screen of new tiles. Start a new epoch first if the
+    // dictionary could overflow.
+    if w.cfg.video == VIDEO_TILES && w.video.entries + w.cfg.tiles() > w.cfg.dict_tiles.to_u64() {
+        if w.seg_frames > 0u32 { w.flush_segment() }
+        w.epoch_segs = 0u32
+    }
+    if w.seg_frames == 0u32 { w.begin_segment() }
+    w.check(f)
+
+    put_u64(mut w.m_frame, f.frame.wrapping_sub(w.d_frame))
+    put_u64(mut w.m_start, f.start_tick.wrapping_sub(w.d_end))
+    put_u64(mut w.m_dur, f.end_tick.wrapping_sub(f.start_tick))
+    put_u32(mut w.m_keys, f.keys ^ w.d_keys)
+    put_u16(mut w.m_left, f.held_left ^ w.d_left)
+    put_u16(mut w.m_right, f.held_right ^ w.d_right)
+    put_u32(mut w.m_samples, f.audio_tick.len().to_u32())
+    w.d_frame = f.frame
+    w.d_end = f.end_tick
+    w.d_keys = f.keys
+    w.d_left = f.held_left
+    w.d_right = f.held_right
+    w.last_frame = f.frame
+    w.last_end = f.end_tick
+
+    for i in 0..f.audio_tick.len() {
+        put_u64(mut w.a_tick, f.audio_tick[i].wrapping_sub(w.d_tick))
+        put_u32(mut w.a_period, f.audio_period[i] ^ w.d_period)
+        let pcm: u32 = f.audio_pcm[i]
+        let left: u32 = pcm & 0xFFFFu32
+        let right: u32 = pcm >> 16u32
+        put_u16(mut w.a_left, left.wrapping_sub(w.d_sample_left) & 0xFFFFu32)
+        put_u16(mut w.a_right, right.wrapping_sub(w.d_sample_right) & 0xFFFFu32)
+        w.d_sample_left = left
+        w.d_sample_right = right
+        w.d_tick = f.audio_tick[i]
+        w.d_period = f.audio_period[i]
+    }
+
+    for i in 0..f.watch.len() {
+        w.w_rows.push(f.watch[i] ^ w.w_prev[i])
+        w.w_prev[i] = f.watch[i]
+    }
+    w.w_present.push_bytes(f.present)
+    for i in 0..f.addr.len() {
+        put_u32(mut w.w_addr, f.addr[i] ^ w.addr_prev[i])
+        w.addr_prev[i] = f.addr[i]
+        w.w_plen.push(f.path_len[i].to_u8())
+    }
+    while w.path_prev.len() < f.path.len() { w.path_prev.push(0u32) }
+    for i in 0..f.path.len() {
+        put_u32(mut w.w_path, f.path[i] ^ w.path_prev[i])
+        w.path_prev[i] = f.path[i]
+    }
+
+    for t in 0..w.tables.len() {
+        let ncols: u64 = w.cfg.tables[t].columns.len()
+        let rows: u64 = f.tables[t].values.len() / ncols
+        put_u32(mut w.tables[t].counts, rows.to_u32())
+        for r in 0..rows {
+            for c in 0..ncols {
+                let v: u64 = f.tables[t].values[r * ncols + c]
+                if w.cfg.tables[t].columns[c].bytes {
+                    put_u32(mut w.tables[t].cols[c], v.to_u32())
+                } else {
+                    put_u64(mut w.tables[t].cols[c], v ^ w.tables[t].prev[c])
+                    w.tables[t].prev[c] = v
+                }
+            }
+            if !w.tables[t].many_keys {
+                let key: u64 = f.tables[t].values[r * ncols]
+                if !w.tables[t].keys.contains(key) {
+                    if w.tables[t].keys.len() >= MAX_KEYS { w.tables[t].many_keys = true }
+                    else { w.tables[t].keys.push(key) }
+                }
+            }
+        }
+        w.tables[t].rows += rows
+        w.tables[t].blobs.push_bytes(f.tables[t].blobs)
+    }
+
+    if w.cfg.video != VIDEO_NONE { w.add_video(f.pixels) }
+
+    w.total += 1u64
+    w.seg_frames += 1u32
+    if w.seg_frames >= w.cfg.segment_frames { w.flush_segment() }
+    true
+}
+
+/// Compresses `raw` into the pending segment as one block. An empty block is left out.
+fn Writer.block(mut w: Writer, kind: u32, table: u32, codec: u32, raw: [u8]) {
+    if raw.len() == 0u64 { return }
+    let start: u64 = w.body.len()
+    let used: u32 = w.codec.pack(codec, raw, mut w.body)
+    let crc: u32 = std.hash.crc32(w.body.view_of()[start..w.body.len()])
+    w.blocks.push(Block { kind, codec: used, table, raw_len: raw.len(), comp_len: w.body.len() - start, crc })
+}
+
+fn Writer.flush_segment(mut w: Writer) {
+    if w.seg_frames == 0u32 { return }
+    w.body.clear()
+    w.blocks.clear()
+    let codec: u32 = w.cfg.codec
+
+    w.scratch.clear()
+    w.scratch.push_bytes(w.m_frame)
+    w.scratch.push_bytes(w.m_start)
+    w.scratch.push_bytes(w.m_dur)
+    w.scratch.push_bytes(w.m_keys)
+    w.scratch.push_bytes(w.m_left)
+    w.scratch.push_bytes(w.m_right)
+    w.scratch.push_bytes(w.m_samples)
+    w.block(BLOCK_FRAMES, 0u32, codec, w.scratch)
+
+    w.scratch.clear()
+    w.scratch.push_bytes(w.a_tick)
+    w.scratch.push_bytes(w.a_period)
+    w.scratch.push_bytes(w.a_left)
+    w.scratch.push_bytes(w.a_right)
+    w.block(BLOCK_AUDIO, 0u32, codec, w.scratch)
+
+    w.block(BLOCK_WATCH, 0u32, codec, w.w_rows)
+
+    w.scratch.clear()
+    w.scratch.push_bytes(w.w_present)
+    w.scratch.push_bytes(w.w_addr)
+    w.scratch.push_bytes(w.w_plen)
+    w.scratch.push_bytes(w.w_path)
+    w.block(BLOCK_WATCHMETA, 0u32, codec, w.scratch)
+
+    for t in 0..w.tables.len() {
+        w.scratch.clear()
+        put_u32(mut w.scratch, w.tables[t].rows.to_u32())
+        w.scratch.push_bytes(w.tables[t].counts)
+        for c in 0..w.tables[t].cols.len() { w.scratch.push_bytes(w.tables[t].cols[c]) }
+        w.scratch.push_bytes(w.tables[t].blobs)
+        w.block(BLOCK_TABLE, t.to_u32(), codec, w.scratch)
+        if !w.tables[t].many_keys {
+            w.scratch.clear()
+            put_u32(mut w.scratch, w.tables[t].keys.len().to_u32())
+            for k in 0..w.tables[t].keys.len() { put_u64(mut w.scratch, w.tables[t].keys[k]) }
+            w.block(BLOCK_KEYS, t.to_u32(), CODEC_RAW, w.scratch)
+        }
+    }
+
+    w.block(BLOCK_HASH, 0u32, CODEC_RAW, w.hashes)
+
+    if w.cfg.video == VIDEO_TILES {
+        let from: u64 = w.epoch_first_entry * TILE_BYTES
+        w.scratch.clear()
+        w.scratch.push_bytes(w.video.dict.view_of()[from..w.video.dict.len()])
+        w.block(BLOCK_TILES, 0u32, codec, w.scratch)
+        w.block(BLOCK_TILEIDX, 0u32, codec, w.tile_idx)
+    } else if w.cfg.video == VIDEO_DELTA {
+        if w.cfg.codec == CODEC_ZSTD {
+            try { w.encoder.finish_reuse(mut w.delta_packed)? } catch { _ => w.problem("compressor refused the segment") }
+            let crc: u32 = std.hash.crc32(w.delta_packed)
+            w.body.push_bytes(w.delta_packed)
+            w.blocks.push(Block {
+                kind: BLOCK_DELTA, codec: CODEC_ZSTD, table: 0u32,
+                raw_len: w.delta_len, comp_len: w.delta_packed.len(), crc,
+            })
+            w.delta_packed.clear()
+        } else {
+            w.block(BLOCK_DELTA, 0u32, codec, w.delta_raw)
+            w.delta_raw.clear()
+        }
+        w.delta_len = 0u64
+        // The next segment starts with a whole frame.
+        w.video.have_prev = true
+    }
+
+    let start: u64 = w.out.len()
+    let offset: u64 = w.taken_bytes + start
+    w.out.push_bytes(std.bytes.of_str("SEG1"))
+    put_u32(mut w.out, (20u64 + w.blocks.len() * 16u64).to_u32())
+    put_u64(mut w.out, w.seg_first)
+    put_u32(mut w.out, w.seg_frames)
+    put_u32(mut w.out, w.seg_flags)
+    put_u32(mut w.out, w.blocks.len().to_u32())
+    for i in 0..w.blocks.len() {
+        put_u8(mut w.out, w.blocks[i].kind)
+        put_u8(mut w.out, w.blocks[i].codec)
+        put_u16(mut w.out, w.blocks[i].table)
+        put_u32(mut w.out, w.blocks[i].raw_len.to_u32())
+        put_u32(mut w.out, w.blocks[i].comp_len.to_u32())
+        put_u32(mut w.out, w.blocks[i].crc)
+    }
+    let crc: u32 = std.hash.crc32(w.out.view_of()[start..w.out.len()])
+    put_u32(mut w.out, crc)
+    w.out.push_bytes(w.body)
+    w.index.push(SegEntry { offset, first: w.seg_first, frames: w.seg_frames, flags: w.seg_flags })
+
+    w.m_frame.clear()
+    w.m_start.clear()
+    w.m_dur.clear()
+    w.m_keys.clear()
+    w.m_left.clear()
+    w.m_right.clear()
+    w.m_samples.clear()
+    w.a_tick.clear()
+    w.a_period.clear()
+    w.a_left.clear()
+    w.a_right.clear()
+    w.w_rows.clear()
+    w.w_present.clear()
+    w.w_addr.clear()
+    w.w_plen.clear()
+    w.w_path.clear()
+    for t in 0..w.tables.len() {
+        w.tables[t].counts.clear()
+        for c in 0..w.tables[t].cols.len() { w.tables[t].cols[c].clear() }
+        w.tables[t].blobs.clear()
+        w.tables[t].rows = 0u64
+        w.tables[t].keys.clear()
+        w.tables[t].many_keys = false
+    }
+    w.hashes.clear()
+    w.tile_idx.clear()
+    w.seg_frames = 0u32
+    w.epoch_segs += 1u32
+    if w.epoch_segs >= w.cfg.epoch_segments { w.epoch_segs = 0u32 }
+}
+
+/// Writes the last segment and the end chunk. `attachments` are kept beside the header's.
+pub fn Writer.finish(mut w: Writer, status: str, error: str, attachments: [Attachment]) {
+    w.flush_segment()
+    let body: Vec<u8> = []
+    put_u64(mut body, w.total)
+    put_str(mut body, status)
+    put_str(mut body, error)
+    put_u64(mut body, w.problem_count)
+    put_u32(mut body, w.problems.len().to_u32())
+    for i in 0..w.problems.len() { put_str(mut body, w.problems[i]) }
+    put_u32(mut body, attachments.len().to_u32())
+    for i in 0..attachments.len() {
+        put_str(mut body, attachments[i].name)
+        put_blob(mut body, attachments[i].data)
+    }
+    put_u32(mut body, w.index.len().to_u32())
+    for i in 0..w.index.len() {
+        put_u64(mut body, w.index[i].offset)
+        put_u64(mut body, w.index[i].first)
+        put_u32(mut body, w.index[i].frames)
+        put_u32(mut body, w.index[i].flags)
+    }
+    let start: u64 = w.out.len()
+    let offset: u64 = w.taken_bytes + start
+    w.out.push_bytes(std.bytes.of_str("END1"))
+    put_u32(mut w.out, body.len().to_u32())
+    w.out.push_bytes(body)
+    let crc: u32 = std.hash.crc32(w.out.view_of()[start..w.out.len()])
+    put_u32(mut w.out, crc)
+    put_u64(mut w.out, offset)
+    w.out.push_bytes(std.bytes.of_str("BMFE"))
+}

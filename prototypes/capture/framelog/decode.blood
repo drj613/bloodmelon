@@ -1,0 +1,404 @@
+/// Turning a segment's blocks back into frames, and rebuilding pictures.
+namespace framelog;
+
+pub const WANT_AUDIO: u32 = 1u32
+pub const WANT_WATCH: u32 = 2u32
+pub const WANT_TABLES: u32 = 4u32
+pub const WANT_HASH: u32 = 8u32
+pub const WANT_ALL: u32 = 15u32
+
+pub struct TableData {
+    /// First row of each frame, plus one entry past the last.
+    pub row_at: Vec<u64>,
+    /// `rows * columns` values.
+    pub values: Vec<u64>,
+    /// First byte in `blobs` of each row, plus one entry past the last.
+    pub blob_at: Vec<u64>,
+    pub blobs: Vec<u8>,
+}
+
+/// One decoded segment.
+pub struct SegData {
+    /// Which segment, or `std.u64.MAX` if none is loaded.
+    pub index: u64,
+    pub first: u64,
+    pub frames: u64,
+    want: u32,
+    pub frame: Vec<u64>,
+    pub start_tick: Vec<u64>,
+    pub end_tick: Vec<u64>,
+    pub keys: Vec<u32>,
+    pub held_left: Vec<u32>,
+    pub held_right: Vec<u32>,
+    /// First audio sample of each frame, plus one entry past the last.
+    pub sample_at: Vec<u64>,
+    pub audio_tick: Vec<u64>,
+    pub audio_period: Vec<u32>,
+    pub audio_pcm: Vec<u32>,
+    pub watch: Vec<u8>,
+    pub present: Vec<u8>,
+    pub addr: Vec<u32>,
+    pub path_len: Vec<u32>,
+    pub path: Vec<u32>,
+    /// First `path` value of each frame, plus one entry past the last.
+    pub path_at: Vec<u64>,
+    pub tables: Vec<TableData>,
+    /// One per screen per frame.
+    pub hashes: Vec<u64>,
+    raw: Vec<u8>,
+}
+
+pub fn SegData.new() -> SegData {
+    SegData {
+        index: std.u64.MAX, first: 0u64, frames: 0u64, want: 0u32,
+        frame: [], start_tick: [], end_tick: [], keys: [], held_left: [], held_right: [], sample_at: [],
+        audio_tick: [], audio_period: [], audio_pcm: [],
+        watch: [], present: [], addr: [], path_len: [], path: [], path_at: [],
+        tables: [], hashes: [], raw: [],
+    }
+}
+
+fn need(ok: bool, at: u64) fails { Bad } {
+    if !ok { fail Bad.Malformed { offset: at } }
+}
+
+/// Loads segment `i`, decoding the columns named by `want`.
+pub fn SegData.load(mut g: SegData, d: [u8], r: Reader, i: u64, want: u32) fails { Bad } {
+    if g.index == i && (g.want & want) == want { return }
+    if i >= r.segments.len() { fail Bad.Range }
+    let s: Segment = segment_at(d, r.segments[i].offset)?
+    let n: u64 = s.entry.frames.to_u64()
+    let at: u64 = s.entry.offset
+    g.index = std.u64.MAX
+    g.first = s.entry.first
+    g.frames = n
+    g.frame.clear()
+    g.start_tick.clear()
+    g.end_tick.clear()
+    g.keys.clear()
+    g.held_left.clear()
+    g.held_right.clear()
+    g.sample_at.clear()
+    g.audio_tick.clear()
+    g.audio_period.clear()
+    g.audio_pcm.clear()
+    g.watch.clear()
+    g.present.clear()
+    g.addr.clear()
+    g.path_len.clear()
+    g.path.clear()
+    g.path_at.clear()
+    g.hashes.clear()
+
+    read_block(d, s, BLOCK_FRAMES, 0u32, mut g.raw)?
+    need(g.raw.len() == n * 36u64, at)?
+    let c_start: u64 = n * 8u64
+    let c_dur: u64 = n * 16u64
+    let c_keys: u64 = n * 24u64
+    let c_left: u64 = n * 28u64
+    let c_right: u64 = n * 30u64
+    let c_samples: u64 = n * 32u64
+    let frame: u64 = 0
+    let end: u64 = 0
+    let keys: u32 = 0
+    let left: u32 = 0
+    let right: u32 = 0
+    let samples: u64 = 0
+    for k in 0..n {
+        frame = frame.wrapping_add(std.bytes.load_u64_le(g.raw, k * 8u64))
+        let start: u64 = end.wrapping_add(std.bytes.load_u64_le(g.raw, c_start + k * 8u64))
+        end = start.wrapping_add(std.bytes.load_u64_le(g.raw, c_dur + k * 8u64))
+        keys = keys ^ std.bytes.load_u32_le(g.raw, c_keys + k * 4u64)
+        left = left ^ std.bytes.load_u16_le(g.raw, c_left + k * 2u64).to_u32()
+        right = right ^ std.bytes.load_u16_le(g.raw, c_right + k * 2u64).to_u32()
+        g.frame.push(frame)
+        g.start_tick.push(start)
+        g.end_tick.push(end)
+        g.keys.push(keys)
+        g.held_left.push(left)
+        g.held_right.push(right)
+        g.sample_at.push(samples)
+        samples += std.bytes.load_u32_le(g.raw, c_samples + k * 4u64).to_u64()
+    }
+    g.sample_at.push(samples)
+
+    if (want & WANT_AUDIO) != 0u32 {
+        read_block(d, s, BLOCK_AUDIO, 0u32, mut g.raw)?
+        need(g.raw.len() == samples * 16u64, at)?
+        let c_period: u64 = samples * 8u64
+        let c_l: u64 = samples * 12u64
+        let c_r: u64 = samples * 14u64
+        let tick: u64 = 0
+        let period: u32 = 0
+        let l: u32 = 0
+        let rr: u32 = 0
+        for k in 0..samples {
+            tick = tick.wrapping_add(std.bytes.load_u64_le(g.raw, k * 8u64))
+            period = period ^ std.bytes.load_u32_le(g.raw, c_period + k * 4u64)
+            l = l.wrapping_add(std.bytes.load_u16_le(g.raw, c_l + k * 2u64).to_u32()) & 0xFFFFu32
+            rr = rr.wrapping_add(std.bytes.load_u16_le(g.raw, c_r + k * 2u64).to_u32()) & 0xFFFFu32
+            g.audio_tick.push(tick)
+            g.audio_period.push(period)
+            g.audio_pcm.push(l | (rr << 16u32))
+        }
+    }
+
+    if (want & WANT_WATCH) != 0u32 {
+        let nw: u64 = r.cfg.watches.len()
+        let wb: u64 = r.cfg.watch_bytes()
+        read_block(d, s, BLOCK_WATCH, 0u32, mut g.watch)?
+        need(g.watch.len() == n * wb, at)?
+        for k in wb..n * wb {
+            g.watch[k] = g.watch[k] ^ g.watch[k - wb]
+        }
+        read_block(d, s, BLOCK_WATCHMETA, 0u32, mut g.raw)?
+        need(g.raw.len() >= n * nw * 6u64, at)?
+        g.present.push_bytes(g.raw.view_of()[0u64..n * nw])
+        let c_addr: u64 = n * nw
+        let c_plen: u64 = n * nw * 5u64
+        let c_path: u64 = n * nw * 6u64
+        for k in 0..n * nw {
+            let v: u32 = std.bytes.load_u32_le(g.raw, c_addr + k * 4u64)
+            let prev: u32 = if k >= nw { g.addr[k - nw] } else { 0u32 }
+            g.addr.push(v ^ prev)
+            g.path_len.push(g.raw[c_plen + k].to_u32())
+        }
+        let prev: Vec<u32> = []
+        let pos: u64 = c_path
+        for k in 0..n {
+            g.path_at.push(g.path.len())
+            let values: u64 = 0
+            for w in 0..nw { values += g.path_len[k * nw + w].to_u64() * 2u64 }
+            need(pos + values * 4u64 <= g.raw.len(), at)?
+            while prev.len() < values { prev.push(0u32) }
+            for j in 0..values {
+                prev[j] = prev[j] ^ std.bytes.load_u32_le(g.raw, pos + j * 4u64)
+                g.path.push(prev[j])
+            }
+            pos += values * 4u64
+        }
+        g.path_at.push(g.path.len())
+    }
+
+    if (want & WANT_TABLES) != 0u32 {
+        while g.tables.len() < r.cfg.tables.len() {
+            g.tables.push(TableData { row_at: [], values: [], blob_at: [], blobs: [] })
+        }
+        for t in 0..r.cfg.tables.len() {
+            read_block(d, s, BLOCK_TABLE, t.to_u32(), mut g.raw)?
+            decode_table(g.raw, r.cfg.tables[t], n, at, mut g.tables[t])?
+        }
+    }
+
+    if (want & WANT_HASH) != 0u32 {
+        read_block(d, s, BLOCK_HASH, 0u32, mut g.raw)?
+        need(g.raw.len() % 8u64 == 0u64, at)?
+        for k in 0..g.raw.len() / 8u64 { g.hashes.push(std.bytes.load_u64_le(g.raw, k * 8u64)) }
+    }
+    g.index = i
+    g.want = want
+}
+
+pub fn decode_table(raw: [u8], decl: TableDecl, frames: u64, at: u64, mut t: TableData) fails { Bad } {
+    t.row_at.clear()
+    t.values.clear()
+    t.blob_at.clear()
+    t.blobs.clear()
+    need(raw.len() >= 4u64 + frames * 4u64, at)?
+    let rows: u64 = std.bytes.load_u32_le(raw, 0u64).to_u64()
+    let total: u64 = 0
+    for k in 0..frames {
+        t.row_at.push(total)
+        total += std.bytes.load_u32_le(raw, 4u64 + k * 4u64).to_u64()
+    }
+    t.row_at.push(total)
+    need(total == rows, at)?
+    let ncols: u64 = decl.columns.len()
+    let pos: u64 = 4u64 + frames * 4u64
+    let width: u64 = 0
+    for c in 0..ncols { width += if decl.columns[c].bytes { 4u64 } else { 8u64 } }
+    need(rows <= raw.len() && pos + rows * width <= raw.len(), at)?
+    for _ in 0..rows * ncols { t.values.push(0u64) }
+    for c in 0..ncols {
+        if decl.columns[c].bytes {
+            for k in 0..rows { t.values[k * ncols + c] = std.bytes.load_u32_le(raw, pos + k * 4u64).to_u64() }
+            pos += rows * 4u64
+        } else {
+            let v: u64 = 0
+            for k in 0..rows {
+                v = v ^ std.bytes.load_u64_le(raw, pos + k * 8u64)
+                t.values[k * ncols + c] = v
+            }
+            pos += rows * 8u64
+        }
+    }
+    let blob: u64 = 0
+    for k in 0..rows {
+        t.blob_at.push(blob)
+        for c in 0..ncols {
+            if decl.columns[c].bytes { blob += t.values[k * ncols + c] }
+        }
+    }
+    t.blob_at.push(blob)
+    need(pos + blob == raw.len(), at)?
+    t.blobs.push_bytes(raw[pos..raw.len()])
+}
+
+/// Copies frame `k` of the segment into `f`. Pictures are not included.
+pub fn SegData.frame_into(g: SegData, r: Reader, k: u64, mut f: FrameData) {
+    f.clear(r.cfg.tables.len())
+    f.frame = g.frame[k]
+    f.start_tick = g.start_tick[k]
+    f.end_tick = g.end_tick[k]
+    f.keys = g.keys[k]
+    f.held_left = g.held_left[k]
+    f.held_right = g.held_right[k]
+    if (g.want & WANT_AUDIO) != 0u32 {
+        for j in g.sample_at[k]..g.sample_at[k + 1u64] {
+            f.audio_tick.push(g.audio_tick[j])
+            f.audio_period.push(g.audio_period[j])
+            f.audio_pcm.push(g.audio_pcm[j])
+        }
+    }
+    if (g.want & WANT_WATCH) != 0u32 {
+        let nw: u64 = r.cfg.watches.len()
+        let wb: u64 = r.cfg.watch_bytes()
+        f.watch.push_bytes(g.watch.view_of()[k * wb..(k + 1u64) * wb])
+        f.present.push_bytes(g.present.view_of()[k * nw..(k + 1u64) * nw])
+        for w in 0..nw {
+            f.addr.push(g.addr[k * nw + w])
+            f.path_len.push(g.path_len[k * nw + w])
+        }
+        for j in g.path_at[k]..g.path_at[k + 1u64] { f.path.push(g.path[j]) }
+    }
+    if (g.want & WANT_TABLES) != 0u32 {
+        for t in 0..r.cfg.tables.len() {
+            let ncols: u64 = r.cfg.tables[t].columns.len()
+            let a: u64 = g.tables[t].row_at[k]
+            let b: u64 = g.tables[t].row_at[k + 1u64]
+            for j in a * ncols..b * ncols { f.tables[t].values.push(g.tables[t].values[j]) }
+            f.tables[t].blobs.push_bytes(g.tables[t].blobs.view_of()[g.tables[t].blob_at[a]..g.tables[t].blob_at[b]])
+        }
+    }
+}
+
+// --- pictures ---
+
+/// Rebuilds pictures. Reading frames in order costs one step per frame; jumping costs
+/// a walk from the start of the segment (and, for the tile store, loading the epoch's
+/// tiles).
+pub struct Pictures {
+    seg: u64,
+    /// Frames of `seg` applied so far.
+    done: u64,
+    /// Tile store: the epoch's tiles up to and including `seg`.
+    dict: Vec<u8>,
+    cur: Vec<u32>,
+    /// Tile indices or picture deltas of `seg`.
+    data: Vec<u8>,
+    /// RGB bytes of the frame last asked for.
+    pub rgb: Vec<u8>,
+    raw: Vec<u8>,
+}
+
+pub fn Pictures.new() -> Pictures {
+    Pictures { seg: std.u64.MAX, done: 0u64, dict: [], cur: [], data: [], rgb: [], raw: [] }
+}
+
+/// Leaves frame `n`'s picture in `p.rgb`, `width * height * screens * 3` bytes.
+pub fn Pictures.seek(mut p: Pictures, d: [u8], r: Reader, n: u64) fails { Bad } {
+    if r.cfg.video == VIDEO_NONE { fail Bad.Range }
+    let i: u64 = r.segment_of(n)?
+    let k: u64 = n - r.segments[i].first
+    let size: u64 = r.cfg.pixels() * 3u64
+    if p.rgb.len() != size {
+        p.rgb = Vec.zeroed_u8(size)
+        p.seg = std.u64.MAX
+    }
+    if p.seg != i || p.done > k + 1u64 { p.load_segment(d, r, i)? }
+    let tiles: u64 = r.cfg.tiles()
+    while p.done <= k {
+        if r.cfg.video == VIDEO_TILES {
+            let base: u64 = p.done * tiles * 2u64
+            for t in 0..tiles {
+                let v: u32 = std.bytes.load_u16_le(p.data, base + t * 2u64).to_u32()
+                p.cur[t] = if p.done == 0u64 { v } else { p.cur[t] ^ v }
+            }
+        } else {
+            let base: u64 = p.done * size
+            if p.done == 0u64 {
+                let _ = std.slice.copy_bytes(mut p.rgb, p.data.view_of()[base..base + size])
+            } else {
+                for j in 0..size { p.rgb[j] = p.rgb[j] ^ p.data[base + j] }
+            }
+        }
+        p.done += 1u64
+    }
+    if r.cfg.video == VIDEO_TILES { p.draw(r.cfg, r.segments[i].offset)? }
+}
+
+fn Pictures.load_segment(mut p: Pictures, d: [u8], r: Reader, i: u64) fails { Bad } {
+    let size: u64 = r.cfg.pixels() * 3u64
+    let n: u64 = r.segments[i].frames.to_u64()
+    if r.cfg.video == VIDEO_TILES {
+        let from: u64 = i
+        while (r.segments[from].flags & 1u32) == 0u32 {
+            if from == 0u64 { fail Bad.Malformed { offset: r.segments[0u64].offset } }
+            from -= 1u64
+        }
+        // Keep the tiles already loaded if this segment continues the same epoch.
+        let first: u64 = from
+        if p.seg != std.u64.MAX && p.seg >= from && p.seg < i {
+            first = p.seg + 1u64
+        } else if p.seg != i {
+            p.dict.clear()
+        }
+        if p.seg != i {
+            for j in first..i + 1u64 {
+                let s: Segment = segment_at(d, r.segments[j].offset)?
+                read_block(d, s, BLOCK_TILES, 0u32, mut p.raw)?
+                p.dict.push_bytes(p.raw)
+            }
+        }
+        let s: Segment = segment_at(d, r.segments[i].offset)?
+        read_block(d, s, BLOCK_TILEIDX, 0u32, mut p.data)?
+        need(p.data.len() == n * r.cfg.tiles() * 2u64, r.segments[i].offset)?
+        while p.cur.len() < r.cfg.tiles() { p.cur.push(0u32) }
+    } else {
+        let s: Segment = segment_at(d, r.segments[i].offset)?
+        read_block(d, s, BLOCK_DELTA, 0u32, mut p.data)?
+        need(p.data.len() == n * size, r.segments[i].offset)?
+    }
+    p.seg = i
+    p.done = 0u64
+}
+
+/// Assembles the picture from the tile indices.
+fn Pictures.draw(mut p: Pictures, c: Config, at: u64) fails { Bad } {
+    let w: u64 = c.width.to_u64()
+    let h: u64 = c.height.to_u64()
+    let entries: u64 = p.dict.len() / TILE_BYTES
+    let t: u64 = 0u64
+    for s in 0..c.screens.to_u64() {
+        for ty in 0..h / TILE {
+            for tx in 0..w / TILE {
+                let e: u64 = p.cur[t].to_u64()
+                need(e < entries, at)?
+                for r in 0..TILE {
+                    let dst: u64 = ((s * h + ty * TILE + r) * w + tx * TILE) * 3u64
+                    let src: u64 = e * TILE_BYTES + r * 24u64
+                    p.rgb.copy_from_slice(dst, p.dict.view_of(), src, 24u64)
+                }
+                t += 1u64
+            }
+        }
+    }
+}
+
+/// RGB bytes back to XRGB8888.
+pub fn rgb_to_pixels(rgb: [u8], mut px: Vec<u32>) {
+    px.clear()
+    for i in 0..rgb.len() / 3u64 {
+        px.push((rgb[i * 3u64].to_u32() << 16u32) | (rgb[i * 3u64 + 1u64].to_u32() << 8u32) | rgb[i * 3u64 + 2u64].to_u32())
+    }
+}

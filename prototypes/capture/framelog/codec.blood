@@ -1,0 +1,56 @@
+/// Block compression.
+namespace framelog;
+
+pub struct Codec {
+    pub scratch: std.compress.zstd.CompressScratch,
+}
+
+pub fn Codec.new() -> Codec {
+    Codec { scratch: std.compress.zstd.CompressScratch.new() }
+}
+
+/// Appends `input` to `out`, compressed with `codec`, and returns the codec used:
+/// data that does not shrink is stored raw.
+pub fn Codec.pack(mut c: Codec, codec: u32, input: [u8], mut out: Vec<u8>) -> u32 {
+    let start: u64 = out.len()
+    if codec == CODEC_ZSTD {
+        let _ = std.compress.zstd.compress_with_scratch_into(input, mut c.scratch, mut out)
+    } else if codec == CODEC_DEFLATE1 || codec == CODEC_DEFLATE6 {
+        let level: u8 = if codec == CODEC_DEFLATE1 { 1u8 } else { 6u8 }
+        let z: Vec<u8> = std.compress.deflate.deflate_level(input, level)
+        out.push_bytes(z)
+    } else {
+        out.push_bytes(input)
+        return CODEC_RAW
+    }
+    if out.len() - start >= input.len() {
+        out.truncate(start)
+        out.push_bytes(input)
+        return CODEC_RAW
+    }
+    codec
+}
+
+/// Decompresses one block into exactly `raw_len` bytes, or returns false.
+pub fn unpack(codec: u32, data: [u8], raw_len: u64, mut out: Vec<u8>) -> bool {
+    out.clear()
+    if codec == CODEC_RAW {
+        out.push_bytes(data)
+    } else if codec == CODEC_ZSTD {
+        try {
+            let _ = std.compress.zstd.decompress_into(data, raw_len, mut out)?
+        } catch {
+            _ => return false,
+        }
+    } else if codec == CODEC_DEFLATE1 || codec == CODEC_DEFLATE6 {
+        try {
+            let z: Vec<u8> = std.compress.deflate.inflate_raw(data, raw_len)?
+            out.push_bytes(z)
+        } catch {
+            _ => return false,
+        }
+    } else {
+        return false
+    }
+    out.len() == raw_len
+}

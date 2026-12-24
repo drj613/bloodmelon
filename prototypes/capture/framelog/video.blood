@@ -1,0 +1,150 @@
+/// Picture handling on the writing side: find the tiles that changed since the last
+/// frame, hash them, and either intern them (tile store) or XOR them (frame delta).
+namespace framelog;
+
+const SLOTS: u64 = 131072u64
+
+pub struct Video {
+    /// The previous frame's pixels.
+    prev: Vec<u32>,
+    pub have_prev: bool,
+    /// 8 bytes per tile: the hash of its RGB bytes.
+    pub tile_hash: Vec<u8>,
+    /// Tile store: the dictionary entry each tile position shows.
+    pub cur: Vec<u32>,
+    /// Tile store: 2 bytes per tile, the entry XOR the previous frame's.
+    pub idx_delta: Vec<u8>,
+    /// Tile store: RGB bytes of every entry.
+    pub dict: Vec<u8>,
+    dict_hash: Vec<u64>,
+    /// Open addressing by hash, holding entry number plus one.
+    slots: Vec<u32>,
+    pub entries: u64,
+    /// Frame delta: the current picture and its XOR against the previous one.
+    pub rgb: Vec<u8>,
+    pub diff: Vec<u8>,
+}
+
+pub fn Video.new(c: Config) -> Video {
+    let tiles: u64 = if c.video == VIDEO_NONE { 0u64 } else { c.tiles() }
+    let delta: u64 = if c.video == VIDEO_DELTA { c.pixels() * 3u64 } else { 0u64 }
+    let store: bool = c.video == VIDEO_TILES
+    Video {
+        prev: Vec.filled(if tiles == 0u64 { 0u64 } else { c.pixels() }, 0u32),
+        have_prev: false,
+        tile_hash: Vec.zeroed_u8(tiles * 8u64),
+        cur: Vec.filled(if store { tiles } else { 0u64 }, 0u32),
+        idx_delta: Vec.zeroed_u8(if store { tiles * 2u64 } else { 0u64 }),
+        dict: [],
+        dict_hash: [],
+        slots: Vec.filled(if store { SLOTS } else { 0u64 }, 0u32),
+        entries: 0u64,
+        rgb: Vec.zeroed_u8(delta),
+        diff: Vec.zeroed_u8(delta),
+    }
+}
+
+/// Forgets the dictionary, at the start of an epoch.
+pub fn Video.reset_dict(mut v: Video) {
+    v.dict.clear()
+    v.dict_hash.clear()
+    std.slice.fill(mut v.slots.view_of_mut(), 0u32)
+    std.slice.fill(mut v.cur.view_of_mut(), 0u32)
+    v.entries = 0u64
+    v.have_prev = false
+}
+
+/// True if the tile whose first pixel is `at` differs from the previous frame.
+fn tile_changed(px: [u32], prev: [u32], at: u64, stride: u64) -> bool {
+    let d: u32 = 0u32
+    for r in 0..TILE {
+        let row: u64 = at + r * stride
+        for k in 0..TILE {
+            d = d | (px[row + k] ^ prev[row + k])
+        }
+    }
+    d != 0u32
+}
+
+/// Copies one tile out as RGB bytes and remembers its pixels.
+fn gather(px: [u32], mut prev: [u32], at: u64, stride: u64, mut out: [u8]) requires out.len() == 192u64 {
+    for r in 0..TILE {
+        let row: u64 = at + r * stride
+        for k in 0..TILE {
+            let p: u32 = px[row + k]
+            prev[row + k] = p
+            let o: u64 = (r * TILE + k) * 3u64
+            out[o] = (p >> 16u32).to_u8()
+            out[o + 1u64] = (p >> 8u32).to_u8()
+            out[o + 2u64] = p.to_u8()
+        }
+    }
+}
+
+/// The entry holding `tile`, adding it if it is new.
+fn intern(mut v: Video, tile: [u8], h: u64) -> u32 {
+    let s: u64 = h & (SLOTS - 1u64)
+    loop {
+        let held: u32 = v.slots[s]
+        if held == 0u32 { break }
+        let e: u64 = held.to_u64() - 1u64
+        if v.dict_hash[e] == h && std.slice.eq(v.dict.view_of()[e * TILE_BYTES..(e + 1u64) * TILE_BYTES], tile) {
+            return held - 1u32
+        }
+        s = (s + 1u64) & (SLOTS - 1u64)
+    }
+    v.slots[s] = (v.entries + 1u64).to_u32()
+    v.dict.push_bytes(tile)
+    v.dict_hash.push(h)
+    v.entries += 1u64
+    (v.entries - 1u64).to_u32()
+}
+
+/// Takes one frame. Afterwards `tile_hash`, and `cur` with `idx_delta` or `rgb` with
+/// `diff`, describe it.
+pub fn Video.add(mut v: Video, c: Config, px: [u32]) {
+    let w: u64 = c.width.to_u64()
+    let h: u64 = c.height.to_u64()
+    let across: u64 = w / TILE
+    let down: u64 = h / TILE
+    let delta: bool = c.video == VIDEO_DELTA
+    if delta { std.slice.fill(mut v.diff.view_of_mut(), 0u8) }
+    let tile: [u8; 192] = [0u8; 192]
+    let t: u64 = 0u64
+    for s in 0..c.screens.to_u64() {
+        for ty in 0..down {
+            for tx in 0..across {
+                let at: u64 = s * w * h + ty * TILE * w + tx * TILE
+                if v.have_prev && !tile_changed(px, v.prev.view_of(), at, w) {
+                    if !delta { std.bytes.store_u16_le_slice(mut v.idx_delta, t * 2u64, 0u16) }
+                    t += 1u64
+                    continue
+                }
+                gather(px, mut v.prev.view_of_mut(), at, w, mut tile)
+                let hash: u64 = std.hash.wyhash(tile, 0u64)
+                std.bytes.store_u64_le_slice(mut v.tile_hash, t * 8u64, hash)
+                if delta {
+                    for r in 0..TILE {
+                        let dst: u64 = (at + r * w) * 3u64
+                        for k in 0..24u64 {
+                            v.diff[dst + k] = tile[r * 24u64 + k] ^ v.rgb[dst + k]
+                            v.rgb[dst + k] = tile[r * 24u64 + k]
+                        }
+                    }
+                } else {
+                    let e: u32 = intern(mut v, tile, hash)
+                    std.bytes.store_u16_le_slice(mut v.idx_delta, t * 2u64, (e ^ v.cur[t]).to_u16())
+                    v.cur[t] = e
+                }
+                t += 1u64
+            }
+        }
+    }
+    v.have_prev = true
+}
+
+/// The hash of screen `s` of the frame last added: the hash of its tiles' hashes.
+pub fn Video.screen_hash(v: Video, c: Config, s: u64) -> u64 {
+    let n: u64 = c.tiles_per_screen() * 8u64
+    std.hash.wyhash(v.tile_hash.view_of()[s * n..(s + 1u64) * n], 0u64)
+}

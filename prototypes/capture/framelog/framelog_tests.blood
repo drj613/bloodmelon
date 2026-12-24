@@ -1,0 +1,147 @@
+/// Round trip, damage and truncation on a small generated capture, in every video mode.
+/// The files are a few kilobytes, so every byte and every length is tried.
+namespace framelog.framelog_tests;
+
+const FRAMES: u64 = 30u64
+
+fn config(video: u32) -> framelog.Config {
+    let c: framelog.Config = framelog.Config.new()
+    c.width = 32u32
+    c.height = 16u32
+    c.screens = 2u32
+    c.video = video
+    c.segment_frames = 8u32
+    c.epoch_segments = 2u32
+    let offsets: Vec<u32> = []
+    c.watches.push(framelog.WatchDecl { address: 0x1000u32, length: 4u32, offset: 0u32, optional: false, offsets: move offsets })
+    let cols: Vec<framelog.ColumnDecl> = []
+    cols.push(framelog.ColumnDecl { name: "pc", bytes: false })
+    cols.push(framelog.ColumnDecl { name: "data", bytes: true })
+    c.tables.push(framelog.TableDecl { name: "calls", columns: move cols })
+    c
+}
+
+/// Frame `i`: a moving picture, two audio samples, one watch and up to two rows.
+fn fill(mut f: framelog.FrameData, i: u64) {
+    f.clear(1u64)
+    f.frame = 100u64 + i
+    f.start_tick = 1000u64 + i * 100u64
+    f.end_tick = f.start_tick + 100u64
+    f.keys = (i % 3u64).to_u32()
+    f.held_left = if i == 0u64 { 0u32 } else { (i - 1u64).to_u32() * 2u32 + 1u32 }
+    f.held_right = if i == 0u64 { 0u32 } else { 7u32 }
+    for p in 0..32u64 * 16u64 * 2u64 {
+        let x: u64 = p % 32u64
+        let moving: bool = x == i % 32u64
+        f.pixels.push(if moving { 0x00FF_FFFFu32 } else { (x / 8u64 * 0x10203u64 + p / 256u64).to_u32() })
+    }
+    for s in 0..2u64 {
+        f.audio_tick.push(f.start_tick + 50u64 * (s + 1u64))
+        f.audio_period.push(50u32)
+        f.audio_pcm.push((i * 2u64 + s).to_u32() | (7u32 << 16u32))
+    }
+    f.watch.push_u32_le(i.to_u32() * 3u32)
+    f.present.push(1u8)
+    f.addr.push(0x1000u32)
+    f.path_len.push(0u32)
+    for k in 0..i % 3u64 {
+        f.tables[0u64].values.push(0x2000u64 + k * 4u64)
+        f.tables[0u64].values.push(2u64)
+        f.tables[0u64].blobs.push(i.to_u8())
+        f.tables[0u64].blobs.push(k.to_u8())
+    }
+}
+
+fn capture(video: u32) -> Vec<u8> {
+    let w: framelog.Writer = framelog.Writer.new(config(video))
+    let f: framelog.FrameData = framelog.FrameData.new()
+    for i in 0..FRAMES {
+        fill(mut f, i)
+        assert w.add(f)
+    }
+    assert w.problem_count == 0u64
+    let none: Vec<framelog.Attachment> = []
+    w.finish("complete", "", none)
+    let out: Vec<u8> = []
+    out.push_bytes(w.out.view_of())
+    out
+}
+
+fn check_read_back(video: u32) fails { framelog.Bad } {
+    let d: Vec<u8> = capture(video)
+    let rep: framelog.Report = framelog.verify(d)
+    assert rep.ok && rep.complete && rep.intact_frames == FRAMES
+    let r: framelog.Reader = framelog.open(d)?
+    let g: framelog.SegData = framelog.SegData.new()
+    let got: framelog.FrameData = framelog.FrameData.new()
+    let want: framelog.FrameData = framelog.FrameData.new()
+    let pictures: framelog.Pictures = framelog.Pictures.new()
+    let px: Vec<u32> = []
+    // Backwards, so that every read has to seek.
+    for back in 0..FRAMES {
+        let n: u64 = FRAMES - 1u64 - back
+        fill(mut want, n)
+        g.load(d, r, r.segment_of(n)?, framelog.WANT_ALL)?
+        g.frame_into(r, n - g.first, mut got)
+        assert got.frame == want.frame && got.start_tick == want.start_tick && got.end_tick == want.end_tick
+        assert got.keys == want.keys && got.held_left == want.held_left && got.held_right == want.held_right
+        assert std.slice.eq(got.audio_tick.view_of(), want.audio_tick.view_of())
+        assert std.slice.eq(got.audio_pcm.view_of(), want.audio_pcm.view_of())
+        assert std.slice.eq(got.watch.view_of(), want.watch.view_of())
+        assert std.slice.eq(got.tables[0u64].values.view_of(), want.tables[0u64].values.view_of())
+        assert std.slice.eq(got.tables[0u64].blobs.view_of(), want.tables[0u64].blobs.view_of())
+        if video != framelog.VIDEO_NONE {
+            pictures.seek(d, r, n)?
+            framelog.rgb_to_pixels(pictures.rgb.view_of(), mut px)
+            assert std.slice.eq(px.view_of(), want.pixels.view_of())
+        }
+    }
+    let values: Vec<framelog.WatchValue> = framelog.watch_range(d, r, 0u64, 10u64, 20u64)?
+    assert values.len() == 10u64 && values[0u64].sequence == 10u64 && values[0u64].frame == 110u64
+    let rows: Vec<framelog.Row> = framelog.table_rows(d, r, 0u64, 0u64, FRAMES, Option<u64>.Some(0x2004u64))?
+    assert rows.len() == 10u64 && rows[0u64].sequence == 2u64
+}
+
+fn check_damage(video: u32) {
+    let d: Vec<u8> = capture(video)
+    for at in 0..d.len() {
+        d[at] = d[at] ^ 0x20u8
+        assert !framelog.verify(d).ok
+        d[at] = d[at] ^ 0x20u8
+    }
+}
+
+/// Every prefix reports whole segments only, never fewer than a shorter prefix did.
+fn check_cuts(video: u32) fails { framelog.Bad } {
+    let d: Vec<u8> = capture(video)
+    let full: framelog.Reader = framelog.open(d)?
+    let last: u64 = 0
+    for n in 0..d.len() {
+        let rep: framelog.Report = framelog.verify(d[0..n])
+        assert !rep.ok
+        assert rep.intact_frames >= last && (rep.intact_frames % 8u64 == 0u64 || rep.intact_frames == FRAMES)
+        if rep.intact_frames > last {
+            let cut: framelog.Reader = framelog.open(d[0..n])?
+            let c: framelog.Comparison = framelog.compare(d[0..n], cut, d, full, false)?
+            assert c.frames_a == rep.intact_frames && c.first_any() == std.u64.MAX
+        }
+        last = rep.intact_frames
+    }
+    assert last == FRAMES
+}
+
+fn run(video: u32) {
+    try {
+        check_read_back(video)?
+        check_damage(video)
+        check_cuts(video)?
+    } catch {
+        _ => assert false,
+    }
+}
+
+test "tiles: read back, any flipped byte, any length" { run(framelog.VIDEO_TILES) }
+
+test "delta: read back, any flipped byte, any length" { run(framelog.VIDEO_DELTA) }
+
+test "no pictures: read back, any flipped byte, any length" { run(framelog.VIDEO_NONE) }

@@ -1,0 +1,191 @@
+/// Synthetic frames with the kind of repetition a 2D game has: a background of
+/// repeated tiles that changes now and then, a few moving sprites, a counter, a
+/// repeating waveform, slowly changing watches and a call log.
+namespace framelogcli;
+
+const W: u64 = 256u64
+const H: u64 = 192u64
+const SPRITES: u64 = 8u64
+const SCENE_FRAMES: u64 = 600u64
+
+pub struct Synth {
+    rng: u64,
+    /// The background, two screens.
+    back: Vec<u32>,
+    patterns: Vec<u32>,
+    xs: Vec<u64>,
+    ys: Vec<u64>,
+    wave: Vec<u32>,
+    tick: u64,
+    n: u64,
+    pub f: framelog.FrameData,
+}
+
+fn roll(mut x: u64) -> u64 {
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    x
+}
+
+pub fn synth_config() -> framelog.Config {
+    let c: framelog.Config = framelog.Config.new()
+    let none: Vec<u32> = []
+    c.watches.push(framelog.WatchDecl { address: 0x0200_0000u32, length: 4u32, offset: 0u32, optional: false, offsets: move none })
+    let none2: Vec<u32> = []
+    c.watches.push(framelog.WatchDecl { address: 0x0200_0100u32, length: 56u32, offset: 0u32, optional: false, offsets: move none2 })
+    let hop: Vec<u32> = [24u32]
+    c.watches.push(framelog.WatchDecl { address: 0x0200_0200u32, length: 8u32, offset: 0u32, optional: true, offsets: move hop })
+    let cols: Vec<framelog.ColumnDecl> = []
+    cols.push(framelog.ColumnDecl { name: "pc", bytes: false })
+    cols.push(framelog.ColumnDecl { name: "r0", bytes: false })
+    cols.push(framelog.ColumnDecl { name: "r1", bytes: false })
+    cols.push(framelog.ColumnDecl { name: "lr", bytes: false })
+    c.tables.push(framelog.TableDecl { name: "calls", columns: move cols })
+    c
+}
+
+pub fn Synth.new(seed: u64) -> Synth {
+    let s: Synth = Synth {
+        rng: seed | 1u64,
+        back: Vec.filled(W * H * 2u64, 0u32),
+        patterns: [],
+        xs: [],
+        ys: [],
+        wave: [],
+        tick: 1_000_000u64,
+        n: 0u64,
+        f: framelog.FrameData.new(),
+    }
+    // 64 tiles of 8x8, drawn with few colours each.
+    for p in 0..64u64 {
+        s.rng = roll(mut s.rng)
+        let a: u32 = (s.rng & 0xFCFCFCu64).to_u32()
+        let b: u32 = ((s.rng >> 24u64) & 0xFCFCFCu64).to_u32()
+        for i in 0..64u64 {
+            s.patterns.push(if ((s.rng >> (i % 60u64)) & 1u64) == 0u64 || i % (p % 7u64 + 2u64) == 0u64 { a } else { b })
+        }
+    }
+    for i in 0..SPRITES {
+        s.xs.push((i * 29u64 + 7u64) % (W - 16u64))
+        s.ys.push((i * 41u64 + 3u64) % (H * 2u64 - 16u64))
+    }
+    for i in 0..400u64 {
+        let l: u64 = (i * 163u64) % 4001u64
+        let r: u64 = (i * 89u64) % 2003u64
+        s.wave.push((l.to_u32() & 0xFFFFu32) | (r.to_u32() << 16u32))
+    }
+    s.paint_scene()
+    s.f.pixels = s.back.clone()
+    s
+}
+
+fn Synth.paint_scene(mut s: Synth) {
+    s.rng = roll(mut s.rng)
+    let scene: u64 = s.rng
+    for ty in 0..H * 2u64 / 8u64 {
+        for tx in 0..W / 8u64 {
+            let p: u64 = ((tx / 3u64) * 7u64 + (ty / 2u64) * 13u64 + (scene >> (tx % 40u64))) % 64u64
+            for y in 0..8u64 {
+                let dst: u64 = (ty * 8u64 + y) * W + tx * 8u64
+                for x in 0..8u64 { s.back[dst + x] = s.patterns[p * 64u64 + y * 8u64 + x] }
+            }
+        }
+    }
+}
+
+fn Synth.sprite(mut s: Synth, i: u64, erase: bool) {
+    for y in 0..16u64 {
+        let at: u64 = (s.ys[i] + y) * W + s.xs[i]
+        for x in 0..16u64 {
+            s.f.pixels[at + x] = if erase {
+                s.back[at + x]
+            } else {
+                s.patterns[(i % 64u64) * 64u64 + (y % 8u64) * 8u64 + x % 8u64]
+            }
+        }
+    }
+}
+
+/// Makes the next frame in `s.f`.
+pub fn Synth.step(mut s: Synth) {
+    let n: u64 = s.n
+    s.rng = roll(mut s.rng)
+    if n > 0u64 && n % SCENE_FRAMES == 0u64 {
+        s.paint_scene()
+        let _ = std.slice.copy_from(mut s.f.pixels.view_of_mut(), s.back.view_of())
+    } else {
+        for i in 0..SPRITES { s.sprite(i, true) }
+    }
+    for i in 0..SPRITES {
+        // Half of the sprites move; a bouncing path repeats after a while.
+        if i % 2u64 == 0u64 {
+            s.xs[i] = (s.xs[i] + 1u64 + i / 2u64) % (W - 16u64)
+            if n % 3u64 == 0u64 { s.ys[i] = (s.ys[i] + 1u64) % (H * 2u64 - 16u64) }
+        }
+        s.sprite(i, false)
+    }
+    // A frame counter drawn as 32 pixels.
+    for k in 0..32u64 {
+        s.f.pixels[4u64 * W + 4u64 + k] = if ((n >> (31u64 - k)) & 1u64) != 0u64 { 0xFCFCFCu32 } else { 0u32 }
+    }
+
+    s.f.frame = 1000u64 + n
+    s.f.start_tick = s.tick
+    s.f.end_tick = s.tick + 560190u64
+    s.f.keys = if (n / 45u64) % 3u64 == 0u64 { 4079u32 } else { 4095u32 }
+    // The held samples are the previous frame's last one.
+    if s.f.audio_pcm.len() > 0u64 {
+        let pcm: u32 = s.f.audio_pcm[s.f.audio_pcm.len() - 1u64]
+        s.f.held_left = pcm & 0xFFFFu32
+        s.f.held_right = pcm >> 16u32
+    }
+    s.f.audio_tick.clear()
+    s.f.audio_period.clear()
+    s.f.audio_pcm.clear()
+    // Samples every 1024 ticks, from a waveform that changes with the scene.
+    let t: u64 = (s.tick / 1024u64 + 1u64) * 1024u64
+    let gain: u64 = n / SCENE_FRAMES
+    loop {
+        if t > s.f.end_tick { break }
+        let i: u64 = (t / 1024u64 + gain * 37u64) % 400u64
+        s.f.audio_tick.push(t)
+        s.f.audio_period.push(1024u32)
+        s.f.audio_pcm.push(s.wave[i])
+        t += 1024u64
+    }
+
+    s.f.watch.clear()
+    s.f.present.clear()
+    s.f.addr.clear()
+    s.f.path_len.clear()
+    s.f.path.clear()
+    for k in 0..4u64 { s.f.watch.push((n >> (8u64 * k)).to_u8()) }
+    for k in 0..56u64 {
+        s.f.watch.push(if k < 2u64 { (s.xs[0u64] >> (8u64 * k)).to_u8() } else { ((n / 120u64) + k).to_u8() })
+    }
+    for k in 0..8u64 { s.f.watch.push(((n / 30u64) * (k + 1u64)).to_u8()) }
+    for _ in 0..3u64 { s.f.present.push(1u8) }
+    s.f.addr.push(0x0200_0000u32)
+    s.f.addr.push(0x0200_0100u32)
+    s.f.addr.push(0x0201_0000u32)
+    s.f.path_len.push(0u32)
+    s.f.path_len.push(0u32)
+    s.f.path_len.push(1u32)
+    s.f.path.push(0x0200_0200u32)
+    s.f.path.push(0x0200_ffe8u32)
+
+    while s.f.tables.len() < 1u64 { s.f.tables.push(framelog.RowBuf.new()) }
+    s.f.tables[0u64].values.clear()
+    s.f.tables[0u64].blobs.clear()
+    let calls: u64 = 2u64 + (s.rng >> 40u64) % 6u64
+    for k in 0..calls {
+        s.f.tables[0u64].values.push(0x0201_0000u64 + 4u64 * ((n + k) % 5u64))
+        s.f.tables[0u64].values.push(k)
+        s.f.tables[0u64].values.push((n / 7u64) % 1000u64)
+        s.f.tables[0u64].values.push(0x0201_2344u64)
+    }
+
+    s.tick = s.f.end_tick
+    s.n += 1u64
+}

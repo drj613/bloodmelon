@@ -1,0 +1,7 @@
+Package {
+    name: "framelogcli"
+    version: "0.1.0"
+    entry: "framelogcli.main"
+    deps: [Dep { name: "framelog", source: .Path { path: "../framelog" } }]
+    ffi: Ffi { symbols: ["syscall", "read", "clock_gettime"] }
+}

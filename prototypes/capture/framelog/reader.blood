@@ -1,0 +1,268 @@
+/// Reading. Every function takes the whole file as bytes (normally a read-only
+/// mapping) and touches only what it needs: opening reads the header and the end
+/// chunk, and a query decompresses only the blocks it asks for.
+namespace framelog;
+
+pub struct BlockRef {
+    pub kind: u32,
+    pub codec: u32,
+    pub table: u32,
+    pub raw_len: u64,
+    pub comp_len: u64,
+    pub crc: u32,
+    pub at: u64,
+}
+
+pub struct Segment {
+    pub entry: SegEntry,
+    pub blocks: Vec<BlockRef>,
+    /// Offset just past the segment.
+    pub end: u64,
+}
+
+pub struct Reader {
+    pub cfg: Config,
+    pub header_end: u64,
+    pub segments: Vec<SegEntry>,
+    /// Frames that can be read.
+    pub frames: u64,
+    /// False if the file has no valid end chunk, as after a crash or a cut.
+    pub complete: bool,
+    pub status: str,
+    pub error: str,
+    pub problem_count: u64,
+    pub problems: Vec<str>,
+    pub end_attachments: Vec<Attachment>,
+}
+
+fn magic_is(d: [u8], at: u64, m: str) -> bool {
+    if at > d.len() || m.len() > d.len() - at { return false }
+    std.slice.eq(d[at..at + m.len()], std.bytes.of_str(m))
+}
+
+/// Checks the CRC stored right after `d[start..end]`.
+fn sealed(d: [u8], start: u64, end: u64) -> bool {
+    if end > d.len() || d.len() - end < 4u64 || start > end { return false }
+    std.hash.crc32(d[start..end]) == std.bytes.load_u32_le(d, end)
+}
+
+fn config_ok(c: Config) -> bool {
+    c.width >= 8u32 && c.width <= 4096u32 && c.width % 8u32 == 0u32
+        && c.height >= 8u32 && c.height <= 4096u32 && c.height % 8u32 == 0u32
+        && c.screens >= 1u32 && c.screens <= 4u32
+        && c.video <= VIDEO_DELTA && c.codec <= CODEC_DEFLATE6
+        && c.segment_frames >= 1u32 && c.epoch_segments >= 1u32
+        && c.dict_tiles.to_u64() >= c.tiles() && c.dict_tiles <= 65535u32
+}
+
+/// Parses the segment at `at`. Checks the directory and that every block is inside
+/// the file, not the blocks' contents.
+pub fn segment_at(d: [u8], at: u64) -> Segment fails { Bad } {
+    if !magic_is(d, at, "SEG1") { fail Bad.Malformed { offset: at } }
+    if d.len() - at < 8u64 { fail Bad.Truncated { offset: at } }
+    let n: u64 = std.bytes.load_u32_le(d, at + 4u64).to_u64()
+    let dir_end: u64 = at + 8u64 + n
+    if dir_end + 4u64 > d.len() { fail Bad.Truncated { offset: at } }
+    if !sealed(d, at, dir_end) { fail Bad.Crc { offset: at } }
+    let c: Cur = Cur.at(at + 8u64)
+    let first: u64 = get_u64(d, mut c)
+    let frames: u32 = get_u32(d, mut c)
+    let flags: u32 = get_u32(d, mut c)
+    let count: u64 = get_u32(d, mut c).to_u64()
+    if count > 65536u64 || n != 20u64 + count * 16u64 { fail Bad.Malformed { offset: at } }
+    let pos: u64 = dir_end + 4u64
+    let blocks: Vec<BlockRef> = []
+    for _ in 0..count {
+        let kind: u32 = get_u8(d, mut c)
+        let codec: u32 = get_u8(d, mut c)
+        let table: u32 = get_u16(d, mut c)
+        let raw_len: u64 = get_u32(d, mut c).to_u64()
+        let comp_len: u64 = get_u32(d, mut c).to_u64()
+        let crc: u32 = get_u32(d, mut c)
+        if comp_len > d.len() - pos { fail Bad.Truncated { offset: at } }
+        blocks.push(BlockRef { kind, codec, table, raw_len, comp_len, crc, at: pos })
+        pos += comp_len
+    }
+    Segment { entry: SegEntry { offset: at, first, frames, flags }, blocks: move blocks, end: pos }
+}
+
+fn block_crc_ok(d: [u8], b: BlockRef) -> bool {
+    std.hash.crc32(d[b.at..b.at + b.comp_len]) == b.crc
+}
+
+/// True if every block of the segment has its recorded checksum.
+pub fn segment_intact(d: [u8], s: Segment) -> bool {
+    for i in 0..s.blocks.len() {
+        if !block_crc_ok(d, s.blocks[i]) { return false }
+    }
+    true
+}
+
+/// Reads the header chunk.
+fn read_header(d: [u8]) -> (Config, u64) fails { Bad } {
+    if !magic_is(d, 0u64, "BMFL0001") { fail Bad.Magic }
+    if d.len() < 12u64 { fail Bad.Truncated { offset: 0u64 } }
+    let n: u64 = std.bytes.load_u32_le(d, 8u64).to_u64()
+    let body_end: u64 = 12u64 + n
+    if body_end + 4u64 > d.len() { fail Bad.Truncated { offset: 0u64 } }
+    if !sealed(d, 0u64, body_end) { fail Bad.Crc { offset: 0u64 } }
+    let c: Cur = Cur.at(12u64)
+    let cfg: Config = get_config(d, mut c)
+    if c.bad || c.pos != body_end || !config_ok(cfg) { fail Bad.Malformed { offset: 0u64 } }
+    (move cfg, body_end + 4u64)
+}
+
+/// Reads the end chunk into `r`. False if there is no valid one.
+fn read_end(d: [u8], mut r: Reader) -> bool {
+    let len: u64 = d.len()
+    if len < r.header_end + 12u64 { return false }
+    if !magic_is(d, len - 4u64, "BMFE") { return false }
+    let at: u64 = std.bytes.load_u64_le(d, len - 12u64)
+    if at < r.header_end || at > len - 12u64 || !magic_is(d, at, "END1") { return false }
+    if len - at < 8u64 { return false }
+    let n: u64 = std.bytes.load_u32_le(d, at + 4u64).to_u64()
+    let body_end: u64 = at + 8u64 + n
+    if body_end + 16u64 != len || !sealed(d, at, body_end) { return false }
+    let c: Cur = Cur.at(at + 8u64)
+    r.frames = get_u64(d, mut c)
+    r.status = get_str(d, mut c)
+    r.error = get_str(d, mut c)
+    r.problem_count = get_u64(d, mut c)
+    let np: u64 = get_count(d, mut c)
+    for _ in 0..np {
+        if c.bad { break }
+        let text: str = get_str(d, mut c)
+        r.problems.push(move text)
+    }
+    let na: u64 = get_count(d, mut c)
+    for _ in 0..na {
+        if c.bad { break }
+        let name: str = get_str(d, mut c)
+        let data: Vec<u8> = get_blob(d, mut c)
+        r.end_attachments.push(Attachment { name: move name, data: move data })
+    }
+    let ns: u64 = get_count(d, mut c)
+    for _ in 0..ns {
+        if c.bad { break }
+        let offset: u64 = get_u64(d, mut c)
+        let first: u64 = get_u64(d, mut c)
+        let frames: u32 = get_u32(d, mut c)
+        let flags: u32 = get_u32(d, mut c)
+        r.segments.push(SegEntry { offset, first, frames, flags })
+    }
+    !c.bad && c.pos == body_end
+}
+
+/// Opens a capture. Without a valid end chunk the segments are found by walking the
+/// file, and every one whose blocks all check out is readable.
+pub fn open(d: [u8]) -> Reader fails { Bad } {
+    let (cfg, header_end) = read_header(d)?
+    let r: Reader = Reader {
+        cfg: move cfg,
+        header_end,
+        segments: [],
+        frames: 0u64,
+        complete: true,
+        status: "",
+        error: "",
+        problem_count: 0u64,
+        problems: [],
+        end_attachments: [],
+    }
+    if read_end(d, mut r) { return r }
+    r.complete = false
+    r.segments.clear()
+    r.problems.clear()
+    r.end_attachments.clear()
+    r.problem_count = 0u64
+    r.status = "recovered"
+    r.error = "no valid end chunk"
+    r.frames = 0u64
+    let at: u64 = r.header_end
+    loop {
+        if at >= d.len() { break }
+        try {
+            let s: Segment = segment_at(d, at)?
+            if s.entry.first != r.frames || !segment_intact(d, s) { break }
+            r.frames += s.entry.frames.to_u64()
+            r.segments.push(s.entry)
+            at = s.end
+        } catch {
+            _ => break,
+        }
+    }
+    r
+}
+
+pub struct Report {
+    pub ok: bool,
+    /// Frames readable from the intact segments at the front of the file.
+    pub intact_frames: u64,
+    pub complete: bool,
+    /// The first fault, or empty.
+    pub fault: str,
+}
+
+/// Checks every byte of the file.
+pub fn verify(d: [u8]) -> Report {
+    let report: Report = Report { ok: false, intact_frames: 0u64, complete: false, fault: "" }
+    try {
+        let r: Reader = open(d)?
+        report.complete = r.complete
+        let at: u64 = r.header_end
+        for i in 0..r.segments.len() {
+            let s: Segment = segment_at(d, at)?
+            if r.segments[i].offset != at || s.entry.first != r.segments[i].first
+                || s.entry.frames != r.segments[i].frames || s.entry.flags != r.segments[i].flags {
+                fail Bad.Malformed { offset: at }
+            }
+            if s.entry.first != report.intact_frames { fail Bad.Malformed { offset: at } }
+            if !segment_intact(d, s) { fail Bad.Crc { offset: at } }
+            report.intact_frames += s.entry.frames.to_u64()
+            at = s.end
+        }
+        if r.complete {
+            // The end chunk must start where the last segment stops.
+            if std.bytes.load_u64_le(d, d.len() - 12u64) != at { fail Bad.Malformed { offset: at } }
+            if report.intact_frames != r.frames { fail Bad.Malformed { offset: at } }
+            report.ok = true
+        } else {
+            report.fault = if at >= d.len() {
+                "no end chunk: the capture was not finished"
+            } else {
+                "damaged or cut at byte $at"
+            }
+        }
+    } catch {
+        e => report.fault = bad_text(e),
+    }
+    report
+}
+
+/// The index of the segment holding frame `n`.
+pub fn Reader.segment_of(r: Reader, n: u64) -> u64 fails { Bad } {
+    if n >= r.frames { fail Bad.Range }
+    let lo: u64 = 0
+    let hi: u64 = r.segments.len()
+    while hi - lo > 1u64 {
+        let mid: u64 = (lo + hi) / 2u64
+        if r.segments[mid].first <= n { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Decompresses the block `kind`/`table` of segment `s` into `out`. A segment without
+/// that block leaves `out` empty.
+pub fn read_block(d: [u8], s: Segment, kind: u32, table: u32, mut out: Vec<u8>) fails { Bad } {
+    out.clear()
+    for i in 0..s.blocks.len() {
+        if s.blocks[i].kind == kind && s.blocks[i].table == table {
+            if !block_crc_ok(d, s.blocks[i]) { fail Bad.Crc { offset: s.blocks[i].at } }
+            let data: view [u8] = d[s.blocks[i].at..s.blocks[i].at + s.blocks[i].comp_len]
+            if s.blocks[i].raw_len > 0x4000_0000u64 || !unpack(s.blocks[i].codec, data, s.blocks[i].raw_len, mut out) {
+                fail Bad.Malformed { offset: s.blocks[i].at }
+            }
+            return
+        }
+    }
+}

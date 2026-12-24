@@ -1,0 +1,334 @@
+/// The file format: constants, configuration, and little-endian helpers.
+///
+/// Layout (all integers little-endian):
+///
+///   header    "BMFL0001", u32 length, body, u32 crc32 of magic+length+body
+///   segment*  "SEG1", u32 length, directory, u32 crc32 of magic+length+directory, blocks
+///   end       "END1", u32 length, body, u32 crc32 of magic+length+body
+///   trailer   u64 offset of the end chunk, "BMFE"
+///
+/// Every byte of a file is compared with a constant or covered by one of the CRCs.
+/// A segment holds up to `segment_frames` frames, one block per column, each block
+/// compressed on its own. A file cut off anywhere keeps every segment before the cut.
+namespace framelog;
+
+pub const VIDEO_NONE: u32 = 0u32
+/// Each distinct 8x8 tile stored once per epoch, plus a tile index per frame.
+pub const VIDEO_TILES: u32 = 1u32
+/// XOR against the previous frame; the first frame of a segment is stored whole.
+pub const VIDEO_DELTA: u32 = 2u32
+
+pub const CODEC_RAW: u32 = 0u32
+pub const CODEC_ZSTD: u32 = 1u32
+pub const CODEC_DEFLATE1: u32 = 2u32
+pub const CODEC_DEFLATE6: u32 = 3u32
+
+pub const BLOCK_FRAMES: u32 = 1u32
+pub const BLOCK_AUDIO: u32 = 2u32
+pub const BLOCK_WATCH: u32 = 3u32
+pub const BLOCK_WATCHMETA: u32 = 4u32
+pub const BLOCK_TABLE: u32 = 5u32
+pub const BLOCK_KEYS: u32 = 6u32
+pub const BLOCK_HASH: u32 = 7u32
+pub const BLOCK_TILES: u32 = 8u32
+pub const BLOCK_TILEIDX: u32 = 9u32
+pub const BLOCK_DELTA: u32 = 10u32
+
+pub const TILE: u64 = 8u64
+pub const TILE_BYTES: u64 = 192u64
+/// Most distinct values of a table's first column listed in a segment's key block.
+pub const MAX_KEYS: u64 = 256u64
+
+@derive(Eq)
+pub enum Bad {
+    Magic,
+    Crc { offset: u64 },
+    Truncated { offset: u64 },
+    Malformed { offset: u64 },
+    Range,
+}
+
+pub fn bad_text(b: Bad) -> str {
+    match b {
+        Bad.Magic => "not a framelog file",
+        Bad.Crc { offset } => "checksum mismatch at byte $offset",
+        Bad.Truncated { offset } => "file ends early at byte $offset",
+        Bad.Malformed { offset } => "malformed data at byte $offset",
+        Bad.Range => "request outside the capture",
+    }
+}
+
+/// A memory watch: read `length` bytes at `address + offset`, after following
+/// `offsets` as a pointer chain.
+pub struct WatchDecl {
+    pub address: u32,
+    pub length: u32,
+    pub offset: u32,
+    pub optional: bool,
+    pub offsets: Vec<u32>,
+}
+
+pub struct ColumnDecl {
+    pub name: str,
+    /// True for a variable-length byte string, false for an unsigned integer.
+    pub bytes: bool,
+}
+
+pub struct TableDecl {
+    pub name: str,
+    pub columns: Vec<ColumnDecl>,
+}
+
+pub struct Attachment {
+    pub name: str,
+    pub data: Vec<u8>,
+}
+
+pub struct Config {
+    pub width: u32,
+    pub height: u32,
+    pub screens: u32,
+    pub video: u32,
+    pub codec: u32,
+    pub segment_frames: u32,
+    /// Segments that share one tile dictionary.
+    pub epoch_segments: u32,
+    /// Largest number of tiles one dictionary may hold. Bounds the writer's memory.
+    pub dict_tiles: u32,
+    pub watches: Vec<WatchDecl>,
+    pub tables: Vec<TableDecl>,
+    /// The input planned for each frame, which may be longer than what was recorded.
+    pub planned_keys: Vec<u32>,
+    pub attachments: Vec<Attachment>,
+}
+
+pub fn Config.new() -> Config {
+    Config {
+        width: 256u32,
+        height: 192u32,
+        screens: 2u32,
+        video: VIDEO_TILES,
+        codec: CODEC_ZSTD,
+        segment_frames: 64u32,
+        epoch_segments: 8u32,
+        dict_tiles: 65535u32,
+        watches: [],
+        tables: [],
+        planned_keys: [],
+        attachments: [],
+    }
+}
+
+pub fn Config.pixels(c: Config) -> u64 {
+    c.width.to_u64() * c.height.to_u64() * c.screens.to_u64()
+}
+
+pub fn Config.tiles_per_screen(c: Config) -> u64 {
+    (c.width.to_u64() / TILE) * (c.height.to_u64() / TILE)
+}
+
+pub fn Config.tiles(c: Config) -> u64 {
+    c.tiles_per_screen() * c.screens.to_u64()
+}
+
+pub fn Config.watch_bytes(c: Config) -> u64 {
+    let n: u64 = 0
+    for i in 0..c.watches.len() { n += c.watches[i].length.to_u64() }
+    n
+}
+
+// --- writing ---
+
+pub fn put_u8(mut o: Vec<u8>, v: u32) {
+    o.push(v.to_u8())
+}
+
+pub fn put_u16(mut o: Vec<u8>, v: u32) {
+    o.push(v.to_u8())
+    o.push((v >> 8u32).to_u8())
+}
+
+pub fn put_u32(mut o: Vec<u8>, v: u32) {
+    let b: [u8; 4] = [v.to_u8(), (v >> 8u32).to_u8(), (v >> 16u32).to_u8(), (v >> 24u32).to_u8()]
+    o.push_bytes(b)
+}
+
+pub fn put_u64(mut o: Vec<u8>, v: u64) {
+    let at: u64 = o.len()
+    o.resize_u8(at + 8u64, 0u8)
+    std.bytes.store_u64_le_slice(mut o, at, v)
+}
+
+pub fn put_blob(mut o: Vec<u8>, b: [u8]) {
+    put_u32(mut o, b.len().to_u32())
+    o.push_bytes(b)
+}
+
+pub fn put_str(mut o: Vec<u8>, s: str) {
+    put_u32(mut o, s.len().to_u32())
+    o.push_bytes(std.bytes.of_str(s))
+}
+
+// --- reading ---
+
+/// A bounds-checked read position. A read past the end sets `bad` and returns zero.
+pub struct Cur {
+    pub pos: u64,
+    pub bad: bool,
+}
+
+pub fn Cur.at(pos: u64) -> Cur {
+    Cur { pos, bad: false }
+}
+
+fn take(d: [u8], mut c: Cur, n: u64) -> bool {
+    if c.bad || c.pos > d.len() || n > d.len() - c.pos {
+        c.bad = true
+        return false
+    }
+    true
+}
+
+pub fn get_u8(d: [u8], mut c: Cur) -> u32 {
+    if !take(d, mut c, 1u64) { return 0u32 }
+    let v: u32 = d[c.pos].to_u32()
+    c.pos += 1u64
+    v
+}
+
+pub fn get_u16(d: [u8], mut c: Cur) -> u32 {
+    if !take(d, mut c, 2u64) { return 0u32 }
+    let v: u32 = d[c.pos].to_u32() | (d[c.pos + 1u64].to_u32() << 8u32)
+    c.pos += 2u64
+    v
+}
+
+pub fn get_u32(d: [u8], mut c: Cur) -> u32 {
+    if !take(d, mut c, 4u64) { return 0u32 }
+    let v: u32 = std.bytes.load_u32_le(d, c.pos)
+    c.pos += 4u64
+    v
+}
+
+pub fn get_u64(d: [u8], mut c: Cur) -> u64 {
+    if !take(d, mut c, 8u64) { return 0u64 }
+    let v: u64 = std.bytes.load_u64_le(d, c.pos)
+    c.pos += 8u64
+    v
+}
+
+pub fn get_blob(d: [u8], mut c: Cur) -> Vec<u8> {
+    let n: u64 = get_u32(d, mut c).to_u64()
+    let out: Vec<u8> = []
+    if !take(d, mut c, n) { return out }
+    out.push_bytes(d[c.pos..c.pos + n])
+    c.pos += n
+    out
+}
+
+pub fn get_str(d: [u8], mut c: Cur) -> str {
+    let b: Vec<u8> = get_blob(d, mut c)
+    std.text.from_utf8_lossy(b)
+}
+
+// --- configuration ---
+
+pub fn put_config(mut o: Vec<u8>, c: Config) {
+    put_u32(mut o, c.width)
+    put_u32(mut o, c.height)
+    put_u32(mut o, c.screens)
+    put_u32(mut o, c.video)
+    put_u32(mut o, c.codec)
+    put_u32(mut o, c.segment_frames)
+    put_u32(mut o, c.epoch_segments)
+    put_u32(mut o, c.dict_tiles)
+    put_u32(mut o, c.watches.len().to_u32())
+    for i in 0..c.watches.len() {
+        put_u32(mut o, c.watches[i].address)
+        put_u32(mut o, c.watches[i].length)
+        put_u32(mut o, c.watches[i].offset)
+        put_u8(mut o, if c.watches[i].optional { 1u32 } else { 0u32 })
+        put_u32(mut o, c.watches[i].offsets.len().to_u32())
+        for k in 0..c.watches[i].offsets.len() { put_u32(mut o, c.watches[i].offsets[k]) }
+    }
+    put_u32(mut o, c.tables.len().to_u32())
+    for i in 0..c.tables.len() {
+        put_str(mut o, c.tables[i].name)
+        put_u32(mut o, c.tables[i].columns.len().to_u32())
+        for k in 0..c.tables[i].columns.len() {
+            put_str(mut o, c.tables[i].columns[k].name)
+            put_u8(mut o, if c.tables[i].columns[k].bytes { 1u32 } else { 0u32 })
+        }
+    }
+    put_u32(mut o, c.planned_keys.len().to_u32())
+    for i in 0..c.planned_keys.len() { put_u16(mut o, c.planned_keys[i]) }
+    put_u32(mut o, c.attachments.len().to_u32())
+    for i in 0..c.attachments.len() {
+        put_str(mut o, c.attachments[i].name)
+        put_blob(mut o, c.attachments[i].data)
+    }
+}
+
+/// Reads a count that cannot exceed what is left of `d`.
+pub fn get_count(d: [u8], mut c: Cur) -> u64 {
+    let n: u64 = get_u32(d, mut c).to_u64()
+    if n > d.len() {
+        c.bad = true
+        return 0u64
+    }
+    n
+}
+
+pub fn get_config(d: [u8], mut c: Cur) -> Config {
+    let cfg: Config = Config.new()
+    cfg.width = get_u32(d, mut c)
+    cfg.height = get_u32(d, mut c)
+    cfg.screens = get_u32(d, mut c)
+    cfg.video = get_u32(d, mut c)
+    cfg.codec = get_u32(d, mut c)
+    cfg.segment_frames = get_u32(d, mut c)
+    cfg.epoch_segments = get_u32(d, mut c)
+    cfg.dict_tiles = get_u32(d, mut c)
+    let nw: u64 = get_count(d, mut c)
+    for _ in 0..nw {
+        if c.bad { break }
+        let address: u32 = get_u32(d, mut c)
+        let length: u32 = get_u32(d, mut c)
+        let offset: u32 = get_u32(d, mut c)
+        let optional: bool = get_u8(d, mut c) != 0u32
+        let n: u64 = get_count(d, mut c)
+        let offsets: Vec<u32> = []
+        for _ in 0..n {
+            if c.bad { break }
+            offsets.push(get_u32(d, mut c))
+        }
+        cfg.watches.push(WatchDecl { address, length, offset, optional, offsets: move offsets })
+    }
+    let nt: u64 = get_count(d, mut c)
+    for _ in 0..nt {
+        if c.bad { break }
+        let name: str = get_str(d, mut c)
+        let n: u64 = get_count(d, mut c)
+        let columns: Vec<ColumnDecl> = []
+        for _ in 0..n {
+            if c.bad { break }
+            let cname: str = get_str(d, mut c)
+            let bytes: bool = get_u8(d, mut c) != 0u32
+            columns.push(ColumnDecl { name: move cname, bytes })
+        }
+        cfg.tables.push(TableDecl { name: move name, columns: move columns })
+    }
+    let np: u64 = get_count(d, mut c)
+    for _ in 0..np {
+        if c.bad { break }
+        cfg.planned_keys.push(get_u16(d, mut c))
+    }
+    let na: u64 = get_count(d, mut c)
+    for _ in 0..na {
+        if c.bad { break }
+        let name: str = get_str(d, mut c)
+        let data: Vec<u8> = get_blob(d, mut c)
+        cfg.attachments.push(Attachment { name: move name, data: move data })
+    }
+    cfg
+}

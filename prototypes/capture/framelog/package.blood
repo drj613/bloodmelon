@@ -1,0 +1,5 @@
+Package {
+    name: "framelog"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["syscall", "read", "clock_gettime"] }
+}

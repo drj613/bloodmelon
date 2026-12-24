@@ -1,0 +1,266 @@
+/// Queries: one watch over a frame range, the rows of a table that match a value, and
+/// the differences between two captures.
+namespace framelog;
+
+pub struct WatchValue {
+    /// Position in the capture.
+    pub sequence: u64,
+    /// The emulator's frame counter.
+    pub frame: u64,
+    pub present: bool,
+    pub addr: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// Watch `w` for frames `from..to`. Only the frame, watch and audio-free columns are read.
+pub fn watch_range(d: [u8], r: Reader, w: u64, from: u64, to: u64) -> Vec<WatchValue> fails { Bad } {
+    if w >= r.cfg.watches.len() || from > to || to > r.frames { fail Bad.Range }
+    let nw: u64 = r.cfg.watches.len()
+    let wb: u64 = r.cfg.watch_bytes()
+    let at: u64 = 0
+    for i in 0..w { at += r.cfg.watches[i].length.to_u64() }
+    let len: u64 = r.cfg.watches[w].length.to_u64()
+    let out: Vec<WatchValue> = []
+    if from == to { return out }
+    let g: SegData = SegData.new()
+    let i: u64 = r.segment_of(from)?
+    while i < r.segments.len() && r.segments[i].first < to {
+        g.load(d, r, i, WANT_WATCH)?
+        for k in 0..g.frames {
+            let seq: u64 = g.first + k
+            if seq < from || seq >= to { continue }
+            let bytes: Vec<u8> = []
+            bytes.push_bytes(g.watch.view_of()[k * wb + at..k * wb + at + len])
+            out.push(WatchValue {
+                sequence: seq,
+                frame: g.frame[k],
+                present: g.present[k * nw + w] != 0u8,
+                addr: g.addr[k * nw + w],
+                bytes: move bytes,
+            })
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub struct Row {
+    pub sequence: u64,
+    pub frame: u64,
+    /// One per column. A byte column holds the length of its part of `blobs`.
+    pub values: Vec<u64>,
+    pub blobs: Vec<u8>,
+}
+
+/// True if the segment's key list shows that no row can have `key` in the first column.
+fn lacks_key(d: [u8], s: Segment, t: u32, key: u64, mut raw: Vec<u8>) -> bool fails { Bad } {
+    read_block(d, s, BLOCK_KEYS, t, mut raw)?
+    if raw.len() < 4u64 { return false }
+    let n: u64 = std.bytes.load_u32_le(raw, 0u64).to_u64()
+    if raw.len() != 4u64 + n * 8u64 { return false }
+    for i in 0..n {
+        if std.bytes.load_u64_le(raw, 4u64 + i * 8u64) == key { return false }
+    }
+    true
+}
+
+pub fn Reader.table(r: Reader, name: str) -> u64 fails { Bad } {
+    for t in 0..r.cfg.tables.len() {
+        if r.cfg.tables[t].name == name { return t }
+    }
+    fail Bad.Range
+}
+
+/// Rows of table `t` in frames `from..to`; with `key`, only rows whose first column is
+/// `key`. Segments that cannot match are not decompressed.
+pub fn table_rows(d: [u8], r: Reader, t: u64, from: u64, to: u64, key: Option<u64>) -> Vec<Row> fails { Bad } {
+    if t >= r.cfg.tables.len() || from > to || to > r.frames { fail Bad.Range }
+    let out: Vec<Row> = []
+    if from == to { return out }
+    let ncols: u64 = r.cfg.tables[t].columns.len()
+    let raw: Vec<u8> = []
+    let frames: Vec<u8> = []
+    let data: TableData = TableData { row_at: [], values: [], blob_at: [], blobs: [] }
+    let i: u64 = r.segment_of(from)?
+    while i < r.segments.len() && r.segments[i].first < to {
+        let s: Segment = segment_at(d, r.segments[i].offset)?
+        let skip: bool = false
+        if key is .Some(k) { skip = lacks_key(d, s, t.to_u32(), k, mut raw)? }
+        if !skip {
+            let n: u64 = s.entry.frames.to_u64()
+            read_block(d, s, BLOCK_TABLE, t.to_u32(), mut raw)?
+            decode_table(raw, r.cfg.tables[t], n, s.entry.offset, mut data)?
+            read_block(d, s, BLOCK_FRAMES, 0u32, mut frames)?
+            if frames.len() != n * 36u64 { fail Bad.Malformed { offset: s.entry.offset } }
+            let frame: u64 = 0
+            for k in 0..n {
+                frame = frame.wrapping_add(std.bytes.load_u64_le(frames, k * 8u64))
+                let seq: u64 = s.entry.first + k
+                if seq < from || seq >= to { continue }
+                for j in data.row_at[k]..data.row_at[k + 1u64] {
+                    if key is .Some(want) {
+                        if data.values[j * ncols] != want { continue }
+                    }
+                    let values: Vec<u64> = []
+                    for c in 0..ncols { values.push(data.values[j * ncols + c]) }
+                    let blobs: Vec<u8> = []
+                    blobs.push_bytes(data.blobs.view_of()[data.blob_at[j]..data.blob_at[j + 1u64]])
+                    out.push(Row { sequence: seq, frame, values: move values, blobs: move blobs })
+                }
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+// --- comparison ---
+
+pub const DIFF_META: u64 = 0u64
+pub const DIFF_PICTURE: u64 = 1u64
+pub const DIFF_AUDIO: u64 = 2u64
+pub const DIFF_WATCH: u64 = 3u64
+pub const DIFF_TABLES: u64 = 4u64
+
+pub fn stream_name(i: u64) -> str {
+    match i {
+        0u64 => "frame",
+        1u64 => "picture",
+        2u64 => "audio",
+        3u64 => "watch",
+        _ => "tables",
+    }
+}
+
+pub struct Comparison {
+    pub frames_a: u64,
+    pub frames_b: u64,
+    /// Frames of the common length that differ, per stream.
+    pub differing: Vec<u64>,
+    /// First differing sequence per stream, or `std.u64.MAX`.
+    pub first: Vec<u64>,
+    /// The emulator frame of capture A at the first difference in any stream.
+    pub first_frame: u64,
+    /// Streams that cannot be compared, such as different watch declarations.
+    pub skipped: Vec<str>,
+}
+
+pub fn Comparison.first_any(c: Comparison) -> u64 {
+    let f: u64 = std.u64.MAX
+    for i in 0..c.first.len() {
+        if c.first[i] < f { f = c.first[i] }
+    }
+    f
+}
+
+fn same_watches(a: Config, b: Config) -> bool {
+    if a.watches.len() != b.watches.len() { return false }
+    for i in 0..a.watches.len() {
+        if a.watches[i].address != b.watches[i].address || a.watches[i].length != b.watches[i].length
+            || a.watches[i].offset != b.watches[i].offset
+            || !std.slice.eq(a.watches[i].offsets.view_of(), b.watches[i].offsets.view_of()) {
+            return false
+        }
+    }
+    true
+}
+
+fn same_tables(a: Config, b: Config) -> bool {
+    if a.tables.len() != b.tables.len() { return false }
+    for i in 0..a.tables.len() {
+        if a.tables[i].name != b.tables[i].name || a.tables[i].columns.len() != b.tables[i].columns.len() { return false }
+    }
+    true
+}
+
+fn mark(mut c: Comparison, stream: u64, seq: u64, frame: u64) {
+    if seq < c.first_any() { c.first_frame = frame }
+    c.differing[stream] += 1u64
+    if c.first[stream] == std.u64.MAX { c.first[stream] = seq }
+}
+
+/// Compares frame `ka` of `a` with frame `kb` of `b`.
+fn compare_frame(a: SegData, ka: u64, b: SegData, kb: u64, r: Reader, watches: bool, tables: bool, pictures: bool, seq: u64, mut c: Comparison) {
+    let frame: u64 = a.frame[ka]
+    if a.frame[ka] != b.frame[kb] || a.start_tick[ka] != b.start_tick[kb] || a.end_tick[ka] != b.end_tick[kb]
+        || a.keys[ka] != b.keys[kb] || a.held_left[ka] != b.held_left[kb] || a.held_right[ka] != b.held_right[kb] {
+        mark(mut c, DIFF_META, seq, frame)
+    }
+    if pictures {
+        let n: u64 = r.cfg.screens.to_u64()
+        for s in 0..n {
+            if a.hashes[ka * n + s] != b.hashes[kb * n + s] {
+                mark(mut c, DIFF_PICTURE, seq, frame)
+                break
+            }
+        }
+    }
+    let x: u64 = a.sample_at[ka]
+    let y: u64 = b.sample_at[kb]
+    let na: u64 = a.sample_at[ka + 1u64] - x
+    let nb: u64 = b.sample_at[kb + 1u64] - y
+    if na != nb
+        || !std.slice.eq(a.audio_pcm.view_of()[x..x + na], b.audio_pcm.view_of()[y..y + nb])
+        || !std.slice.eq(a.audio_tick.view_of()[x..x + na], b.audio_tick.view_of()[y..y + nb]) {
+        mark(mut c, DIFF_AUDIO, seq, frame)
+    }
+    if watches {
+        let nw: u64 = r.cfg.watches.len()
+        let wb: u64 = r.cfg.watch_bytes()
+        if !std.slice.eq(a.watch.view_of()[ka * wb..(ka + 1u64) * wb], b.watch.view_of()[kb * wb..(kb + 1u64) * wb])
+            || !std.slice.eq(a.present.view_of()[ka * nw..(ka + 1u64) * nw], b.present.view_of()[kb * nw..(kb + 1u64) * nw])
+            || !std.slice.eq(a.addr.view_of()[ka * nw..(ka + 1u64) * nw], b.addr.view_of()[kb * nw..(kb + 1u64) * nw]) {
+            mark(mut c, DIFF_WATCH, seq, frame)
+        }
+    }
+    if tables {
+        for t in 0..r.cfg.tables.len() {
+            let ncols: u64 = r.cfg.tables[t].columns.len()
+            let p: u64 = a.tables[t].row_at[ka]
+            let q: u64 = b.tables[t].row_at[kb]
+            let rows: u64 = a.tables[t].row_at[ka + 1u64] - p
+            if rows != b.tables[t].row_at[kb + 1u64] - q
+                || !std.slice.eq(a.tables[t].values.view_of()[p * ncols..(p + rows) * ncols], b.tables[t].values.view_of()[q * ncols..(q + rows) * ncols])
+                || !std.slice.eq(a.tables[t].blobs.view_of()[a.tables[t].blob_at[p]..a.tables[t].blob_at[p + rows]], b.tables[t].blobs.view_of()[b.tables[t].blob_at[q]..b.tables[t].blob_at[q + rows]]) {
+                mark(mut c, DIFF_TABLES, seq, frame)
+                break
+            }
+        }
+    }
+}
+
+/// Compares two captures frame by frame. Pictures are compared by their stored hashes,
+/// so none is rebuilt. With `first_only`, stops at the first differing frame.
+pub fn compare(da: [u8], a: Reader, db: [u8], b: Reader, first_only: bool) -> Comparison fails { Bad } {
+    let c: Comparison = Comparison {
+        frames_a: a.frames,
+        frames_b: b.frames,
+        differing: Vec.filled(5u64, 0u64),
+        first: Vec.filled(5u64, std.u64.MAX),
+        first_frame: 0u64,
+        skipped: [],
+    }
+    let watches: bool = same_watches(a.cfg, b.cfg)
+    let tables: bool = same_tables(a.cfg, b.cfg)
+    let pictures: bool = a.cfg.video != VIDEO_NONE && b.cfg.video != VIDEO_NONE
+        && a.cfg.width == b.cfg.width && a.cfg.height == b.cfg.height && a.cfg.screens == b.cfg.screens
+    if !watches { c.skipped.push("watch: declarations differ") }
+    if !tables { c.skipped.push("tables: declarations differ") }
+    if !pictures { c.skipped.push("picture: not in both captures, or another size") }
+    let want: u32 = WANT_AUDIO | (if watches { WANT_WATCH } else { 0u32 })
+        | (if tables { WANT_TABLES } else { 0u32 }) | (if pictures { WANT_HASH } else { 0u32 })
+    let ga: SegData = SegData.new()
+    let gb: SegData = SegData.new()
+    let ia: u64 = 0
+    let ib: u64 = 0
+    let n: u64 = std.num.min(a.frames, b.frames)
+    for seq in 0..n {
+        while a.segments[ia].first + a.segments[ia].frames.to_u64() <= seq { ia += 1u64 }
+        while b.segments[ib].first + b.segments[ib].frames.to_u64() <= seq { ib += 1u64 }
+        ga.load(da, a, ia, want)?
+        gb.load(db, b, ib, want)?
+        compare_frame(ga, seq - ga.first, gb, seq - gb.first, a, watches, tables, pictures, seq, mut c)
+        if first_only && c.first_any() != std.u64.MAX { break }
+    }
+    c
+}

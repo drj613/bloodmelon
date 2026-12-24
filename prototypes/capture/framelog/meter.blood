@@ -1,0 +1,52 @@
+/// Measurement: user-space instructions of this thread, CPU and wall time, and peak
+/// resident memory. Linux x86-64.
+namespace framelog;
+
+pub extern service Sys {
+    fn syscall5(nr: i64, @ptr attr: [u64], pid: i32, cpu: i32, group: i32, flags: u64) -> i64 = "syscall";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+    fn clock_gettime(clock: i32, @ptr mut ts: [i64]) -> i32 = "clock_gettime";
+}
+
+/// A hardware counter of this thread's user-space instructions, or -1.
+pub fn instruction_counter() -> i32 needs { Sys } {
+    let attr: [u64; 16] = [0u64; 16]
+    attr[0] = 128u64 << 32u64
+    attr[1] = 1u64
+    attr[5] = (1u64 << 5u64) | (1u64 << 6u64)
+    Sys.syscall5(298i64, attr, 0i32, -1i32, -1i32, 0u64).to_i32()
+}
+
+pub fn counter_value(fd: i32) -> u64 needs { Sys } {
+    let v: [u64; 1] = [0u64]
+    if fd < 0i32 { return 0u64 }
+    let _ = Sys.read(fd, mut v, 8u64)
+    v[0]
+}
+
+fn clock(id: i32) -> u64 needs { Sys } {
+    let ts: [i64; 2] = [0i64, 0i64]
+    let _ = Sys.clock_gettime(id, mut ts)
+    ts[0].to_u64() * 1_000_000_000u64 + ts[1].to_u64()
+}
+
+pub fn wall_ns() -> u64 needs { Sys } { clock(1i32) }
+
+/// CPU time of the whole process, user and system.
+pub fn cpu_ns() -> u64 needs { Sys } { clock(2i32) }
+
+/// A field of /proc/self/status in kB, such as "VmHWM:" or "VmRSS:".
+pub fn status_kb(field: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text: str = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    let lines: Vec<str> = text.split("\n")
+    for i in 0..lines.len() {
+        if !lines[i].starts_with(field) { continue }
+        let b: [u8] = lines[i]
+        let v: u64 = 0
+        for k in field.len()..b.len() {
+            if b[k] >= 48u8 && b[k] <= 57u8 { v = v * 10u64 + (b[k] - 48u8).to_u64() }
+        }
+        return v
+    }
+    0u64
+}
