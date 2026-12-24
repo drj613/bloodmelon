@@ -33,3 +33,13 @@ armwrestler	arm-v5te	-	234	-
 armwrestler	thumb-alu	-	198	-
 armwrestler	thumb-ldr	-	210	-
 armwrestler	thumb-ldm-stm	-	222	-
+gbe-math	gbe-math-div	60	360	HW DIV
+gbe-math	gbe-math-sqrt	90	390	HW SQUARE ROOT
+gbe-memory	gbe-memory-read	60	360	READING
+gbe-memory	gbe-memory-write	90	390	WRITING
+gbe-memory	gbe-memory-mirror	150	450	MIRROR CHECK
+gbe-memory	gbe-memory-values	180	480	BIOS RAM USAGE
+gbe-dma	gbe-dma-transfer	60	360	TRANSFER TEST
+gbe-dma	gbe-dma-fill	90	390	DMA FILL TEST
+gbe-irq	gbe-irq-if	60	360	IF FLAG TEST
+gbe-thumb	gbe-thumb-1	60	360	THUMB 1

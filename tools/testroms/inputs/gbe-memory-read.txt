@@ -1,0 +1,3 @@
+# GBE+ memory: READING
+60 0xFFE  # A
+64 0xFFF

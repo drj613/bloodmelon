@@ -1,0 +1,3 @@
+# GBE+ dma: TRANSFER TEST
+60 0xFFE  # A
+64 0xFFF

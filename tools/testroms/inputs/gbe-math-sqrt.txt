@@ -1,0 +1,5 @@
+# GBE+ math: HW SQUARE ROOT
+60 0xF7F  # Down
+64 0xFFF
+90 0xFFE  # A
+94 0xFFF

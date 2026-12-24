@@ -1,0 +1,3 @@
+# GBE+ irq: IF FLAG TEST
+60 0xFFE  # A
+64 0xFFF

@@ -1,0 +1,3 @@
+# GBE+ thumb: THUMB 1
+60 0xFFE  # A
+64 0xFFF

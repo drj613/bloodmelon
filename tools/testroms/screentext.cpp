@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Reads a 256x192 LCDC bitmap (a VRAM bank dump) back as 24 lines of 32 characters.
-// The glyphs come from the test ROM's own font, so no ROM data lives in this repository.
+// Reads the screen of a test ROM from a VRAM bank A dump as 24 lines of 32 characters.
 //
-//   screentext ROM FONT_OFFSET rockwrestler|armwrestler VRAM.bin
+//   screentext ROM FONT_OFFSET rockwrestler|armwrestler|gbe VRAM.bin
+//
+// rockwrestler and armwrestler draw a 256x192 LCDC bitmap. Their glyphs come from the test
+// ROM's own font, so no ROM data lives in this repository. The GBE+ ROMs use a text
+// background whose map is at offset 0x1000; ROM and FONT_OFFSET are not used for them.
 //
 // Each 8x8 tile becomes the character whose glyph has the same foreground pixels,
 // ' ' for an empty tile, or '?' if nothing matches.
@@ -27,11 +30,29 @@ static std::vector<uint8_t> ReadFile(const char* path)
 
 int main(int argc, char** argv)
 {
-    if (argc != 5) { fprintf(stderr, "usage: screentext ROM FONT_OFFSET rockwrestler|armwrestler VRAM.bin\n"); return 2; }
+    if (argc != 5) { fprintf(stderr, "usage: screentext ROM FONT_OFFSET rockwrestler|armwrestler|gbe VRAM.bin\n"); return 2; }
     std::vector<uint8_t> rom = ReadFile(argv[1]), vram = ReadFile(argv[4]);
     size_t font = strtoull(argv[2], nullptr, 0);
     bool arm = std::string(argv[3]) == "armwrestler";
     if (vram.size() < 256 * 192 * 2) { fprintf(stderr, "screentext: VRAM dump too short\n"); return 2; }
+
+    if (std::string(argv[3]) == "gbe")
+    {
+        // Map entries are the ROM's own character numbers: 0 space, 1-10 digits,
+        // 11-36 letters, 37 the menu cursor. Upper bits select the palette.
+        for (int ty = 0; ty < 24; ty++)
+        {
+            std::string line;
+            for (int tx = 0; tx < 32; tx++)
+            {
+                size_t at = 0x1000 + 2 * (ty * 32 + tx);
+                int c = (vram[at] | (vram[at + 1] << 8)) & 0x3FF;
+                line += c == 0 ? ' ' : c <= 10 ? (char)('0' + c - 1) : c <= 36 ? (char)('A' + c - 11) : c == 37 ? '*' : '?';
+            }
+            puts(line.c_str());
+        }
+        return 0;
+    }
 
     // armwrestler: space is glyph 0, other characters start at '%'; glyph byte 0 is background.
     // rockwrestler: glyphs are indexed by character code. The screen is cleared to grey

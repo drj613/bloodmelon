@@ -6,7 +6,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv4.s#L30",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -15,7 +16,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L14",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -24,7 +26,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L55",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -33,7 +36,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L292",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -42,7 +46,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L758",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -51,7 +56,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L636",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -60,7 +66,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L900",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -69,7 +76,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L800",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -78,7 +86,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L958",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -87,7 +96,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L1028",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -96,7 +106,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L1112",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -106,7 +117,8 @@
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/armv5.s#L1254",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
   "evidence": "Contributed cases (README credits GhostRain0). Subtest 0x16 expected the wrong value until commit 37cf226f (2023-04-02); no commit says the set was run on hardware. Values agree with GBATEK's ARMv5 base-in-rlist rules.",
-  "note": "From upstream melonDS 94f9bf5 source, A_LDM leaves the base unchanged for an empty register list, so subtest 0x00B (base+0x40) is predicted to fail in the interpreter. An emulator wiki reports melonDS 1.0rc failing 'test 8', which source reading does not explain. Not run."
+  "note": "From upstream melonDS 94f9bf5 source, A_LDM leaves the base unchanged for an empty register list, so subtest 0x00B (base+0x40) is predicted to fail in the interpreter. An emulator wiki reports melonDS 1.0rc failing 'test 8', which source reading does not explain. Not run.",
+  "measured": "fail, subtest 0x00B; later subtests did not run"
  },
  {
   "rom": "rockwrestler",
@@ -115,7 +127,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/ipcsync.cpp#L28",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -125,7 +138,8 @@
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/ipcfifo.cpp#L4",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
   "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
-  "note": "Source comment at subtest 0x025: 'seems to fail on desmume/melonDS, passes on no$gba'. From upstream melonDS 94f9bf5 source, an empty read returns FIFO.Peek() at the read pointer (oldest ring slot), so 0x025 is predicted to fail; not run."
+  "note": "Source comment at subtest 0x025: 'seems to fail on desmume/melonDS, passes on no$gba'. From upstream melonDS 94f9bf5 source, an empty read returns FIFO.Peek() at the read pointer (oldest ring slot), so 0x025 is predicted to fail; not run.",
+  "measured": "fail, subtest 0x025; later subtests did not run"
  },
  {
   "rom": "rockwrestler",
@@ -134,7 +148,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/ipcfifo_irq.cpp#L17",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -143,7 +158,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/sqrt.cpp#L9",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -152,7 +168,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/sqrt.cpp#L25",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -161,7 +178,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/division.cpp#L11",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -170,7 +188,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/division.cpp#L46",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -179,7 +198,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/division.cpp#L73",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -188,7 +208,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/wramcnt.cpp#L4",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -197,7 +218,8 @@
   "expected-source": "hardware",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/vramcnt.cpp#L4",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
-  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38"
+  "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
+  "measured": "pass"
  },
  {
   "rom": "rockwrestler",
@@ -207,7 +229,8 @@
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/tcm.cpp#L4",
   "readout": "Pass: ARM9 returns from the test to 0x020007B8 in cpp_menu (then draws 'OK' into VRAM A at 0x06800000). Fail/timeout: ARM9 PC reaches fail_test=0x02004E2C or timeout_test=0x02004E48 with r0=subtest number (screen shows it in hex), or timeout_rw=0x02004E64 (no number). Failure also writes 0x08005500 to 0x08005500. Addresses are from 9.txt and match the committed .nds.",
   "evidence": "ROM-level author statement only: README 'Special thanks' credits help 'testing on hardware'; no per-test or per-value record. https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/README.md#L38",
-  "note": "Upstream melonDS 94f9bf5 never tests CP15 control bit 17 (DTCM load mode), so subtest 0x010 is predicted to fail; an emulator wiki reports melonDS 1.0rc failing subtest 0x10. Not run here."
+  "note": "Upstream melonDS 94f9bf5 never tests CP15 control bit 17 (DTCM load mode), so subtest 0x010 is predicted to fail; an emulator wiki reports melonDS 1.0rc failing subtest 0x10. Not run here.",
+  "measured": "fail, subtest 0x010; later subtests did not run"
  },
  {
   "rom": "rockwrestler",
@@ -215,7 +238,8 @@
   "checks": "Prints boot-time IPCSYNC, IPCFIFOCNT, FIFO length, IME, IE, IF, CPSR for both CPUs. No expected value; not a pass/fail test (README).",
   "expected-source": "unknown",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/initialstate.cpp#L42",
-  "readout": "No pass/fail. Read the stored globals in RAM (val_* symbols) or the hex text in VRAM."
+  "readout": "No pass/fail. Read the stored globals in RAM (val_* symbols) or the hex text in VRAM.",
+  "measured": "no verdict: values screen recorded"
  },
  {
   "rom": "rockwrestler",
@@ -223,7 +247,8 @@
   "checks": "Prints boot-time CP15 registers. No expected value; not a pass/fail test (README).",
   "expected-source": "unknown",
   "citation": "https://github.com/RockPolish/rockwrestler/blob/b0067a06cddb/src9/tests/initialstate.cpp#L78",
-  "readout": "No pass/fail. Read the stored globals in RAM (val_* symbols) or the hex text in VRAM."
+  "readout": "No pass/fail. Read the stored globals in RAM (val_* symbols) or the hex text in VRAM.",
+  "measured": "no verdict: values screen recorded"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -231,7 +256,8 @@
   "checks": "ADC/ADCS result and C,N,V,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L613",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -239,7 +265,8 @@
   "checks": "ADDS flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L632",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -247,7 +274,8 @@
   "checks": "AND with shifted operand, flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L657",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -255,7 +283,8 @@
   "checks": "BIC with shifter carry, flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L674",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -263,7 +292,8 @@
   "checks": "CMN flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L691",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -271,7 +301,8 @@
   "checks": "EOR with shifter, flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L708",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -279,7 +310,8 @@
   "checks": "MOVS with register/immediate shifts incl. shift by 0, 32, 33 and r15 as operand",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L754",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -287,7 +319,8 @@
   "checks": "MVN flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L768",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -295,7 +328,8 @@
   "checks": "ORR with shifter carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L784",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -303,7 +337,8 @@
   "checks": "RSC with carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L800",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -311,7 +346,8 @@
   "checks": "SBC with carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L818",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -319,7 +355,8 @@
   "checks": "MLAS result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L833",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -327,7 +364,8 @@
   "checks": "MULS result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L848",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -335,7 +373,8 @@
   "checks": "UMULLS 64-bit result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L863",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -343,7 +382,8 @@
   "checks": "SMULLS 64-bit result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L877",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -351,7 +391,8 @@
   "checks": "UMLALS result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L909",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -359,7 +400,8 @@
   "checks": "SMLALS result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L926",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -367,7 +409,8 @@
   "checks": "SWP result and memory, flags untouched",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L947",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -375,7 +418,8 @@
   "checks": "SWPB byte swap, flags untouched",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L970",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -383,7 +427,8 @@
   "checks": "MRS reads CPSR flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L989",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -391,7 +436,8 @@
   "checks": "MSR flag field write and mode switch with banked r11 (FIQ)",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1012",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -399,7 +445,8 @@
   "checks": "LDR +imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1068",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -407,7 +454,8 @@
   "checks": "LDR -imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1096",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -415,7 +463,8 @@
   "checks": "LDR +imm!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1123",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -423,7 +472,8 @@
   "checks": "LDR -imm!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1151",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -431,7 +481,8 @@
   "checks": "LDR +reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1211",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -439,7 +490,8 @@
   "checks": "LDR -reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1264",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -447,7 +499,8 @@
   "checks": "LDR +reg!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1327",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -455,7 +508,8 @@
   "checks": "LDR -reg!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1380",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -463,7 +517,8 @@
   "checks": "LDR post +imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1406",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -471,7 +526,8 @@
   "checks": "LDR post -imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1431",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -479,7 +535,8 @@
   "checks": "LDR post +reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1491",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -487,7 +544,8 @@
   "checks": "LDR post -reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1551",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -495,7 +553,8 @@
   "checks": "LDRH +imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1576",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -503,7 +562,8 @@
   "checks": "LDRH -imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1597",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -511,7 +571,8 @@
   "checks": "LDRH +imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1618",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -519,7 +580,8 @@
   "checks": "LDRH -imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1639",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -527,7 +589,8 @@
   "checks": "LDRH +reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1681",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -535,7 +598,8 @@
   "checks": "LDRH -reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1704",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -543,7 +607,8 @@
   "checks": "LDRB +imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1726",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -551,7 +616,8 @@
   "checks": "LDRB -imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1746",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -559,7 +625,8 @@
   "checks": "LDRB +imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1765",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -567,7 +634,8 @@
   "checks": "LDRB -imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1785",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -575,7 +643,8 @@
   "checks": "LDRSB +imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1808",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -583,7 +652,8 @@
   "checks": "LDRSB -imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1830",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -591,7 +661,8 @@
   "checks": "LDRSB +reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1851",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -599,7 +670,8 @@
   "checks": "LDRSB -reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1875",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -607,7 +679,8 @@
   "checks": "LDMIB with writeback, incl. base-in-rlist",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1937",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -615,7 +688,8 @@
   "checks": "LDMIA with writeback, incl. base-in-rlist",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L1978",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -623,7 +697,8 @@
   "checks": "LDMDB with writeback, incl. base-in-rlist",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2019",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -631,7 +706,8 @@
   "checks": "LDMDA with writeback, incl. base-in-rlist",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2060",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -639,7 +715,8 @@
   "checks": "LDMIB^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2087",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -647,7 +724,8 @@
   "checks": "LDMIA^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2113",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -655,7 +733,8 @@
   "checks": "LDMDB^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2138",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -663,7 +742,8 @@
   "checks": "LDMDA^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2164",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -671,7 +751,8 @@
   "checks": "STMIB with writeback, base in rlist first and not first",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2211",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -679,7 +760,8 @@
   "checks": "STMIA with writeback, base in rlist first and not first",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2258",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -687,7 +769,8 @@
   "checks": "STMDB with writeback, base in rlist first and not first",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2304",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -695,7 +778,8 @@
   "checks": "STMDA with writeback, base in rlist first and not first",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2351",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -703,7 +787,8 @@
   "checks": "CLZ of 0x80000000, 0x1F, 0",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2387",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -711,7 +796,8 @@
   "checks": "LDRD post-indexed: both words and writeback",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2407",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -719,7 +805,8 @@
   "checks": "MRC p15 c0,c0,1 cache type register == 0x0F0D2112",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2418",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -727,7 +814,8 @@
   "checks": "QADD saturation value and Q flag",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2435",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -735,7 +823,8 @@
   "checks": "SMLABB wrapping result and Q flag",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2464",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -743,7 +832,8 @@
   "checks": "SMLABT wrapping result and Q flag",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2494",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -751,7 +841,8 @@
   "checks": "SMLATB wrapping result and Q flag",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2523",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -759,7 +850,8 @@
   "checks": "SMLATT wrapping result and Q flag",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/armwrestler-ds.asm#L2552",
-  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant."
+  "readout": "Break at DrawResult=0x02004CC4 (only 'stmfd sp!,{r0-r5,lr}' in the committed ARM9 binary; inferred): (r1&0xFF)==0 is pass (0x10 bad Rd, 0x20 bad Rn, 0x40 Q, 0x80 mem); r0=name, r2=variant.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -767,7 +859,8 @@
   "checks": "ADD forms result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L171",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -775,7 +868,8 @@
   "checks": "ASR incl. #32 encoding, carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L202",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -783,7 +877,8 @@
   "checks": "LSL incl. shift by 32",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L234",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -791,7 +886,8 @@
   "checks": "LSR incl. #32 encoding",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L257",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -799,7 +895,8 @@
   "checks": "MUL result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L288",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -807,7 +904,8 @@
   "checks": "MVN result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L303",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -815,7 +913,8 @@
   "checks": "NEG result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L330",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -823,7 +922,8 @@
   "checks": "ROR by register: 0, >32, 32",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L395",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -831,7 +931,8 @@
   "checks": "word load value",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L417",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "armwrestler-fixed (ARM9)",
@@ -839,7 +940,8 @@
   "checks": "word load value",
   "expected-source": "unknown",
   "citation": "https://github.com/Atem2069/armwrestler-fixed/blob/de92073daac1/thumbwrestler-ds.asm#L428",
-  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name."
+  "readout": "Break at Thumb _drawresult=0x02008780 (only push{r4,r5,lr} in the committed ARM9 binary; inferred): r6==0 is pass, r0 points to the test name.",
+  "measured": "pass"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -847,7 +949,8 @@
   "checks": "ADC/ADCS result and C,N,V,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L602",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -855,7 +958,8 @@
   "checks": "ADDS flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L621",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -863,7 +967,8 @@
   "checks": "AND with shifted operand, flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L646",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -871,7 +976,8 @@
   "checks": "BIC with shifter carry, flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L663",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -879,7 +985,8 @@
   "checks": "CMN flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L680",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -887,7 +994,8 @@
   "checks": "EOR with shifter, flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L697",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -895,7 +1003,8 @@
   "checks": "MOVS with register/immediate shifts incl. shift by 0, 32, 33 and r15 as operand",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L743",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -903,7 +1012,8 @@
   "checks": "MVN flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L757",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -911,7 +1021,8 @@
   "checks": "ORR with shifter carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L773",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -919,7 +1030,8 @@
   "checks": "RSC with carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L789",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -927,7 +1039,8 @@
   "checks": "SBC with carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L807",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -935,7 +1048,8 @@
   "checks": "MLAS result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L822",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -943,7 +1057,8 @@
   "checks": "MULS result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L837",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -951,7 +1066,8 @@
   "checks": "UMULLS 64-bit result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L852",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -959,7 +1075,8 @@
   "checks": "SMULLS 64-bit result and N,Z",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L866",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -967,7 +1084,8 @@
   "checks": "UMLALS result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L898",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -975,7 +1093,8 @@
   "checks": "SMLALS result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L915",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -983,7 +1102,8 @@
   "checks": "SWP result and memory, flags untouched",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L936",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -991,7 +1111,8 @@
   "checks": "SWPB byte swap, flags untouched",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L959",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -999,7 +1120,8 @@
   "checks": "MRS reads CPSR flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L978",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1007,7 +1129,8 @@
   "checks": "MSR flag field write and mode switch with banked r11 (FIQ)",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1001",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1015,7 +1138,8 @@
   "checks": "LDR +imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1057",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1023,7 +1147,8 @@
   "checks": "LDR -imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1085",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1031,7 +1156,8 @@
   "checks": "LDR +imm!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1112",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1039,7 +1165,8 @@
   "checks": "LDR -imm!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1140",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1047,7 +1174,8 @@
   "checks": "LDR +reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1200",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1055,7 +1183,8 @@
   "checks": "LDR -reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1253",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1063,7 +1192,8 @@
   "checks": "LDR +reg!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1316",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1071,7 +1201,8 @@
   "checks": "LDR -reg!: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1369",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1079,7 +1210,8 @@
   "checks": "LDR post +imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1395",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1087,7 +1219,8 @@
   "checks": "LDR post -imm: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1420",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1095,7 +1228,8 @@
   "checks": "LDR post +reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1480",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1103,7 +1237,8 @@
   "checks": "LDR post -reg: value, base writeback, rotated misaligned words, special shifter offsets (LSR#32, ASR#32, RRX) for register forms",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1540",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1111,7 +1246,8 @@
   "checks": "LDRH +imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1565",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1119,7 +1255,8 @@
   "checks": "LDRH -imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1586",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1127,7 +1264,8 @@
   "checks": "LDRH +imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1607",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1135,7 +1273,8 @@
   "checks": "LDRH -imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1628",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1143,7 +1282,8 @@
   "checks": "LDRH +reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1670",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1151,7 +1291,8 @@
   "checks": "LDRH -reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1693",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1159,7 +1300,8 @@
   "checks": "LDRB +imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1715",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1167,7 +1309,8 @@
   "checks": "LDRB -imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1735",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1175,7 +1318,8 @@
   "checks": "LDRB +imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1754",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1183,7 +1327,8 @@
   "checks": "LDRB -imm!: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1774",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1191,7 +1336,8 @@
   "checks": "LDRSB +imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1797",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1199,7 +1345,8 @@
   "checks": "LDRSB -imm: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1819",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1207,7 +1354,8 @@
   "checks": "LDRSB +reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1840",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1215,7 +1363,8 @@
   "checks": "LDRSB -reg: value, extension and base register",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1864",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1223,7 +1372,8 @@
   "checks": "LDMIB with writeback, incl. base-in-rlist; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1927",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1231,7 +1381,8 @@
   "checks": "LDMIA with writeback, incl. base-in-rlist; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L1969",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1239,7 +1390,8 @@
   "checks": "LDMDB with writeback, incl. base-in-rlist; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2011",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1247,7 +1399,8 @@
   "checks": "LDMDA with writeback, incl. base-in-rlist; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2053",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1255,7 +1408,8 @@
   "checks": "LDMIB^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2080",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1263,7 +1417,8 @@
   "checks": "LDMIA^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2106",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1271,7 +1426,8 @@
   "checks": "LDMDB^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2131",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1279,7 +1435,8 @@
   "checks": "LDMDA^ with writeback, incl. base-in-rlist with user-bank (S) transfer from IRQ mode; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2157",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1287,7 +1444,8 @@
   "checks": "STMIB with writeback, base in rlist first and not first; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2204",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1295,7 +1453,8 @@
   "checks": "STMIA with writeback, base in rlist first and not first; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2251",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1303,7 +1462,8 @@
   "checks": "STMDB with writeback, base in rlist first and not first; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2297",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1311,7 +1471,8 @@
   "checks": "STMDA with writeback, base in rlist first and not first; ARM7 variant: no writeback when the base is in the LDM list",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2344",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1319,7 +1480,8 @@
   "checks": "CLZ must raise undefined-instruction",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2379",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1327,7 +1489,8 @@
   "checks": "LDRD must leave registers unchanged (no-op)",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2403",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1335,7 +1498,8 @@
   "checks": "MRC p15 must raise undefined; MRC p14 must not",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2428",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1343,7 +1507,8 @@
   "checks": "QADD must raise undefined-instruction",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2445",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1351,7 +1516,8 @@
   "checks": "SMLABB must be a no-op, Q unchanged",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2472",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1359,7 +1525,8 @@
   "checks": "SMLABT must be a no-op, Q unchanged",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2500",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1367,7 +1534,8 @@
   "checks": "SMLATB must be a no-op, Q unchanged",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2527",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1375,7 +1543,8 @@
   "checks": "SMLATT must be a no-op, Q unchanged",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/armwrestler-ds.s#L2554",
-  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9."
+  "readout": "ARM7: break at DrawResult (locate after building): (r1&0xFF)==0 is pass, r0=name, r2=variant. Screen buffer is main RAM 0x02300000, copied to VRAM by ARM9.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1383,7 +1552,8 @@
   "checks": "ADD forms result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L172",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1391,7 +1561,8 @@
   "checks": "ASR incl. #32 encoding, carry",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L203",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1399,7 +1570,8 @@
   "checks": "BIC result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L244",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1407,7 +1579,8 @@
   "checks": "CMP flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L258",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1415,7 +1588,8 @@
   "checks": "LSL incl. shift by 32",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L290",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1423,7 +1597,8 @@
   "checks": "LSR incl. #32 encoding",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L313",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1431,7 +1606,8 @@
   "checks": "MUL result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L344",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1439,7 +1615,8 @@
   "checks": "MVN result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L359",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1447,7 +1624,8 @@
   "checks": "NEG result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L386",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1455,7 +1633,8 @@
   "checks": "SUB result and flags",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L400",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1463,7 +1642,8 @@
   "checks": "ROR by register: 0, >32, 32",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L481",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1471,7 +1651,8 @@
   "checks": "word load value",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L503",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1479,7 +1660,8 @@
   "checks": "word load value",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L514",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1487,7 +1669,8 @@
   "checks": "byte load, register offset",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L525",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1495,7 +1678,8 @@
   "checks": "halfword load, register offset",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L536",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1503,7 +1687,8 @@
   "checks": "halfword load, immediate offset",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L546",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1511,7 +1696,8 @@
   "checks": "signed halfword load",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L557",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1519,7 +1705,8 @@
   "checks": "signed byte load",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L568",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1527,7 +1714,8 @@
   "checks": "LDMIA r3!,{r1,r2}: both words and writeback",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L609",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "arm7wrestler (ARM7)",
@@ -1535,7 +1723,8 @@
   "checks": "STMIA r3!,{r1,r2}: both words and writeback",
   "expected-source": "unknown",
   "citation": "https://github.com/Arisotura/arm7wrestler/blob/05137604887e/arm7/source/thumbwrestler-ds.s#L638",
-  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000."
+  "readout": "ARM7: break at _drawresult (ARM7 RAM; locate after building): r6==0 is pass, r0=name. Screen buffer is main RAM 0x02300000.",
+  "measured": "not run: the ROM was not built (needs GNU as for ARM)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1543,7 +1732,8 @@
   "checks": "DIV mode 0: 0xDEADC0DE / 0xFACE -> quotient 0xFFFFDDFE, remainder 0xFFFF127A",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_1.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1551,7 +1741,8 @@
   "checks": "DIV mode 1 (64/32): 64-bit quotient and remainder of 0xFEEDBEEF:00000000 / 0x1337",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_1.s#L84",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1559,7 +1750,8 @@
   "checks": "DIV mode 2 (64/64): same numbers, 64-bit results",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_1.s#L171",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1567,7 +1759,8 @@
   "checks": "DIV mode 0 by zero: quotient words 0xFFFFFFFF/0, remainder=numerator, DIVCNT bit 14",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_1.s#L271",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1575,7 +1768,8 @@
   "checks": "DIV mode 2 by zero: quotient 1/0, remainder=numerator, DIVCNT bit 14",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_1.s#L371",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1583,7 +1777,8 @@
   "checks": "DIV mode 0 overflow 0x80000000 / -1: low quotient 0x80000000",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_1.s#L484",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1591,7 +1786,8 @@
   "checks": "DIV mode 2 overflow MIN64 / -1: quotient 0x80000000_00000000",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_1.s#L546",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001238. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001238. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1599,7 +1795,8 @@
   "checks": "SQRT 32-bit of 0x11223344 -> 0x423A",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_2.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Math",
@@ -1607,7 +1804,8 @@
   "checks": "SQRT 64-bit of 0x87654321_11223344 -> 0xBA2CE3F6",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Math/source/test_2.s#L70",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1615,7 +1813,8 @@
   "checks": "LDRH from odd main-RAM address returns the aligned halfword",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_1.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1623,7 +1822,8 @@
   "checks": "LDR from addresses 1,2,3 mod 4 returns the aligned word rotated right by 8*n",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_1.s#L64",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1631,7 +1831,8 @@
   "checks": "ARM9 BIOS word at 0xFFFF0000 is non-zero (depends on the BIOS image)",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_1.s#L130",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1639,7 +1840,8 @@
   "checks": "GBA slot reads 0 on ARM9 after EXMEMCNT bit 7 gives the slot to ARM7 (0x08000000, 0x09000000, 0x0A000000)",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_1.s#L172",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1647,7 +1849,8 @@
   "checks": "STRH to odd address writes the aligned halfword only",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_2.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1655,7 +1858,8 @@
   "checks": "STR to address 2 mod 4 writes the aligned word only",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_2.s#L69",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1664,7 +1868,8 @@
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_4.s#L15",
   "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
-  "note": "Comment says 'Should be broken into 4MB sections on real retail hardware'; that states an expectation, not a measurement."
+  "note": "Comment says 'Should be broken into 4MB sections on real retail hardware'; that states an expectation, not a measurement.",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1672,7 +1877,8 @@
   "checks": "Shared WRAM, all to ARM9, mirrored across 0x03000000-0x03FFFFFF",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_4.s#L72",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1680,7 +1886,8 @@
   "checks": "Palette RAM mirrors across 0x05000000 region",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_4.s#L162",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1688,7 +1895,8 @@
   "checks": "OAM mirrors across 0x07000000 region",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_4.s#L227",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1696,7 +1904,8 @@
   "checks": "ITCM mirrors across 0x00000000-0x00FFFFFF (depends on boot-time CP15 setup)",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_4.s#L292",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Memory",
@@ -1704,7 +1913,8 @@
   "checks": "Prints boot values left in main RAM by firmware (chip IDs, frame counter, boot status, nickname, touch calibration). No pass/fail",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Memory/source/test_5.s#L15",
-  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value."
+  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value.",
+  "measured": "no verdict: values screen recorded (local clang build)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1712,7 +1922,8 @@
   "checks": "ARM9 DMA0 immediate 32-bit copy of two words; enable bit clears",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_1.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1720,7 +1931,8 @@
   "checks": "ARM9 DMA0 VBlank-start copy",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_1.s#L90",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1728,7 +1940,8 @@
   "checks": "ARM9 DMA0 HBlank-start copy",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_1.s#L165",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1736,7 +1949,8 @@
   "checks": "ARM9 DMA0 display-start (mode 3) copy",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_1.s#L240",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1744,7 +1958,8 @@
   "checks": "DMA0 fill from DMA0 fill register, fixed source",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_2.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1752,7 +1967,8 @@
   "checks": "DMA1 fill",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_2.s#L105",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1760,7 +1976,8 @@
   "checks": "DMA2 fill",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_2.s#L194",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/DMA",
@@ -1768,7 +1985,8 @@
   "checks": "DMA3 fill",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/DMA/source/test_2.s#L284",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1776,7 +1994,8 @@
   "checks": "IF bit 0 set by VBlank when enabled in DISPSTAT (polled, IME off)",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1784,7 +2003,8 @@
   "checks": "IF bit 1 by HBlank",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L75",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1792,7 +2012,8 @@
   "checks": "IF bit 2 by VCount match",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L135",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1800,7 +2021,8 @@
   "checks": "IF bit 3 by timer 0 overflow",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L195",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1808,7 +2030,8 @@
   "checks": "IF bit 4 by timer 1 overflow",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L264",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1816,7 +2039,8 @@
   "checks": "IF bit 5 by timer 2",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L333",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1824,7 +2048,8 @@
   "checks": "IF bit 6 by timer 3",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L402",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001238. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001238. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1832,7 +2057,8 @@
   "checks": "IF bit 8 at DMA0 end",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L471",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001278. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001278. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1840,7 +2066,8 @@
   "checks": "IF bit 9 at DMA1 end",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L548",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060012B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060012B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1848,7 +2075,8 @@
   "checks": "IF bit 10 at DMA2 end",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L625",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060012F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060012F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/IRQ",
@@ -1856,7 +2084,8 @@
   "checks": "IF bit 11 at DMA3 end",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/IRQ/source/test_1.s#L702",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001338. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001338. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/Timer",
@@ -1864,7 +2093,8 @@
   "checks": "Prints TM0 after 5 frames at F/1. No expected value",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Timer/source/test_1.s#L15",
-  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value."
+  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value.",
+  "measured": "not run: the ROM does not assemble as published (duplicate labels)"
  },
  {
   "rom": "gbe-plus-nds-tests/Timer",
@@ -1872,7 +2102,8 @@
   "checks": "Prints TM0 after 5 frames at F/64. No expected value",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Timer/source/test_1.s#L64",
-  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value."
+  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value.",
+  "measured": "not run: the ROM does not assemble as published (duplicate labels)"
  },
  {
   "rom": "gbe-plus-nds-tests/Timer",
@@ -1880,7 +2111,8 @@
   "checks": "Prints TM0 after 5 frames at F/256. No expected value",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Timer/source/test_1.s#L113",
-  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value."
+  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value.",
+  "measured": "not run: the ROM does not assemble as published (duplicate labels)"
  },
  {
   "rom": "gbe-plus-nds-tests/Timer",
@@ -1888,7 +2120,8 @@
   "checks": "Prints TM0 after 5 frames at F/1024. No expected value",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Timer/source/test_1.s#L162",
-  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value."
+  "readout": "No pass/fail. Value printed as hex tiles into the BG0 map at 0x06001000; compare against the reference core's value.",
+  "measured": "not run: the ROM does not assemble as published (duplicate labels)"
  },
  {
   "rom": "gbe-plus-nds-tests/Timer",
@@ -1896,7 +2129,8 @@
   "checks": "Count-up timer 1 reaches 2 within 0x20000 polls",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Timer/source/test_1.s#L211",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "not run: the ROM does not assemble as published (duplicate labels)"
  },
  {
   "rom": "gbe-plus-nds-tests/Timer",
@@ -1904,7 +2138,8 @@
   "checks": "Stopped timer keeps its count",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Timer/source/test_1.s#L288",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060011F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "not run: the ROM does not assemble as published (duplicate labels)"
  },
  {
   "rom": "gbe-plus-nds-tests/Timer",
@@ -1912,7 +2147,8 @@
   "checks": "Writing the reload value of a stopped timer does not change the counter",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/Timer/source/test_1.s#L365",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001238. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters)."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001238. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters).",
+  "measured": "not run: the ROM does not assemble as published (duplicate labels)"
  },
  {
   "rom": "gbe-plus-nds-tests/THUMB",
@@ -1920,7 +2156,8 @@
   "checks": "THUMB LSL #0: C unchanged, value unchanged",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/THUMB/source/test_1.s#L15",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead.",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/THUMB",
@@ -1928,7 +2165,8 @@
   "checks": "THUMB LSL #16 of 1: N,Z,C cleared, V kept",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/THUMB/source/test_1.s#L81",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x060010F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead.",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/THUMB",
@@ -1936,7 +2174,8 @@
   "checks": "THUMB LSL #31 of 3: N and C set",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/THUMB/source/test_1.s#L148",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001138. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead.",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/THUMB",
@@ -1944,7 +2183,8 @@
   "checks": "THUMB LSR #32 encoding (labelled LSL #0): result 0, Z set",
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/THUMB/source/test_1.s#L215",
-  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead."
+  "readout": "BG0 tile map in VRAM: four halfwords at 0x06001178. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead.",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/THUMB",
@@ -1953,7 +2193,8 @@
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/THUMB/source/test_1.s#L281",
   "readout": "BG0 tile map in VRAM: four halfwords at 0x060011B8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead.",
-  "note": "Flag check only requires Z or C set, weaker than the comment."
+  "note": "Flag check only requires Z or C set, weaker than the comment.",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  },
  {
   "rom": "gbe-plus-nds-tests/THUMB",
@@ -1962,6 +2203,7 @@
   "expected-source": "unknown",
   "citation": "https://github.com/shonumi/gbe-plus-nds-tests/blob/a0df034a757a/src/ARM9/THUMB/source/test_1.s#L348",
   "readout": "BG0 tile map in VRAM: four halfwords at 0x060011F8. PASS = 001A,000B,001D,001D; FAIL = 0010,000B,0013,0016 (font index = ASCII-0x36 for letters). On failure the cell shows a numeric fail code instead.",
-  "note": "The flag check compares CPSR&0xF0000000 with 0x50, which can never match; only the result is really checked."
+  "note": "The flag check compares CPSR&0xF0000000 with 0x50, which can never match; only the result is really checked.",
+  "measured": "pass (local clang build with a stand-in ARM9 startup)"
  }
 ]

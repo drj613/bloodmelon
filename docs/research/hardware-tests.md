@@ -1,14 +1,47 @@
 # Hardware test ROMs and hardware behaviour
 
-Companion data: [hardware-tests.json](hardware-tests.json), one record per test (`rom`, `test`, `checks`, `expected-source`, `citation`, `readout`, plus `note`/`evidence` where useful).
+Companion data: [hardware-tests.json](hardware-tests.json), one record per test (`rom`, `test`, `checks`, `expected-source`, `citation`, `readout`, `measured`, plus `note`/`evidence` where useful).
 
-`src/...` paths are upstream melonDS at commit [`94f9bf534cdd`](https://github.com/melonDS-emu/melonDS/tree/94f9bf534cdd1e8f89232607241aef6ca9f23882) (2026-04-10), called "the reference" below. No ROM and no emulator was run for this document. Anything marked **predicted** comes from reading source.
+`src/...` paths are upstream melonDS at commit [`94f9bf534cdd`](https://github.com/melonDS-emu/melonDS/tree/94f9bf534cdd1e8f89232607241aef6ca9f23882) (2026-04-10), called "the reference" below. The pass and fail results below were measured by running the ROMs on the reference with [tools/testroms](../../tools/testroms/README.md). The hardware behaviour sections further down come from reading documentation and source.
 
 ## Summary
 
 - 242 test records. Only 22 (all rockwrestler) have any statement that the expected values were checked on hardware, and that statement covers the ROM as a whole, not individual values. The other 220 are `unknown`.
-- **Predicted**: the reference fails at least three rockwrestler items (LDM/STM, TCM, IPCFIFO). "Passes what the reference passes" can only be settled by running the ROMs on the reference and recording the result.
-- The reference has a 64-bit square root overflow, fixed upstream after this commit ([497aa6c](https://github.com/melonDS-emu/melonDS/commit/497aa6c)). Matching the reference exactly means reproducing it.
+- Measured on the reference: **142 pass, 3 fail**, and 3 screens that only print values. 94 records did not run (87 arm7wrestler, 7 GBE+ Timer).
+- The three failures are all in rockwrestler: LDM/STM at subtest `0x00B`, TCM at `0x010`, IPCFIFO at `0x025`.
+- The reference has a 64-bit square root overflow, fixed upstream after this commit ([497aa6c](https://github.com/melonDS-emu/melonDS/commit/497aa6c)). Matching the reference exactly means reproducing it. No test here triggers it.
+
+## Measured results
+
+Reference: melonDS `94f9bf534cdd`, run by `tools/refcore` with a direct boot, FreeBIOS, generated firmware, the software renderer and the RTC at 2000-01-01 00:00:00. A port has to produce the same list from the same start.
+
+| ROM | Records | Pass | Fail | Values only | Not run |
+|---|---|---|---|---|---|
+| rockwrestler | 25 | 20 | 3 | 2 | 0 |
+| armwrestler-fixed (ARM9) | 77 | 77 | 0 | 0 | 0 |
+| arm7wrestler (ARM7) | 87 | 0 | 0 | 0 | 87 |
+| GBE+ Math | 9 | 9 | 0 | 0 | 0 |
+| GBE+ Memory | 12 | 11 | 0 | 1 | 0 |
+| GBE+ DMA | 8 | 8 | 0 | 0 | 0 |
+| GBE+ IRQ | 11 | 11 | 0 | 0 | 0 |
+| GBE+ THUMB | 6 | 6 | 0 | 0 | 0 |
+| GBE+ Timer | 7 | 0 | 0 | 0 | 7 |
+
+The GBE+ results come from ROMs built here with clang, not devkitARM (see [tools/testroms](../../tools/testroms/README.md)). armwrestler's Thumb LDM/STM page draws only its title: the ROM has no tests there.
+
+### The three failures
+
+| Subtest | What the reference does | Why |
+|---|---|---|
+| LDM / STM `0x00B` | `ldmia r2!, {}` leaves `r2` unchanged. The test expects `r2 + 0x40`. | `A_LDM` adds nothing to the base when the register list is empty (`src/ARMInterpreter_LoadStore.cpp:393-468`). |
+| TCM `0x010` | With DTCM load mode on, a read at the DTCM address still returns DTCM. The test expects the shared WRAM underneath. | `UpdateDTCMSetting` looks at CP15 control bit 16 (enable) and never at bit 17 (load mode) (`src/CP15.cpp:106-132`). |
+| IPCFIFO `0x025` | A read from the drained FIFO returns the first of the last 16 words (`0x11000000`). The test expects the last word read (`0x1100000F`). | The empty-FIFO read path uses `Peek()`, which returns the slot at the read pointer (`src/NDS.cpp:3103-3107`, `src/FIFO.h:79-82`). The test's source comment says it "seems to fail on desmume/melonDS". |
+
+Instruction traces of the reference (hooks build) show the compared values: `r2` still `0x02007964` where `0x020079A4` was expected; `0x12345678` read where `0x1A2B3C4D` was expected; `0x11000000` read where `0x1100000F` was expected.
+
+A failing subtest stops its test, so the later subtests of these three give no signal on the reference.
+
+All three subtest numbers are the ones predicted from the source before any run. They differ from a [wiki report](https://emulation.gametechwiki.com/index.php/NDS_Tests) on melonDS 1.0rc, which lists LDM/STM "test 8", IPCFIFO "test 6" and TCM "test 10". "10" matches `0x010`; I have no explanation for "8" and "6".
 
 ## The ROMs
 
@@ -22,13 +55,13 @@ Companion data: [hardware-tests.json](hardware-tests.json), one record per test 
 
 None of the four has a GitHub release. The two committed binaries are not official releases, but they are the authors' own files. rockwrestler's `9.txt` disassembly matches its committed binary word for word.
 
-Only the GBE+ tests can be redistributed. For the others, fetch at test time and keep them out of the repository.
+Only the GBE+ tests can be redistributed. For the others, fetch at test time and keep them out of the repository. devkitARM turned out not to be needed for five of the six GBE+ ROMs.
 
 The armwrestler-fixed changes to the original are in the startup file only: secure-area padding, enabling ITCM and its size, and an IME offset typo.
 
 ## Reading results without looking at the screen
 
-Every ROM is menu driven, so a harness must inject `KEYINPUT`.
+Every ROM is menu driven, so a harness must inject `KEYINPUT`. `tools/testroms` reads the text each ROM draws into VRAM bank A, which needs no hooks in the emulator. The PC addresses below are an alternative.
 
 | ROM | Drive it | Read it |
 |---|---|---|
@@ -48,20 +81,6 @@ Use the same BIOS and firmware images and the same boot mode on both sides. GBE+
 - **GBE+**: no statement in the repository, commits, issues or the author's blog. The repository was created to find faults in that emulator. Some checks are weaker than their comments: `THUMB_TEST_1_6` compares flags with a value that can never match, and `THUMB_TEST_1_5` accepts either of two flags.
 
 GBE+ also lists a "SHARED WRAM CHECK" menu entry with no test source.
-
-## Expected results on the reference
-
-[An emulator wiki](https://emulation.gametechwiki.com/index.php/NDS_Tests) reports melonDS **1.0rc**, not the reference commit, on rockwrestler `b0067a0`: it fails LDM/STM ("test 8"), IPCFIFO ("test 6") and TCM ("test 10") and passes the rest.
-
-From the reference source (**predicted**). The wiki's TCM number matches the prediction if read as subtest `0x010`. Its numbers for LDM/STM and IPCFIFO are lower than the subtests below and the source does not explain them, so those two may fail earlier than predicted.
-
-| rockwrestler test | Subtest | Reason |
-|---|---|---|
-| LDM / STM | 0x00B | `A_LDM` leaves the base unchanged for an empty register list; the test expects base+0x40 (`src/ARMInterpreter_LoadStore.cpp:393-468`). |
-| TCM | 0x010 | DTCM load mode (CP15 control bit 17) is never examined (`src/CP15.cpp:106-125`). |
-| IPCFIFO | 0x025 | A read from an empty FIFO returns the slot at the read pointer, which after draining is not the last word read (`src/NDS.cpp:3106`, `src/FIFO.h:79-82`). The test's own comment says it "seems to fail on desmume/melonDS". |
-
-A failing subtest stops that test, so later subtests in the same group give no signal on the reference.
 
 ## Behaviour where emulators commonly differ
 
@@ -167,4 +186,4 @@ Example for the square root (computed from the algorithm, not run on the emulato
 ## Not covered
 
 - Other hardware tests worth evaluating: [Polyrastertest](https://github.com/Jaklyy/polyrastertest), [DS Memory Cycle Counter](https://github.com/DesperateProgrammer/DSMemoryCycleCounter), [an ARM9 CPU test by StrikerX3](https://gist.github.com/StrikerX3/739b1dd54aebf77d5021dec8939dced3), and the timing tests named on the wiki page. None was reviewed here.
-- No ROM was built or run.
+- arm7wrestler and the GBE+ Timer ROM have no measured result.

@@ -1,8 +1,10 @@
 # Recorded results of reference melonDS on the test ROMs, read by run.sh.
 # melonDS commit 94f9bf534cdd1e8f89232607241aef6ca9f23882, refcore direct boot, FreeBIOS,
-# generated firmware, software renderer, RTC 2000-01-01 00:00:00. Measured 2026-12-23.
+# generated firmware, software renderer, RTC 2000-01-01 00:00:00. Measured 2026-12-23 and 24.
 # rockwrestler sha256 f905e16510b00500d432b62dbfafc33e9a7179187475981fe74d9e691a96069a
 # armwrestler sha256 1512de7953f9e4eb8376f54e3476b2e01f0639465efb8fbf9b709a394e212531
+# GBE+ rows are for the ROMs build-gbe.sh makes with clang 22.1.8, not devkitARM builds.
+# A VALUES result is a digest of a screen that has no pass or fail verdict.
 # rom	screen	test	result
 rockwrestler	armv4-conditions	CONDITION CODES	OK
 rockwrestler	armv5-clz	CLZ	OK
@@ -27,8 +29,8 @@ rockwrestler	math-div64-64	DIV 64/64	OK
 rockwrestler	mem-wramcnt	WRAM CNT	OK
 rockwrestler	mem-vramcnt	VRAM CNT	OK
 rockwrestler	mem-tcm	TCM	FAIL 010
-rockwrestler	init-ipc-irq-cpsr	IPC/IRQ/CPSR	NO-VERDICT
-rockwrestler	init-cp15	CP15	NO-VERDICT
+rockwrestler	init-ipc-irq-cpsr	IPC/IRQ/CPSR	VALUES 2546e749b4128fb6
+rockwrestler	init-cp15	CP15	VALUES 32322bafc53f7e94
 armwrestler	arm-alu-1	(title)	ALU TESTS PART 1
 armwrestler	arm-alu-1	ADC	OK
 armwrestler	arm-alu-1	ADD	OK
@@ -115,3 +117,58 @@ armwrestler	thumb-ldr	(title)	LDR/STR TEST 1
 armwrestler	thumb-ldr	LDR	OK
 armwrestler	thumb-ldr	LDR #2	OK
 armwrestler	thumb-ldm-stm	(title)	LDM/STM TEST
+gbe-math	gbe-math-div	(title)	HW DIV
+gbe-math	gbe-math-div	MODE 0	OK
+gbe-math	gbe-math-div	MODE 1	OK
+gbe-math	gbe-math-div	MODE 2	OK
+gbe-math	gbe-math-div	DIV BY ZERO 32BIT	OK
+gbe-math	gbe-math-div	DIV BY ZERO 64BIT	OK
+gbe-math	gbe-math-div	DIV MAX 32BIT	OK
+gbe-math	gbe-math-div	DIV MAX 64BIT	OK
+gbe-math	gbe-math-sqrt	(title)	HW DIV
+gbe-math	gbe-math-sqrt	SQRT 32BIT	OK
+gbe-math	gbe-math-sqrt	SQRT 64BIT	OK
+gbe-memory	gbe-memory-read	(title)	MIRROR CHECK
+gbe-memory	gbe-memory-read	16BIT ALIGN READ	OK
+gbe-memory	gbe-memory-read	32BIT ALIGN READ	OK
+gbe-memory	gbe-memory-read	ARM9 BIOS READ	OK
+gbe-memory	gbe-memory-read	GBA SLOT DESELECTED	OK
+gbe-memory	gbe-memory-write	(title)	MIRROR CHECK
+gbe-memory	gbe-memory-write	16BIT ALIGN WRITE	OK
+gbe-memory	gbe-memory-write	32BIT ALIGN WRITE	OK
+gbe-memory	gbe-memory-mirror	(title)	MIRROR CHECK
+gbe-memory	gbe-memory-mirror	ARM9 MAIN WRAM	OK
+gbe-memory	gbe-memory-mirror	ARM9 SHARED WRAM	OK
+gbe-memory	gbe-memory-mirror	ARM9 PALETTES	OK
+gbe-memory	gbe-memory-mirror	ARM9 OAM	OK
+gbe-memory	gbe-memory-mirror	ARM9 ITCM BASE	OK
+gbe-memory	gbe-memory-values	BIOS RAM USAGE	VALUES 9b69001a3335462e
+gbe-dma	gbe-dma-transfer	(title)	TRANSFER TEST
+gbe-dma	gbe-dma-transfer	DMA TYPE 0	OK
+gbe-dma	gbe-dma-transfer	DMA TYPE 1	OK
+gbe-dma	gbe-dma-transfer	DMA TYPE 2	OK
+gbe-dma	gbe-dma-transfer	DMA TYPE 3	OK
+gbe-dma	gbe-dma-fill	(title)	TRANSFER TEST
+gbe-dma	gbe-dma-fill	DMA 0 FILL	OK
+gbe-dma	gbe-dma-fill	DMA 1 FILL	OK
+gbe-dma	gbe-dma-fill	DMA 2 FILL	OK
+gbe-dma	gbe-dma-fill	DMA 3 FILL	OK
+gbe-irq	gbe-irq-if	(title)	IF FLAG TEST
+gbe-irq	gbe-irq-if	VBLANK	OK
+gbe-irq	gbe-irq-if	HBLANK	OK
+gbe-irq	gbe-irq-if	LYC	OK
+gbe-irq	gbe-irq-if	TIMER 0	OK
+gbe-irq	gbe-irq-if	TIMER 1	OK
+gbe-irq	gbe-irq-if	TIMER 2	OK
+gbe-irq	gbe-irq-if	TIMER 3	OK
+gbe-irq	gbe-irq-if	DMA 0	OK
+gbe-irq	gbe-irq-if	DMA 1	OK
+gbe-irq	gbe-irq-if	DMA 2	OK
+gbe-irq	gbe-irq-if	DMA 3	OK
+gbe-thumb	gbe-thumb-1	(title)	THUMB 1
+gbe-thumb	gbe-thumb-1	LSL 00	OK
+gbe-thumb	gbe-thumb-1	LSL 10	OK
+gbe-thumb	gbe-thumb-1	LSL 1F	OK
+gbe-thumb	gbe-thumb-1	LSR 00	OK
+gbe-thumb	gbe-thumb-1	LSR 10	OK
+gbe-thumb	gbe-thumb-1	LSR 1F	OK

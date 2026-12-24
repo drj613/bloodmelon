@@ -1,3 +1,9 @@
 # name	file	sha256	font_offset
+# The gbe-* ROMs are built by build-gbe.sh; their sha256 is that of a clang 22.1.8 build.
 rockwrestler	rockwrestler.nds	f905e16510b00500d432b62dbfafc33e9a7179187475981fe74d9e691a96069a	3532
 armwrestler	armwrestler.nds	1512de7953f9e4eb8376f54e3476b2e01f0639465efb8fbf9b709a394e212531	27528
+gbe-math	gbe-math.nds	8c10e45b0b55c1cb98261e721e3720220273092d0c646e0578699fb8936e8544	0
+gbe-memory	gbe-memory.nds	b893a00c6b2c0d7a5905079b9b7d468390d8bdcd3b2522b17009202e5b2643c2	0
+gbe-dma	gbe-dma.nds	c9aa3b4c486f2eb547837eb4b5db77a45047d1e1414816c21e9276423016da1b	0
+gbe-irq	gbe-irq.nds	ced28a79a26909cf4a6adae0c3ac60053756027ca054a3d82ed9118b6f172f65	0
+gbe-thumb	gbe-thumb.nds	19902297f7c82af663e21816e55179051f786deeda4228b17be270d235b3b9c5	0
