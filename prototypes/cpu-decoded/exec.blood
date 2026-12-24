@@ -1,0 +1,786 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The handlers restate those ported from melonDS. Copyright 2016-2026 melonDS team.
+
+/// One decoded instruction: how it is decoded and how it is run. The common forms have
+/// their operands extracted once; every other one runs the reference handler on its word.
+namespace cpu;
+
+pub const OP_END: u16 = 0
+pub const OP_MOV_I: u16 = 1
+pub const OP_ADD_I: u16 = 2
+pub const OP_RSB_I: u16 = 3
+pub const OP_AND_I: u16 = 4
+pub const OP_ORR_I: u16 = 5
+pub const OP_EOR_I: u16 = 6
+pub const OP_CMP_I: u16 = 7
+pub const OP_CMN_I: u16 = 8
+pub const OP_TST_I: u16 = 9
+pub const OP_MOVS_I: u16 = 10
+pub const OP_ADDS_I: u16 = 11
+pub const OP_SUBS_I: u16 = 12
+pub const OP_ANDS_I: u16 = 13
+
+pub const OP_MOV_L: u16 = 14
+pub const OP_MVN_L: u16 = 15
+pub const OP_ADD_L: u16 = 16
+pub const OP_SUB_L: u16 = 17
+pub const OP_RSB_L: u16 = 18
+pub const OP_AND_L: u16 = 19
+pub const OP_ORR_L: u16 = 20
+pub const OP_EOR_L: u16 = 21
+pub const OP_BIC_L: u16 = 22
+pub const OP_CMP_L: u16 = 23
+pub const OP_ADCS_L: u16 = 24
+pub const OP_ADDS_L: u16 = 25
+pub const OP_SUBS_L: u16 = 26
+pub const OP_MOVS_L: u16 = 27
+pub const OP_MVNS_L: u16 = 28
+pub const OP_ANDS_L: u16 = 29
+pub const OP_ORRS_L: u16 = 30
+pub const OP_EORS_L: u16 = 31
+pub const OP_BICS_L: u16 = 32
+pub const OP_TSTS_L: u16 = 33
+pub const OP_MOV_R: u16 = 34
+pub const OP_MOV_A: u16 = 35
+pub const OP_MOVS_R: u16 = 36
+pub const OP_MOVS_A: u16 = 37
+
+pub const OP_LDR: u16 = 38
+pub const OP_LDR_W: u16 = 39
+pub const OP_LDR_P: u16 = 40
+pub const OP_LDR_LIT: u16 = 41
+pub const OP_LDRB: u16 = 42
+pub const OP_LDRH: u16 = 43
+pub const OP_LDRSB: u16 = 44
+pub const OP_LDRSH: u16 = 45
+pub const OP_STR: u16 = 46
+pub const OP_STR_W: u16 = 47
+pub const OP_STR_P: u16 = 48
+pub const OP_STRB: u16 = 49
+pub const OP_STRH: u16 = 50
+pub const OP_LDR_R: u16 = 51
+pub const OP_STR_R: u16 = 52
+pub const OP_LDRB_R: u16 = 53
+pub const OP_STRB_R: u16 = 54
+pub const OP_LDRH_R: u16 = 55
+pub const OP_STRH_R: u16 = 56
+pub const OP_LDRSB_R: u16 = 57
+pub const OP_LDRSH_R: u16 = 58
+
+pub const OP_B: u16 = 59
+pub const OP_BL: u16 = 60
+pub const OP_BX: u16 = 61
+pub const OP_BLX_REG: u16 = 62
+pub const OP_BLX_IMM: u16 = 63
+pub const OP_BL1: u16 = 64
+pub const OP_LDR_SP: u16 = 65  // Thumb SP-relative: an unaligned word is not rotated
+
+pub const GEN_ARM: u16 = 256
+pub const GEN_THUMB: u16 = 4352
+
+fn ent(op: u16, rd: u32, rn: u32, rm: u32, sh: u32, imm: u32) -> Ent {
+    let e: Ent = Ent {}
+    e.op = op
+    e.rd = rd.to_u8()
+    e.rn = rn.to_u8()
+    e.rm = rm.to_u8()
+    e.sh = sh.to_u8()
+    e.imm = imm
+    e
+}
+
+fn other() -> Ent { Ent {} }
+
+/// Data processing with an immediate: `None` of these may name R15.
+fn imm_op(op: u16, rd: u32, rn: u32, imm: u32, carry: u32) -> Ent {
+    if rd == 15u32 || rn == 15u32 { return other() }
+    ent(op, rd, rn, 0u32, carry, imm)
+}
+
+fn reg_op(op: u16, rd: u32, rn: u32, rm: u32, sh: u32) -> Ent {
+    if rd == 15u32 || rn == 15u32 || rm == 15u32 { return other() }
+    ent(op, rd, rn, rm, sh, 0u32)
+}
+
+fn mem_op(op: u16, rd: u32, rn: u32, imm: u32) -> Ent {
+    if rd == 15u32 || rn == 15u32 { return other() }
+    ent(op, rd, rn, 0u32, 0u32, imm)
+}
+
+@overflow(wrap)
+fn signed(insn: u32, off: u32) -> u32 {
+    if (insn & 0x80_0000u32) != 0u32 { off } else { 0u32 - off }
+}
+
+/// The forms of a single load or store with an immediate offset.
+@overflow(wrap)
+fn arm_single(form: u32, insn: u32, r15: u32) -> Ent {
+    let rd: u32 = (insn >> 12u32) & 15u32
+    let rn: u32 = (insn >> 16u32) & 15u32
+    let wb: bool = (insn & 0x20_0000u32) != 0u32
+    let word: u32 = signed(insn, insn & 0xFFFu32)
+    let half: u32 = signed(insn, (insn & 0xFu32) | ((insn >> 4u32) & 0xF0u32))
+    if form == F_LDR {
+        if rn == 15u32 && !wb && rd != 15u32 { return ent(OP_LDR_LIT, rd, 0u32, 0u32, 0u32, r15 + word) }
+        return mem_op(if wb { OP_LDR_W } else { OP_LDR }, rd, rn, word)
+    }
+    if form == F_STR { return mem_op(if wb { OP_STR_W } else { OP_STR }, rd, rn, word) }
+    if form == F_LDR_P { return mem_op(OP_LDR_P, rd, rn, word) }
+    if form == F_STR_P { return mem_op(OP_STR_P, rd, rn, word) }
+    if wb { return other() }
+    if form == F_LDRB { return mem_op(OP_LDRB, rd, rn, word) }
+    if form == F_STRB { return mem_op(OP_STRB, rd, rn, word) }
+    if form == F_LDRH { return mem_op(OP_LDRH, rd, rn, half) }
+    if form == F_STRH { return mem_op(OP_STRH, rd, rn, half) }
+    if form == F_LDRSB { return mem_op(OP_LDRSB, rd, rn, half) }
+    if form == F_LDRSH { return mem_op(OP_LDRSH, rd, rn, half) }
+    other()
+}
+
+/// Register offset without writeback; `imm` says whether the offset is added.
+fn reg_single(op: u16, insn: u32, sh: u32) -> Ent {
+    if (insn & 0x20_0000u32) != 0u32 { return other() }
+    let e: Ent = reg_op(op, (insn >> 12u32) & 15u32, (insn >> 16u32) & 15u32, insn & 15u32, sh)
+    e.imm = (insn >> 23u32) & 1u32
+    e
+}
+
+@overflow(wrap)
+fn decode_arm(form: u32, insn: u32, r15: u32) -> Ent {
+    let rd: u32 = (insn >> 12u32) & 15u32
+    let rn: u32 = (insn >> 16u32) & 15u32
+    let rm: u32 = insn & 15u32
+    let sh: u32 = (insn >> 7u32) & 31u32
+    let rot: u32 = (insn >> 7u32) & 0x1Eu32
+    let k: u32 = (insn & 0xFFu32).rotate_right(rot)
+    // the carry a rotated immediate leaves: 0 unchanged, 1 clear, 2 set
+    let cy: u32 = if rot == 0u32 { 0u32 } else { 1u32 + (k >> 31u32) }
+    let off: u32 = ((insn << 8u32).to_i32() >> 6i32).to_u32()
+
+    if form == F_MOV_I { return imm_op(OP_MOV_I, rd, 0u32, k, 0u32) }
+    if form == F_MVN_I { return imm_op(OP_MOV_I, rd, 0u32, ~k, 0u32) }
+    if form == F_ADD_I { return imm_op(OP_ADD_I, rd, rn, k, 0u32) }
+    if form == F_SUB_I { return imm_op(OP_ADD_I, rd, rn, 0u32 - k, 0u32) }
+    if form == F_RSB_I { return imm_op(OP_RSB_I, rd, rn, k, 0u32) }
+    if form == F_AND_I { return imm_op(OP_AND_I, rd, rn, k, 0u32) }
+    if form == F_BIC_I { return imm_op(OP_AND_I, rd, rn, ~k, 0u32) }
+    if form == F_ORR_I { return imm_op(OP_ORR_I, rd, rn, k, 0u32) }
+    if form == F_EOR_I { return imm_op(OP_EOR_I, rd, rn, k, 0u32) }
+    if form == F_CMP_I { return imm_op(OP_CMP_I, 0u32, rn, k, 0u32) }
+    if form == F_CMN_I { return imm_op(OP_CMN_I, 0u32, rn, k, 0u32) }
+    if form == F_TST_I { return imm_op(OP_TST_I, 0u32, rn, k, cy) }
+    if form == F_MOVS_I { return imm_op(OP_MOVS_I, rd, 0u32, k, cy) }
+    if form == F_ADDS_I { return imm_op(OP_ADDS_I, rd, rn, k, 0u32) }
+    if form == F_SUBS_I { return imm_op(OP_SUBS_I, rd, rn, k, 0u32) }
+    if form == F_ANDS_I { return imm_op(OP_ANDS_I, rd, rn, k, cy) }
+
+    if form == F_MOV_L { return reg_op(OP_MOV_L, rd, 0u32, rm, sh) }
+    if form == F_MVN_L { return reg_op(OP_MVN_L, rd, 0u32, rm, sh) }
+    if form == F_ADD_L { return reg_op(OP_ADD_L, rd, rn, rm, sh) }
+    if form == F_SUB_L { return reg_op(OP_SUB_L, rd, rn, rm, sh) }
+    if form == F_RSB_L { return reg_op(OP_RSB_L, rd, rn, rm, sh) }
+    if form == F_AND_L { return reg_op(OP_AND_L, rd, rn, rm, sh) }
+    if form == F_ORR_L { return reg_op(OP_ORR_L, rd, rn, rm, sh) }
+    if form == F_EOR_L { return reg_op(OP_EOR_L, rd, rn, rm, sh) }
+    if form == F_BIC_L { return reg_op(OP_BIC_L, rd, rn, rm, sh) }
+    if form == F_CMP_L { return reg_op(OP_CMP_L, 0u32, rn, rm, sh) }
+    if form == F_ADCS_L { return reg_op(OP_ADCS_L, rd, rn, rm, sh) }
+    if form == F_ADDS_L { return reg_op(OP_ADDS_L, rd, rn, rm, sh) }
+    if form == F_SUBS_L { return reg_op(OP_SUBS_L, rd, rn, rm, sh) }
+    if form == F_MOVS_L { return reg_op(OP_MOVS_L, rd, 0u32, rm, sh) }
+    if form == F_MVNS_L { return reg_op(OP_MVNS_L, rd, 0u32, rm, sh) }
+    if form == F_ANDS_L { return reg_op(OP_ANDS_L, rd, rn, rm, sh) }
+    if form == F_ORRS_L { return reg_op(OP_ORRS_L, rd, rn, rm, sh) }
+    if form == F_EORS_L { return reg_op(OP_EORS_L, rd, rn, rm, sh) }
+    if form == F_BICS_L { return reg_op(OP_BICS_L, rd, rn, rm, sh) }
+    if form == F_TSTS_L { return reg_op(OP_TSTS_L, 0u32, rn, rm, sh) }
+    if form == F_MOV_R { return reg_op(OP_MOV_R, rd, 0u32, rm, sh) }
+    if form == F_MOV_A { return reg_op(OP_MOV_A, rd, 0u32, rm, sh) }
+    if form == F_MOVS_R { return reg_op(OP_MOVS_R, rd, 0u32, rm, sh) }
+    if form == F_MOVS_A { return reg_op(OP_MOVS_A, rd, 0u32, rm, sh) }
+
+    if form == F_LDR_R { return reg_single(OP_LDR_R, insn, sh) }
+    if form == F_STR_R { return reg_single(OP_STR_R, insn, sh) }
+    if form == F_LDRB_R { return reg_single(OP_LDRB_R, insn, sh) }
+    if form == F_STRB_R { return reg_single(OP_STRB_R, insn, sh) }
+    if form == F_LDRH_RH { return reg_single(OP_LDRH_R, insn, 0u32) }
+    if form == F_STRH_RH { return reg_single(OP_STRH_R, insn, 0u32) }
+    if form == F_LDRSB_RH { return reg_single(OP_LDRSB_R, insn, 0u32) }
+    if form == F_LDRSH_RH { return reg_single(OP_LDRSH_R, insn, 0u32) }
+
+    if form == F_B { return ent(OP_B, 0u32, 0u32, 0u32, 0u32, r15 + off) }
+    if form == F_BL { return ent(OP_BL, 0u32, 0u32, 0u32, 0u32, r15 + off) }
+    if form == F_BX { return reg_op(OP_BX, 0u32, 0u32, rm, 0u32) }
+    if form == F_BLX_REG { return reg_op(OP_BLX_REG, 0u32, 0u32, rm, 0u32) }
+    arm_single(form, insn, r15)
+}
+
+fn thumb_reg_mem(op: u16, i: u32) -> Ent {
+    let e: Ent = ent(op, i & 7u32, (i >> 3u32) & 7u32, (i >> 6u32) & 7u32, 0u32, 1u32)
+    e
+}
+
+fn thumb_mem(op: u16, i: u32, imm: u32) -> Ent { ent(op, i & 7u32, (i >> 3u32) & 7u32, 0u32, 0u32, imm) }
+
+@overflow(wrap)
+fn decode_thumb(form: u32, i: u32, r15: u32) -> Ent {
+    let rd: u32 = i & 7u32
+    let rs: u32 = (i >> 3u32) & 7u32
+    let rn: u32 = (i >> 6u32) & 7u32
+    let top: u32 = (i >> 8u32) & 7u32
+    let low: u32 = i & 0xFFu32
+    let sh: u32 = (i >> 6u32) & 31u32
+    let hd: u32 = (i & 7u32) | ((i >> 4u32) & 8u32)
+    let hs: u32 = (i >> 3u32) & 15u32
+    let pcw: u32 = r15 & ~2u32
+
+    if form == F_T_LSL { return ent(OP_MOVS_L, rd, 0u32, rs, sh, 0u32) }
+    if form == F_T_LSR { return ent(OP_MOVS_R, rd, 0u32, rs, sh, 0u32) }
+    if form == F_T_ASR { return ent(OP_MOVS_A, rd, 0u32, rs, sh, 0u32) }
+    if form == F_T_ADD3 { return ent(OP_ADDS_L, rd, rs, rn, 0u32, 0u32) }
+    if form == F_T_SUB3 { return ent(OP_SUBS_L, rd, rs, rn, 0u32, 0u32) }
+    if form == F_T_ADDI3 { return ent(OP_ADDS_I, rd, rs, 0u32, 0u32, rn) }
+    if form == F_T_SUBI3 { return ent(OP_SUBS_I, rd, rs, 0u32, 0u32, rn) }
+    if form == F_T_MOVI { return ent(OP_MOVS_I, top, 0u32, 0u32, 0u32, low) }
+    if form == F_T_CMPI { return ent(OP_CMP_I, 0u32, top, 0u32, 0u32, low) }
+    if form == F_T_ADDI { return ent(OP_ADDS_I, top, top, 0u32, 0u32, low) }
+    if form == F_T_SUBI { return ent(OP_SUBS_I, top, top, 0u32, 0u32, low) }
+    if form == F_T_AND { return ent(OP_ANDS_L, rd, rd, rs, 0u32, 0u32) }
+    if form == F_T_EOR { return ent(OP_EORS_L, rd, rd, rs, 0u32, 0u32) }
+    if form == F_T_ORR { return ent(OP_ORRS_L, rd, rd, rs, 0u32, 0u32) }
+    if form == F_T_BIC { return ent(OP_BICS_L, rd, rd, rs, 0u32, 0u32) }
+    if form == F_T_MVN { return ent(OP_MVNS_L, rd, 0u32, rs, 0u32, 0u32) }
+    if form == F_T_TST { return ent(OP_TSTS_L, 0u32, rd, rs, 0u32, 0u32) }
+    if form == F_T_CMP { return ent(OP_CMP_L, 0u32, rd, rs, 0u32, 0u32) }
+    if form == F_T_ADDH { return reg_op(OP_ADD_L, hd, hd, hs, 0u32) }
+    if form == F_T_CMPH { return reg_op(OP_CMP_L, 0u32, hd, hs, 0u32) }
+    if form == F_T_MOVH { return reg_op(OP_MOV_L, hd, 0u32, hs, 0u32) }
+    if form == F_T_BX { return reg_op(OP_BX, 0u32, 0u32, hs, 0u32) }
+    if form == F_T_LIT { return ent(OP_LDR_LIT, top, 0u32, 0u32, 0u32, pcw + (low << 2u32)) }
+    if form == F_T_STR_R { return thumb_reg_mem(OP_STR_R, i) }
+    if form == F_T_STRB_R { return thumb_reg_mem(OP_STRB_R, i) }
+    if form == F_T_LDR_R { return thumb_reg_mem(OP_LDR_R, i) }
+    if form == F_T_LDRB_R { return thumb_reg_mem(OP_LDRB_R, i) }
+    if form == F_T_STRH_R { return thumb_reg_mem(OP_STRH_R, i) }
+    if form == F_T_LDRH_R { return thumb_reg_mem(OP_LDRH_R, i) }
+    if form == F_T_LDRSB_R { return thumb_reg_mem(OP_LDRSB_R, i) }
+    if form == F_T_LDRSH_R { return thumb_reg_mem(OP_LDRSH_R, i) }
+    if form == F_T_STR { return thumb_mem(OP_STR, i, (i >> 4u32) & 0x7Cu32) }
+    if form == F_T_LDR { return thumb_mem(OP_LDR, i, (i >> 4u32) & 0x7Cu32) }
+    if form == F_T_STRB { return thumb_mem(OP_STRB, i, (i >> 6u32) & 0x1Fu32) }
+    if form == F_T_LDRB { return thumb_mem(OP_LDRB, i, (i >> 6u32) & 0x1Fu32) }
+    if form == F_T_STRH { return thumb_mem(OP_STRH, i, (i >> 5u32) & 0x3Eu32) }
+    if form == F_T_LDRH { return thumb_mem(OP_LDRH, i, (i >> 5u32) & 0x3Eu32) }
+    if form == F_T_STRSP { return ent(OP_STR, top, 13u32, 0u32, 0u32, low << 2u32) }
+    if form == F_T_LDRSP { return ent(OP_LDR_SP, top, 13u32, 0u32, 0u32, low << 2u32) }
+    if form == F_T_ADR { return ent(OP_MOV_I, top, 0u32, 0u32, 0u32, pcw + (low << 2u32)) }
+    if form == F_T_ADDSPR { return ent(OP_ADD_I, top, 13u32, 0u32, 0u32, low << 2u32) }
+    if form == F_T_ADDSP {
+        let by: u32 = (i & 0x7Fu32) << 2u32
+        return ent(OP_ADD_I, 13u32, 13u32, 0u32, 0u32, if (i & 0x80u32) != 0u32 { 0u32 - by } else { by })
+    }
+    if form == F_T_BCOND {
+        let e: Ent = ent(OP_B, 0u32, 0u32, 0u32, 0u32, r15 + ((i << 24u32).to_i32() >> 23i32).to_u32() + 1u32)
+        e.cond = ((i >> 8u32) & 15u32).to_u8()
+        return e
+    }
+    if form == F_T_B {
+        return ent(OP_B, 0u32, 0u32, 0u32, 0u32, r15 + (((i & 0x7FFu32) << 21u32).to_i32() >> 20i32).to_u32() + 1u32)
+    }
+    if form == F_T_BL1 {
+        return ent(OP_BL1, 0u32, 0u32, 0u32, 0u32, r15 + (((i & 0x7FFu32) << 21u32).to_i32() >> 9i32).to_u32())
+    }
+    other()
+}
+
+/// The entry for the word `insn`, `r15` being what R15 holds while it runs.
+@overflow(wrap)
+pub fn decode(insn: u32, thumb: bool, r15: u32, arm9: bool) -> Ent {
+    if thumb {
+        let index: u32 = (insn >> 6u32) & 0x3FFu32
+        let form: u32 = if SPECIAL { thumb_form(index) } else { 0u32 }
+        let e: Ent = if form == 0u32 { other() } else { decode_thumb(form, insn & 0xFFFFu32, r15) }
+        if e.op == OP_END { e.op = GEN_THUMB + index.to_u16() }
+        e.insn = insn
+        return e
+    }
+    let index: u32 = ((insn >> 4u32) & 0xFu32) | ((insn >> 16u32) & 0xFF0u32)
+    let cond: u32 = insn >> 28u32
+    let form: u32 = if SPECIAL && cond != 15u32 { arm_form(index) } else { 0u32 }
+    let e: Ent = if form == 0u32 { other() } else { decode_arm(form, insn, r15) }
+    if e.op == OP_END { e.op = GEN_ARM + index.to_u16() }
+    e.cond = cond.to_u8()
+    // the one unconditional instruction the ARM9 runs from the "never" condition
+    if cond == 15u32 && arm9 && (insn & 0xFE00_0000u32) == 0xFA00_0000u32 {
+        e.cond = 14u8
+        e.op = OP_BLX_IMM
+    }
+    e.insn = insn
+    e
+}
+
+/// Whether nothing after `e` is likely to be reached from it: only how far to decode.
+pub fn ends_run(e: Ent, thumb: bool) -> bool {
+    if e.cond != 14u8 { return false }
+    if e.op == OP_B || e.op == OP_BL || e.op == OP_BX || e.op == OP_BLX_REG || e.op == OP_BLX_IMM { return true }
+    if e.op < GEN_ARM { return false }
+    let i: u32 = e.insn
+    if thumb {
+        let h: u32 = i & 0xFF00u32
+        // POP with PC, SWI, hi-register operations on PC, BX, the second half of BL
+        return h == 0xBD00u32 || h == 0xDF00u32 || h == 0x4700u32 || (i & 0xF800u32) == 0xE800u32
+            || (i & 0xF800u32) == 0xF800u32 || (h == 0x4400u32 || h == 0x4600u32) && (i & 0x87u32) == 0x87u32
+    }
+    // Rd = PC, LDM with PC, SWI
+    (i & 0xF000u32) == 0xF000u32 && (i & 0x0C00_0000u32) != 0x0800_0000u32
+        || (i & 0x0E10_8000u32) == 0x0810_8000u32 || (i & 0x0F00_0000u32) == 0x0F00_0000u32
+}
+
+// ---- running ----------------------------------------------------------------
+
+@inline(always)
+fn seq(c: Cpu, cls: u8) -> u32 { c.cyc[(cls & 3u8).to_u64()] }
+
+@inline(always)
+fn rg(c: Cpu, i: u8) -> u32 { c.r[(i & 15u8).to_u64()] }
+
+@inline(always)
+fn wr(mut c: Cpu, i: u8, v: u32) { c.r[(i & 15u8).to_u64()] = v }
+
+@inline(always)
+fn nz_of(mut c: Cpu, res: u32) { set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32) }
+
+@overflow(wrap)
+@inline(always)
+fn adds(mut c: Cpu, a: u32, b: u32) -> u32 {
+    let res: u32 = a + b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+    res
+}
+
+@overflow(wrap)
+@inline(always)
+fn subs(mut c: Cpu, a: u32, b: u32) -> u32 {
+    let res: u32 = a - b
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+    res
+}
+
+@inline(always)
+fn imm_carry(mut c: Cpu, code: u8) {
+    if code != 0u8 { set_c(mut c, code == 2u8) }
+}
+
+/// The operand of a register form: Rm shifted left by the entry's amount.
+@inline(always)
+fn lsl_of(c: Cpu, rm: u8, sh: u8) -> u32 { rg(c, rm) << (sh & 31u8).to_u32() }
+
+/// The same, leaving the carry the shifter leaves.
+@inline(always)
+fn lsl_s_of(mut c: Cpu, rm: u8, sh: u8) -> u32 {
+    let x: u32 = rg(c, rm)
+    lsl_imm_s(mut c, x, (sh & 31u8).to_u32())
+}
+
+/// Before a memory access: the fetch cost, which the handlers read.
+@inline(always)
+fn mem_begin(mut c: Cpu, cls: u8) {
+    if c.num == 0u32 { c.code_cycles = seq(c, cls).to_i32() }
+}
+
+/// What a handler that used `c.cycles` returns.
+@overflow(wrap)
+@inline(always)
+fn take(mut c: Cpu) -> u32 {
+    let n: u32 = c.cycles.to_i64().to_u64().to_u32()
+    c.cycles = 0i32
+    if c.jumped {
+        c.jumped = false
+        return n | LEAVE
+    }
+    n
+}
+
+@overflow(wrap)
+@inline(always)
+fn offset_of(c: Cpu, rm: u8, sh: u8, up: u32) -> u32 {
+    let raw: u32 = lsl_of(c, rm, sh)
+    if up != 0u32 { raw } else { 0u32 - raw }
+}
+
+@inline(always)
+fn loaded(mut c: Cpu, rd: u8, got: u64, addr: u32) {
+    if got < ABORTED { wr(mut c, rd, got.to_u32().rotate_right((addr & 3u32) << 3u32)) }
+}
+
+/// The reference handler on the entry's word.
+@overflow(wrap)
+@inline(always)
+fn generic(mut c: Cpu, mut m: Mem, ents: [Ent], i: u64) -> u32 {
+    let pc: u32 = c.r[15u64]
+    let op: u16 = ents[i].op
+    c.cur = ents[i].insn
+    if c.num == 0u32 { c.code_cycles = seq(c, ents[i].cls).to_i32() }
+    c.pc0 = pc
+    c.in_generic = true
+    if op >= GEN_THUMB {
+        run_thumb((op - GEN_THUMB).to_u32(), mut c, mut m)
+    } else {
+        run_arm((op - GEN_ARM).to_u32(), mut c, mut m)
+    }
+    // R15 written without a jump: the fetched words stay, the next fetch moves
+    if c.r[15u64] != c.pc0 { odd_r15(mut c, m, c.pc0) }
+    c.in_generic = false
+    take(mut c)
+}
+
+@cold
+fn odd_r15(mut c: Cpu, m: Mem, pc: u32) {
+    let now: u32 = c.r[15u64]
+    c.r[15u64] = pc
+    settle(mut c, m)
+    c.r[15u64] = now
+}
+
+/// A jump to `to` (bit 0: Thumb). When the run there is already decoded and nothing but
+/// timing has to change, it is done here; otherwise the reference's jump does it.
+@overflow(wrap)
+@inline(always)
+fn branch(mut c: Cpu, mut m: Mem, code: Code, to: u32) -> u32 {
+    if LINK_RUNS && c.lazy {
+        let thumb: u32 = to & 1u32
+        let addr: u32 = if thumb != 0u32 { to & ~1u32 } else { to & ~3u32 }
+        let first: u64 = jc_find(mut c, code, m, addr, thumb)
+        if first != NONE && (c.num != 0u32 || (c.r[15u64] >> 24u32) == (addr >> 24u32) && (pu_bits(c, m, addr) & 4u8) != 0u8) {
+            c.hint = first
+            let n: u32 = if c.num == 0u32 { enter_run9(mut c, m, addr, thumb) } else { enter_run7(mut c, m, addr, thumb) }
+            return n | LINK
+        }
+    }
+    jump_to(mut c, mut m, to, false)
+    take(mut c)
+}
+
+/// What `jump9` and `lean_jump9` do within one region when the permission holds.
+@overflow(wrap)
+@inline(always)
+fn enter_run9(mut c: Cpu, m: Mem, addr: u32, thumb: u32) -> u32 {
+    c.region_code_cycles = m.mt9[(addr >> 12u32).to_u64() * 4u64].to_u32().to_i32()
+    refresh_cyc(mut c, m)
+    if thumb != 0u32 {
+        c.cpsr |= FLAG_T
+        c.r[15u64] = addr + 2u32
+        if (addr & 2u32) != 0u32 {
+            let f1: i32 = fetch_cost9(c, m, addr - 2u32, true)
+            let f2: i32 = fetch_cost9(c, m, addr + 2u32, false)
+            c.code_cycles = f2
+            return (f1 + f2).to_i64().to_u64().to_u32()
+        }
+        let f: i32 = fetch_cost9(c, m, addr, true)
+        c.code_cycles = f
+        return f.to_i64().to_u64().to_u32()
+    }
+    c.cpsr &= ~FLAG_T
+    c.r[15u64] = addr + 4u32
+    let f1: i32 = fetch_cost9(c, m, addr, true)
+    let f2: i32 = fetch_cost9(c, m, addr + 4u32, false)
+    c.code_cycles = f2
+    (f1 + f2).to_i64().to_u64().to_u32()
+}
+
+/// What `jump7` does when the words need not be fetched.
+@overflow(wrap)
+@inline(always)
+fn enter_run7(mut c: Cpu, m: Mem, addr: u32, thumb: u32) -> u32 {
+    c.code_region = addr >> 24u32
+    c.code_cycles = (addr >> 15u32).to_i32()
+    refresh_cyc(mut c, m)
+    let at: u64 = if thumb != 0u32 { 0u64 } else { 2u64 }
+    let n: i32 = t7(c, m, c.code_cycles, at) + t7(c, m, c.code_cycles, at + 1u64)
+    if thumb != 0u32 {
+        c.cpsr |= FLAG_T
+        c.r[15u64] = addr + 2u32
+    } else {
+        c.cpsr &= ~FLAG_T
+        c.r[15u64] = addr + 4u32
+    }
+    n.to_i64().to_u64().to_u32()
+}
+
+/// Runs entry `i`, whose condition holds, with R15 already set for it. Returns the cycles,
+/// with `LEAVE` set when control went elsewhere or `LINK` when it went to the run that
+/// starts at `c.hint`, or `ENDED`.
+@overflow(wrap)
+@inline(always)
+pub fn exec(mut c: Cpu, mut m: Mem, ents: [Ent], code: Code, i: u64) -> u32 {
+    match ents[i].op {
+        0u16 => ENDED,
+        1u16 => { wr(mut c, ents[i].rd, ents[i].imm); seq(c, ents[i].cls) },
+        2u16 => { let v: u32 = rg(c, ents[i].rn) + ents[i].imm; wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        3u16 => { let v: u32 = ents[i].imm - rg(c, ents[i].rn); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        4u16 => { let v: u32 = rg(c, ents[i].rn) & ents[i].imm; wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        5u16 => { let v: u32 = rg(c, ents[i].rn) | ents[i].imm; wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        6u16 => { let v: u32 = rg(c, ents[i].rn) ^ ents[i].imm; wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        7u16 => { let a: u32 = rg(c, ents[i].rn); let _ = subs(mut c, a, ents[i].imm); seq(c, ents[i].cls) },
+        8u16 => { let a: u32 = rg(c, ents[i].rn); let _ = adds(mut c, a, ents[i].imm); seq(c, ents[i].cls) },
+        9u16 => { imm_carry(mut c, ents[i].sh); let v: u32 = rg(c, ents[i].rn) & ents[i].imm; nz_of(mut c, v); seq(c, ents[i].cls) },
+        10u16 => { imm_carry(mut c, ents[i].sh); wr(mut c, ents[i].rd, ents[i].imm); nz_of(mut c, ents[i].imm); seq(c, ents[i].cls) },
+        11u16 => { let a: u32 = rg(c, ents[i].rn); let v: u32 = adds(mut c, a, ents[i].imm); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        12u16 => { let a: u32 = rg(c, ents[i].rn); let v: u32 = subs(mut c, a, ents[i].imm); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        13u16 => { imm_carry(mut c, ents[i].sh); let v: u32 = rg(c, ents[i].rn) & ents[i].imm; wr(mut c, ents[i].rd, v); nz_of(mut c, v); seq(c, ents[i].cls) },
+
+        14u16 => { let v: u32 = lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        15u16 => { let v: u32 = ~lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        16u16 => { let v: u32 = rg(c, ents[i].rn) + lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        17u16 => { let v: u32 = rg(c, ents[i].rn) - lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        18u16 => { let v: u32 = lsl_of(c, ents[i].rm, ents[i].sh) - rg(c, ents[i].rn); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        19u16 => { let v: u32 = rg(c, ents[i].rn) & lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        20u16 => { let v: u32 = rg(c, ents[i].rn) | lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        21u16 => { let v: u32 = rg(c, ents[i].rn) ^ lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        22u16 => { let v: u32 = rg(c, ents[i].rn) & ~lsl_of(c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        23u16 => { let a: u32 = rg(c, ents[i].rn); let b: u32 = lsl_of(c, ents[i].rm, ents[i].sh); let _ = subs(mut c, a, b); seq(c, ents[i].cls) },
+        24u16 => {
+            let b: u32 = lsl_of(c, ents[i].rm, ents[i].sh)
+            let a: u32 = rg(c, ents[i].rn)
+            let tmp: u32 = a + b
+            let carry: u32 = (c.cpsr >> 29u32) & 1u32
+            let res: u32 = tmp + carry
+            set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b) || carry_add(tmp, carry),
+                     ovf_adc(a, b, carry))
+            wr(mut c, ents[i].rd, res)
+            seq(c, ents[i].cls)
+        },
+        25u16 => { let a: u32 = rg(c, ents[i].rn); let b: u32 = lsl_of(c, ents[i].rm, ents[i].sh); let v: u32 = adds(mut c, a, b); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        26u16 => { let a: u32 = rg(c, ents[i].rn); let b: u32 = lsl_of(c, ents[i].rm, ents[i].sh); let v: u32 = subs(mut c, a, b); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        27u16 => { let v: u32 = lsl_s_of(mut c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); nz_of(mut c, v); seq(c, ents[i].cls) },
+        28u16 => { let v: u32 = ~lsl_s_of(mut c, ents[i].rm, ents[i].sh); wr(mut c, ents[i].rd, v); nz_of(mut c, v); seq(c, ents[i].cls) },
+        29u16 => { let b: u32 = lsl_s_of(mut c, ents[i].rm, ents[i].sh); let v: u32 = rg(c, ents[i].rn) & b; wr(mut c, ents[i].rd, v); nz_of(mut c, v); seq(c, ents[i].cls) },
+        30u16 => { let b: u32 = lsl_s_of(mut c, ents[i].rm, ents[i].sh); let v: u32 = rg(c, ents[i].rn) | b; wr(mut c, ents[i].rd, v); nz_of(mut c, v); seq(c, ents[i].cls) },
+        31u16 => { let b: u32 = lsl_s_of(mut c, ents[i].rm, ents[i].sh); let v: u32 = rg(c, ents[i].rn) ^ b; wr(mut c, ents[i].rd, v); nz_of(mut c, v); seq(c, ents[i].cls) },
+        32u16 => { let b: u32 = lsl_s_of(mut c, ents[i].rm, ents[i].sh); let v: u32 = rg(c, ents[i].rn) & ~b; wr(mut c, ents[i].rd, v); nz_of(mut c, v); seq(c, ents[i].cls) },
+        33u16 => { let b: u32 = lsl_s_of(mut c, ents[i].rm, ents[i].sh); let v: u32 = rg(c, ents[i].rn) & b; nz_of(mut c, v); seq(c, ents[i].cls) },
+        34u16 => { let v: u32 = lsr_imm(rg(c, ents[i].rm), (ents[i].sh & 31u8).to_u32()); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        35u16 => { let v: u32 = asr_imm(rg(c, ents[i].rm), (ents[i].sh & 31u8).to_u32()); wr(mut c, ents[i].rd, v); seq(c, ents[i].cls) },
+        36u16 => {
+            let x: u32 = rg(c, ents[i].rm)
+            let v: u32 = lsr_imm_s(mut c, x, (ents[i].sh & 31u8).to_u32())
+            wr(mut c, ents[i].rd, v)
+            nz_of(mut c, v)
+            seq(c, ents[i].cls)
+        },
+        37u16 => {
+            let x: u32 = rg(c, ents[i].rm)
+            let v: u32 = asr_imm_s(mut c, x, (ents[i].sh & 31u8).to_u32())
+            wr(mut c, ents[i].rd, v)
+            nz_of(mut c, v)
+            seq(c, ents[i].cls)
+        },
+
+        38u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let got: u64 = read32(mut c, mut m, addr)
+            add_cdi(mut c, m)
+            loaded(mut c, ents[i].rd, got, addr)
+            take(mut c)
+        },
+        39u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let got: u64 = read32(mut c, mut m, addr)
+            wr(mut c, ents[i].rn, addr)
+            add_cdi(mut c, m)
+            loaded(mut c, ents[i].rd, got, addr)
+            take(mut c)
+        },
+        40u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn)
+            let got: u64 = read32(mut c, mut m, addr)
+            let base: u32 = rg(c, ents[i].rn) + ents[i].imm
+            wr(mut c, ents[i].rn, base)
+            add_cdi(mut c, m)
+            loaded(mut c, ents[i].rd, got, addr)
+            take(mut c)
+        },
+        41u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let got: u64 = read32(mut c, mut m, ents[i].imm)
+            add_cdi(mut c, m)
+            loaded(mut c, ents[i].rd, got, ents[i].imm)
+            take(mut c)
+        },
+        42u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let got: u64 = read8(mut c, mut m, addr)
+            add_cdi(mut c, m)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            take(mut c)
+        },
+        43u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let got: u64 = read16(mut c, mut m, addr)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            add_cdi(mut c, m)
+            take(mut c)
+        },
+        44u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let got: u64 = read8(mut c, mut m, addr)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            sext8(mut c, (ents[i].rd & 15u8).to_u64())
+            add_cdi(mut c, m)
+            take(mut c)
+        },
+        45u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let got: u64 = read16(mut c, mut m, addr)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            sext16(mut c, (ents[i].rd & 15u8).to_u64())
+            add_cdi(mut c, m)
+            take(mut c)
+        },
+        46u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let v: u32 = rg(c, ents[i].rd)
+            write32(mut c, mut m, addr, v)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        47u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let v: u32 = rg(c, ents[i].rd)
+            write32(mut c, mut m, addr, v)
+            wr(mut c, ents[i].rn, addr)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        48u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn)
+            let v: u32 = rg(c, ents[i].rd)
+            write32(mut c, mut m, addr, v)
+            let base: u32 = rg(c, ents[i].rn) + ents[i].imm
+            wr(mut c, ents[i].rn, base)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        49u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let v: u32 = rg(c, ents[i].rd)
+            write8(mut c, mut m, addr, v)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        50u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let v: u32 = rg(c, ents[i].rd)
+            write16(mut c, mut m, addr, v)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        51u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let got: u64 = read32(mut c, mut m, addr)
+            add_cdi(mut c, m)
+            loaded(mut c, ents[i].rd, got, addr)
+            take(mut c)
+        },
+        52u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let v: u32 = rg(c, ents[i].rd)
+            write32(mut c, mut m, addr, v)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        53u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let got: u64 = read8(mut c, mut m, addr)
+            add_cdi(mut c, m)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            take(mut c)
+        },
+        54u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let v: u32 = rg(c, ents[i].rd)
+            write8(mut c, mut m, addr, v)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        55u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let got: u64 = read16(mut c, mut m, addr)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            add_cdi(mut c, m)
+            take(mut c)
+        },
+        56u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let v: u32 = rg(c, ents[i].rd)
+            write16(mut c, mut m, addr, v)
+            add_cd(mut c, m)
+            take(mut c)
+        },
+        57u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let got: u64 = read8(mut c, mut m, addr)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            sext8(mut c, (ents[i].rd & 15u8).to_u64())
+            add_cdi(mut c, m)
+            take(mut c)
+        },
+        58u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + offset_of(c, ents[i].rm, ents[i].sh, ents[i].imm)
+            let got: u64 = read16(mut c, mut m, addr)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            sext16(mut c, (ents[i].rd & 15u8).to_u64())
+            add_cdi(mut c, m)
+            take(mut c)
+        },
+
+        59u16 => branch(mut c, mut m, code, ents[i].imm),
+        60u16 => {
+            c.r[14u64] = c.r[15u64] - 4u32
+            branch(mut c, mut m, code, ents[i].imm)
+        },
+        61u16 => { let to: u32 = rg(c, ents[i].rm); branch(mut c, mut m, code, to) },
+        62u16 => {
+            let lr: u32 = c.r[15u64] - 4u32
+            let to: u32 = rg(c, ents[i].rm)
+            let res: u32 = branch(mut c, mut m, code, to)
+            c.r[14u64] = lr
+            res
+        },
+        63u16 => {
+            c.cur = ents[i].insn
+            a_blx_imm(mut c, mut m)
+            take(mut c)
+        },
+        64u16 => { c.r[14u64] = ents[i].imm; seq(c, ents[i].cls) },
+        65u16 => {
+            mem_begin(mut c, ents[i].cls)
+            let addr: u32 = rg(c, ents[i].rn) + ents[i].imm
+            let got: u64 = read32(mut c, mut m, addr)
+            add_cdi(mut c, m)
+            set_reg(mut c, ents[i].rd.to_u32(), got)
+            take(mut c)
+        },
+        _ => generic(mut c, mut m, ents, i),
+    }
+}

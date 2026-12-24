@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Runs a small program written by smc.py on both CPUs in slices of changing length, with
+/// device writes and changes between some slices, and prints the whole CPU state and the
+/// trace hash after every slice. make.py builds it into the reference and the decoded
+/// interpreter; their outputs must be the same byte for byte.
+///
+/// File: "SMC1", u32 slice count, u32 event bytes, u32 poke count, a vector profile (128
+/// bytes), the ARM9 and ARM7 states (180 bytes each, as in a vector; R15 is the entry
+/// address, bit 0 for Thumb), a u32 per slice (its first event's offset, or 0xFFFFFFFF),
+/// the pokes (u32 where, u32 value), then the events: 24-byte log records, each slice's
+/// list ended by a record of kind 0xFF.
+namespace cpu;
+
+const SMC_PROFILE: u64 = 16
+const SMC_STATE9: u64 = 144
+const SMC_STATE7: u64 = 324
+const SMC_TABLE: u64 = 504
+const NO_EVENTS: u32 = 0xFFFF_FFFF
+
+fn smc_line(mut out: std.bytes.Bytes, c: Cpu) {
+    for i in 0u64..16u64 {
+        out.push_str(" ")
+        push_word(mut out, c.r[i])
+    }
+    out.push_str(" ")
+    push_word(mut out, c.cpsr)
+    out.push_str(" ts=${c.ts} h=${c.halted} next=")
+    push_word(mut out, c.next0)
+    out.push_str(",")
+    push_word(mut out, c.next1)
+    out.push_str(" n=${c.tr_n} tr=")
+    push_hex(mut out, trace_hash(c), 16u32)
+}
+
+fn smc_start(d: Vec<u8>, state: u64, mut c: Cpu, mut m: Mem) {
+    load_cpu_state(d, state, mut c)
+    let entry: u32 = c.r[15u64]
+    c.r[15u64] = 0u32
+    c.user_map = (c.cpsr & 0x1Fu32) == 0x10u32
+    jump_to(mut c, mut m, entry, false)
+    c.cycles = 0i32
+    c.tr_on = true
+    trace_reset(mut c)
+}
+
+pub fn run_smc(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let d: Vec<u8> = std.sys.Fs.read(path)?
+    if d.len() < SMC_TABLE || word(d, 0u64) != 0x3143_4D53u32 {
+        std.sys.Stdio.eprintln("cpu: $path is not a program file")
+        return 1u8
+    }
+    let slices: u64 = word(d, 4u64).to_u64()
+    let ev_bytes: u64 = word(d, 8u64).to_u64()
+    let npokes: u64 = word(d, 12u64).to_u64()
+    let pokes: u64 = SMC_TABLE + slices * 4u64
+    let events: u64 = pokes + npokes * 8u64
+    if d.len() != events + ev_bytes {
+        std.sys.Stdio.eprintln("cpu: $path does not have the size its header gives")
+        return 1u8
+    }
+
+    let m: Mem = Mem {}
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu {}
+    let k: Codes = Codes {}
+    c7.num = 1u32
+    m.open_bus = true
+    fill_memories(mut m)
+    init_timings(mut m)
+    set_gba_timings(mut m)
+    update_wifi_timings(mut m)
+    apply_profile(d, SMC_PROFILE, mut m)
+    for i in 0u64..npokes {
+        let where_: u32 = word(d, pokes + i * 8u64)
+        poke(mut m, where_ >> 24u32, (where_ & 0xFF_FFFFu32).to_u64(), word(d, pokes + i * 8u64 + 4u64))
+    }
+    let log: Vec<u8> = Vec.new()
+    for i in events..d.len() { log.push(d[i]) }
+    m.log = log
+    c9.exc_base = word(d, SMC_PROFILE + 16u64 + 76u64)
+    smc_start(d, SMC_STATE9, mut c9, mut m)
+    smc_start(d, SMC_STATE7, mut c7, mut m)
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for s in 0u64..slices {
+        let at: u32 = word(d, SMC_TABLE + s * 4u64)
+        if at != NO_EVENTS {
+            m.log_pos = at.to_u64()
+            effects(mut c9, mut m)
+        }
+        // lengths from 1 to 61 system cycles, so slices end at every place in a loop
+        let len: u64 = 1u64 + ((s * 0x9E37_79B9u64) >> 13u64) % 61u64
+        c9.target = c9.ts + len * 2u64
+        execute9(mut c9, mut m)
+        c7.target = c7.ts + len
+        execute7(mut c7, mut m)
+        out.push_str("$s")
+        smc_line(mut out, c9)
+        smc_line(mut out, c7)
+        out.push_str("\n")
+    }
+    out.push_str("ram")
+    push_ram(mut out, m)
+    out.push_str(" fail=${m.fail}\n")
+    std.sys.Stdio.write_out(out.view_of())?
+    0u8
+}
