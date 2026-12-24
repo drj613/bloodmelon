@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_LoadStore.cpp). Copyright 2016-2026 melonDS team.
+
+/// Block transfers that check their range once. When every word is in one page the cache
+/// holds, the words move in a loop over the set bits of the list and the time is added in
+/// one step. Otherwise, the original handler runs (`*_slow`), which also fills the cache.
+namespace cpu;
+
+/// The arena index of the first of `count` words from `start`, with the data time and
+/// region set as the word by word transfer would leave them. `TLB_NONE`, and nothing set,
+/// when the block is not one cached page. The ARM9 checks permission on the first word
+/// only, and a cached page is permitted.
+@overflow(wrap)
+@inline
+fn block_window(mut c: Cpu, mut m: Mem, start: u32, count: u32, write: bool) -> u32 {
+    if count == 0u32 { return TLB_NONE }
+    let first: u32 = start & ~3u32
+    if ((first ^ (first + ((count - 1u32) << 2u32))) & 0xFFFF_F000u32) != 0u32 { return TLB_NONE }
+    let s: u64 = tlb_slot(first)
+    let base: u32 = 0u32
+    let times: u32 = 0u32
+    if c.num == 0u32 {
+        let key: u32 = tlb_key9(c, first)
+        if write {
+            if m.tlb9w[s] != key { return TLB_NONE }
+            base = m.tlb9w[s + 1u64]
+            times = m.tlb9w[s + 2u64]
+        } else {
+            if m.tlb9r[s] != key { return TLB_NONE }
+            base = m.tlb9r[s + 1u64]
+            times = m.tlb9r[s + 2u64]
+        }
+        c.data_region = start
+    } else {
+        let key: u32 = tlb_key7(first)
+        if write {
+            if m.tlb7w[s] != key { return TLB_NONE }
+            base = m.tlb7w[s + 1u64]
+            times = m.tlb7w[s + 2u64]
+        } else {
+            if m.tlb7r[s] != key { return TLB_NONE }
+            base = m.tlb7r[s + 1u64]
+            times = m.tlb7r[s + 2u64]
+        }
+        c.data_region = first
+    }
+    c.data_cycles = (((times >> 8u32) & 0xFFu32) + (count - 1u32) * (times >> 16u32)).to_i32()
+    base + (first & 0xFFFu32)
+}
+
+/// Loads the registers of `list`, lowest first, from `at`; returns where the next word is.
+@overflow(wrap)
+@inline
+fn block_load(mut c: Cpu, m: Mem, at: u32, list: u32) -> u32 {
+    let left: u32 = list
+    let p: u32 = at
+    while left != 0u32 {
+        let i: u32 = left.trailing_zeros()
+        left &= left - 1u32
+        c.r[(i & 15u32).to_u64()] = std.bytes.load_u32_le(m.ram, p.to_u64())
+        p += 4u32
+    }
+    p
+}
+
+@overflow(wrap)
+@inline
+fn block_store(c: Cpu, mut m: Mem, at: u32, list: u32) -> u32 {
+    let left: u32 = list
+    let p: u32 = at
+    while left != 0u32 {
+        let i: u32 = left.trailing_zeros()
+        left &= left - 1u32
+        std.bytes.store_u32_le_slice(mut m.ram, p.to_u64(), c.r[(i & 15u32).to_u64()])
+        p += 4u32
+    }
+    p
+}
+
+@overflow(wrap)
+pub fn a_ldm(mut c: Cpu, mut m: Mem) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let base: u32 = c.r[baseid.to_u64()]
+    let count: u32 = (insn & 0xFFFFu32).popcount()
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let low: u32 = if up { base } else { base - 4u32 * count }
+    let at: u32 = block_window(mut c, mut m, if preinc == up { low + 4u32 } else { low }, count, false)
+    if at == TLB_NONE {
+        a_ldm_slow(mut c, mut m)
+        return
+    }
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    let has_pc: bool = (insn & 0x8000u32) != 0u32
+    if s && !has_pc { update_mode(mut c, c.cpsr, as_user(c.cpsr), true) }
+    let next: u32 = block_load(mut c, m, at, insn & 0x7FFFu32)
+    let pc: u32 = 0u32
+    if has_pc {
+        pc = std.bytes.load_u32_le(m.ram, next.to_u64())
+        if c.num == 1u32 { pc &= ~1u32 }
+    }
+    if (insn & 0x20_0000u32) != 0u32 {
+        let wbbase: u32 = if up { low + 4u32 * count } else { low }
+        if (insn & (1u32 << baseid)) != 0u32 {
+            if c.num == 0u32 {
+                let list: u32 = insn & 0xFFFFu32
+                if (list & ~(1u32 << baseid)) == 0u32 || (list & ~((2u32 << baseid) - 1u32)) != 0u32 {
+                    c.r[baseid.to_u64()] = wbbase
+                }
+            }
+        } else {
+            c.r[baseid.to_u64()] = wbbase
+        }
+    }
+    if s && !has_pc { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if has_pc { jump_to(mut c, mut m, pc, s) }
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn a_stm(mut c: Cpu, mut m: Mem) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let oldbase: u32 = c.r[baseid.to_u64()]
+    let count: u32 = (insn & 0xFFFFu32).popcount()
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let low: u32 = if up { oldbase } else { oldbase - 4u32 * count }
+    let start: u32 = if preinc == up { low + 4u32 } else { low }
+    let at: u32 = block_window(mut c, mut m, start, count, true)
+    if at == TLB_NONE {
+        a_stm_slow(mut c, mut m)
+        return
+    }
+    let writeback: bool = (insn & 0x20_0000u32) != 0u32
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    if !up && writeback { c.r[baseid.to_u64()] = low }
+    let banked: bool = false
+    if s {
+        let mode: u32 = c.cpsr & 0x1Fu32
+        if mode == 0x11u32 {
+            banked = baseid >= 8u32 && baseid < 15u32
+        } else if mode != 0x10u32 && mode != 0x1Fu32 {
+            banked = baseid >= 13u32 && baseid < 15u32
+        }
+        update_mode(mut c, c.cpsr, as_user(c.cpsr), true)
+    }
+    let list: u32 = insn & 0xFFFFu32
+    if (list & (1u32 << baseid)) == 0u32 || banked {
+        let _ = block_store(c, mut m, at, list)
+    } else {
+        // the base is in the list: the words before it, then it, then the rest
+        let below: u32 = list & ((1u32 << baseid) - 1u32)
+        let p: u32 = block_store(c, mut m, at, below)
+        let v: u32 = if c.num == 0u32 || below == 0u32 { oldbase } else { start + 4u32 * below.popcount() }
+        std.bytes.store_u32_le_slice(mut m.ram, p.to_u64(), v)
+        let _ = block_store(c, mut m, p + 4u32, list & ~((2u32 << baseid) - 1u32))
+    }
+    if s { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if up && writeback { c.r[baseid.to_u64()] = oldbase + 4u32 * count }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_push(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur & 0x1FFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[13u64] - (count << 2u32)
+    let at: u32 = block_window(mut c, mut m, base, count, true)
+    if at == TLB_NONE {
+        t_push_slow(mut c, mut m)
+        return
+    }
+    c.r[13u64] = base
+    let p: u32 = block_store(c, mut m, at, list & 0xFFu32)
+    if (list & 0x100u32) != 0u32 { std.bytes.store_u32_le_slice(mut m.ram, p.to_u64(), c.r[14u64]) }
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_pop(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur & 0x1FFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[13u64]
+    let at: u32 = block_window(mut c, mut m, base, count, false)
+    if at == TLB_NONE {
+        t_pop_slow(mut c, mut m)
+        return
+    }
+    let p: u32 = block_load(mut c, m, at, list & 0xFFu32)
+    if (list & 0x100u32) != 0u32 {
+        let pc: u32 = std.bytes.load_u32_le(m.ram, p.to_u64())
+        if c.num == 1u32 { pc |= 1u32 }
+        jump_to(mut c, mut m, pc, false)
+    }
+    c.r[13u64] = base + (count << 2u32)
+    add_cdi(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_stmia(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur & 0xFFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[rd8(c)]
+    let at: u32 = block_window(mut c, mut m, base, count, true)
+    if at == TLB_NONE {
+        t_stmia_slow(mut c, mut m)
+        return
+    }
+    let _ = block_store(c, mut m, at, list)
+    c.r[rd8(c)] = base + (count << 2u32)
+    add_cd(mut c, m)
+}
+
+@overflow(wrap)
+pub fn t_ldmia(mut c: Cpu, mut m: Mem) {
+    let list: u32 = c.cur & 0xFFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[rd8(c)]
+    let at: u32 = block_window(mut c, mut m, base, count, false)
+    if at == TLB_NONE {
+        t_ldmia_slow(mut c, mut m)
+        return
+    }
+    let _ = block_load(mut c, m, at, list)
+    if (c.cur & (1u32 << ((c.cur >> 8u32) & 7u32))) == 0u32 {
+        c.r[rd8(c)] = base + (count << 2u32)
+    }
+    add_cdi(mut c, m)
+}

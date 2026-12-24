@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Where a page is when all of plain memory is one array: `base` is an index into it, so a
+// hit needs no choice of memory.
+//--- where
+pub const TLB_WRAM7: u32 = 0x0040_0000
+pub const TLB_SWRAM: u32 = 0x0041_0000
+pub const TLB_ITCM: u32 = 0x0041_8000
+pub const TLB_DTCM: u32 = 0x0042_0000
+
+/// The TCMs are the last two memories of the array.
+fn tlb_is_tcm(base: u32) -> bool { base >= TLB_ITCM }
+
+//--- access
+/// `at` is `base` plus the offset in the page.
+@overflow(wrap)
+@inline
+fn tlb_load9(m: Mem, at: u32, size: u32) -> u32 { load(m.ram, at.to_u64(), size) }
+
+@overflow(wrap)
+@inline
+fn tlb_store9(mut m: Mem, at: u32, size: u32, val: u32) { store(mut m.ram, at.to_u64(), size, val) }
+
+@overflow(wrap)
+@inline
+fn tlb_load7(m: Mem, at: u32, size: u32) -> u32 { load(m.ram, at.to_u64(), size) }
+
+@overflow(wrap)
+@inline
+fn tlb_store7(mut m: Mem, at: u32, size: u32, val: u32) { store(mut m.ram, at.to_u64(), size, val) }
+

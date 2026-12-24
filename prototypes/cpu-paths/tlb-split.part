@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Where a page is when each memory has its own array: the memory in the top byte of `base`,
+// the offset into it below.
+//--- where
+// where `base` points, in its top byte
+pub const TLB_DTCM: u32 = 0x0100_0000
+pub const TLB_ITCM: u32 = 0x0200_0000
+pub const TLB_SWRAM: u32 = 0x0300_0000
+pub const TLB_WRAM7: u32 = 0x0400_0000
+
+fn tlb_is_tcm(base: u32) -> bool { (base >> 24u32) == 1u32 || (base >> 24u32) == 2u32 }
+
+//--- access
+/// `at` is `base` plus the offset in the page.
+@overflow(wrap)
+@inline
+fn tlb_load9(m: Mem, at: u32, size: u32) -> u32 {
+    let al: u32 = ~(size - 1u32)
+    if at < TLB_DTCM { return load(m.main, (at & 0x3F_FFFFu32 & al).to_u64(), size) }
+    if at < TLB_ITCM { return load(m.dtcm, (at & 0x3FFFu32 & al).to_u64(), size) }
+    if at < TLB_SWRAM { return load(m.itcm, (at & 0x7FFFu32 & al).to_u64(), size) }
+    load(m.swram, (at & 0x7FFFu32 & al).to_u64(), size)
+}
+
+@overflow(wrap)
+@inline
+fn tlb_store9(mut m: Mem, at: u32, size: u32, val: u32) {
+    let al: u32 = ~(size - 1u32)
+    if at < TLB_DTCM {
+        store(mut m.main, (at & 0x3F_FFFFu32 & al).to_u64(), size, val)
+    } else if at < TLB_ITCM {
+        store(mut m.dtcm, (at & 0x3FFFu32 & al).to_u64(), size, val)
+    } else if at < TLB_SWRAM {
+        store(mut m.itcm, (at & 0x7FFFu32 & al).to_u64(), size, val)
+    } else {
+        store(mut m.swram, (at & 0x7FFFu32 & al).to_u64(), size, val)
+    }
+}
+
+@overflow(wrap)
+@inline
+fn tlb_load7(m: Mem, at: u32, size: u32) -> u32 {
+    let al: u32 = ~(size - 1u32)
+    if at < TLB_DTCM { return load(m.main, (at & 0x3F_FFFFu32 & al).to_u64(), size) }
+    if at >= TLB_WRAM7 { return load(m.wram7, (at & 0xFFFFu32 & al).to_u64(), size) }
+    load(m.swram, (at & 0x7FFFu32 & al).to_u64(), size)
+}
+
+@overflow(wrap)
+@inline
+fn tlb_store7(mut m: Mem, at: u32, size: u32, val: u32) {
+    let al: u32 = ~(size - 1u32)
+    if at < TLB_DTCM {
+        store(mut m.main, (at & 0x3F_FFFFu32 & al).to_u64(), size, val)
+    } else if at >= TLB_WRAM7 {
+        store(mut m.wram7, (at & 0xFFFFu32 & al).to_u64(), size, val)
+    } else {
+        store(mut m.swram, (at & 0x7FFFu32 & al).to_u64(), size, val)
+    }
+}
+

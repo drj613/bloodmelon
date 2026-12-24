@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The slow paths it stands in for are ported from melonDS (CP15.cpp, NDS.cpp).
+// Copyright 2016-2026 melonDS team.
+
+/// A direct-mapped translation cache for data accesses: one lookup gives where a 4 KiB page
+/// of plain memory is and what an access to it costs. Four tables, reads and writes for each
+/// CPU. An entry is [key, base, times, unused]; the key holds the page, a valid bit and, for
+/// the ARM9, the protection mode, so a mode change needs no flush. Anything else that
+/// changes a mapping, a permission or a time drops every entry.
+///
+/// A page is left out, and takes the original path every time, when it is not plain memory
+/// for that CPU and direction, when the protection unit refuses, or (ARM7) below 0x4000,
+/// where what is read depends on PC. A page that must see every write (a watchpoint,
+/// decoded code) is left out the same way, in `tlb_fill9` and `tlb_fill7`.
+namespace cpu;
+
+pub const TLB_MASK: u32 = {MASK}
+
+{WHERE}pub const TLB_NONE: u32 = 0xFFFF_FFFF
+
+/// Drops every entry. A zero key never matches: a real key has bit 0 set.
+@overflow(wrap)
+@inline(never)
+pub fn tlb_flush(mut m: Mem) {
+    for i in 0u64..{ENTRIES}u64 {
+        let s: u64 = i * 4u64
+        m.tlb9r[s] = 0u32
+        m.tlb9w[s] = 0u32
+        m.tlb7r[s] = 0u32
+        m.tlb7w[s] = 0u32
+    }
+}
+
+fn tlb_slot(addr: u32) -> u64 { ((addr >> 10u32) & TLB_MASK).to_u64() }
+
+fn tlb_key9(c: Cpu, addr: u32) -> u32 {
+    (addr & 0xFFFF_F000u32) | (if c.user_map { 3u32 } else { 1u32 })
+}
+
+fn tlb_key7(addr: u32) -> u32 { (addr & 0xFFFF_F000u32) | 1u32 }
+
+@overflow(wrap)
+fn tlb_base9(m: Mem, page: u32) -> u32 {
+    if page < m.itcm_size {
+        // an ITCM smaller than a page ends inside page 0
+        if m.itcm_size - page < 0x1000u32 { return TLB_NONE }
+        return TLB_ITCM | (page & 0x7000u32)
+    }
+    if (page & m.dtcm_mask) == m.dtcm_base { return TLB_DTCM | (page & 0x3000u32) }
+    let top: u32 = page >> 24u32
+    if top == 2u32 { return page & 0x3F_F000u32 }
+    if top == 3u32 && m.sw9_on {
+        return TLB_SWRAM | (m.sw9_base.to_u32() + (page & m.sw9_mask & 0xFFFF_F000u32))
+    }
+    TLB_NONE
+}
+
+@overflow(wrap)
+fn tlb_base7(m: Mem, page: u32) -> u32 {
+    if page < 0x4000u32 { return TLB_NONE }
+    let top: u32 = page >> 24u32
+    if top == 2u32 { return page & 0x3F_F000u32 }
+    if top == 3u32 {
+        if (page & 0x0080_0000u32) == 0u32 && m.sw7_on {
+            return TLB_SWRAM | (m.sw7_base.to_u32() + (page & m.sw7_mask & 0xFFFF_F000u32))
+        }
+        return TLB_WRAM7 | (page & 0xF000u32)
+    }
+    TLB_NONE
+}
+
+/// Puts the page of `addr` in the ARM9's read or write table, if it may be there.
+@overflow(wrap)
+@inline
+pub fn tlb_fill9(c: Cpu, mut m: Mem, addr: u32, write: bool) {
+    let page: u32 = addr & 0xFFFF_F000u32
+    if (pu_bits(c, m, page) & (if write { 2u8 } else { 1u8 })) == 0u8 { return }
+    let base: u32 = tlb_base9(m, page)
+    if base == TLB_NONE { return }
+    let times: u32 = 0x01_0101u32
+    if !tlb_is_tcm(base) {
+        let at: u64 = (page >> 12u32).to_u64() * 4u64
+        times = m.mt9[at + 1u64].to_u32() | (m.mt9[at + 2u64].to_u32() << 8u32)
+            | (m.mt9[at + 3u64].to_u32() << 16u32)
+    }
+    let s: u64 = tlb_slot(page)
+    if write {
+        m.tlb9w[s] = tlb_key9(c, page)
+        m.tlb9w[s + 1u64] = base
+        m.tlb9w[s + 2u64] = times
+    } else {
+        m.tlb9r[s] = tlb_key9(c, page)
+        m.tlb9r[s + 1u64] = base
+        m.tlb9r[s + 2u64] = times
+    }
+}
+
+@overflow(wrap)
+@inline
+pub fn tlb_fill7(mut m: Mem, addr: u32, write: bool) {
+    let page: u32 = addr & 0xFFFF_F000u32
+    let base: u32 = tlb_base7(m, page)
+    if base == TLB_NONE { return }
+    let at: u64 = (page >> 15u32).to_u64() * 4u64
+    let times: u32 = m.t7[at].to_u32() | (m.t7[at + 2u64].to_u32() << 8u32)
+        | (m.t7[at + 3u64].to_u32() << 16u32)
+    let s: u64 = tlb_slot(page)
+    if write {
+        m.tlb7w[s] = tlb_key7(page)
+        m.tlb7w[s + 1u64] = base
+        m.tlb7w[s + 2u64] = times
+    } else {
+        m.tlb7r[s] = tlb_key7(page)
+        m.tlb7r[s + 1u64] = base
+        m.tlb7r[s + 2u64] = times
+    }
+}
+
+{ACCESS}// A miss fills the table and then takes the original path, so the first access to a page
+// behaves exactly as it did. Each is one call in tail position, which keeps the handler
+// that hits from saving registers for it.
+
+@overflow(wrap)
+@cold
+fn data_read_miss(mut c: Cpu, mut m: Mem, addr: u32, size: u32) -> u64 {
+    if c.num == 0u32 { tlb_fill9(c, mut m, addr, false) } else { tlb_fill7(mut m, addr, false) }
+    data_read_slow(mut c, mut m, addr, size)
+}
+
+@overflow(wrap)
+@cold
+fn data_write_miss(mut c: Cpu, mut m: Mem, addr: u32, size: u32, val: u32) {
+    if c.num == 0u32 { tlb_fill9(c, mut m, addr, true) } else { tlb_fill7(mut m, addr, true) }
+    data_write_slow(mut c, mut m, addr, size, val)
+}
+
+@overflow(wrap)
+@cold
+fn read32s_miss(mut c: Cpu, mut m: Mem, addr: u32) -> u32 {
+    if c.num == 0u32 { tlb_fill9(c, mut m, addr, false) } else { tlb_fill7(mut m, addr, false) }
+    read32s_slow(mut c, mut m, addr)
+}
+
+@overflow(wrap)
+@cold
+fn write32s_miss(mut c: Cpu, mut m: Mem, addr: u32, val: u32) {
+    if c.num == 0u32 { tlb_fill9(c, mut m, addr, true) } else { tlb_fill7(mut m, addr, true) }
+    write32s_slow(mut c, mut m, addr, val)
+}
+
+@overflow(wrap)
+@inline
+fn data_read(mut c: Cpu, mut m: Mem, target: u32, size: u32) -> u64 {
+    let addr: u32 = target
+    let s: u64 = tlb_slot(addr)
+    let sh: u32 = if size == 4u32 { 8u32 } else { 0u32 }
+    if c.num == 0u32 {
+        if m.tlb9r[s] == tlb_key9(c, addr) {
+            c.data_region = addr
+            c.data_cycles = ((m.tlb9r[s + 2u64] >> sh) & 0xFFu32).to_i32()
+            return tlb_load9(m, m.tlb9r[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size).to_u64()
+        }
+    } else {
+        if m.tlb7r[s] == tlb_key7(addr) {
+            c.data_region = addr & ~(size - 1u32)
+            c.data_cycles = ((m.tlb7r[s + 2u64] >> sh) & 0xFFu32).to_i32()
+            return tlb_load7(m, m.tlb7r[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size).to_u64()
+        }
+    }
+    data_read_miss(mut c, mut m, addr, size)
+}
+
+@overflow(wrap)
+pub fn read32s(mut c: Cpu, mut m: Mem, target: u32) -> u32 {
+    let addr: u32 = target & ~3u32
+    let s: u64 = tlb_slot(addr)
+    if c.num == 0u32 {
+        if m.tlb9r[s] == tlb_key9(c, addr) {
+            c.data_cycles += (m.tlb9r[s + 2u64] >> 16u32).to_i32()
+            return tlb_load9(m, m.tlb9r[s + 1u64] + (addr & 0xFFFu32), 4u32)
+        }
+    } else {
+        if m.tlb7r[s] == tlb_key7(addr) {
+            c.data_cycles += (m.tlb7r[s + 2u64] >> 16u32).to_i32()
+            return tlb_load7(m, m.tlb7r[s + 1u64] + (addr & 0xFFFu32), 4u32)
+        }
+    }
+    read32s_miss(mut c, mut m, addr)
+}
+
+@overflow(wrap)
+@inline
+fn data_write(mut c: Cpu, mut m: Mem, target: u32, size: u32, val: u32) {
+    let addr: u32 = target
+    let s: u64 = tlb_slot(addr)
+    let sh: u32 = if size == 4u32 { 8u32 } else { 0u32 }
+    if c.num == 0u32 {
+        if m.tlb9w[s] == tlb_key9(c, addr) {
+            c.data_region = addr
+            c.data_cycles = ((m.tlb9w[s + 2u64] >> sh) & 0xFFu32).to_i32()
+            tlb_store9(mut m, m.tlb9w[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size, val)
+            return
+        }
+    } else {
+        if m.tlb7w[s] == tlb_key7(addr) {
+            c.data_region = addr & ~(size - 1u32)
+            c.data_cycles = ((m.tlb7w[s + 2u64] >> sh) & 0xFFu32).to_i32()
+            tlb_store7(mut m, m.tlb7w[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32)), size, val)
+            return
+        }
+    }
+    data_write_miss(mut c, mut m, addr, size, val)
+}
+
+@overflow(wrap)
+pub fn write32s(mut c: Cpu, mut m: Mem, target: u32, val: u32) {
+    let addr: u32 = target & ~3u32
+    let s: u64 = tlb_slot(addr)
+    if c.num == 0u32 {
+        if m.tlb9w[s] == tlb_key9(c, addr) {
+            c.data_cycles += (m.tlb9w[s + 2u64] >> 16u32).to_i32()
+            tlb_store9(mut m, m.tlb9w[s + 1u64] + (addr & 0xFFFu32), 4u32, val)
+            return
+        }
+    } else {
+        if m.tlb7w[s] == tlb_key7(addr) {
+            c.data_cycles += (m.tlb7w[s + 2u64] >> 16u32).to_i32()
+            tlb_store7(mut m, m.tlb7w[s + 1u64] + (addr & 0xFFFu32), 4u32, val)
+            return
+        }
+    }
+    write32s_miss(mut c, mut m, addr, val)
+}

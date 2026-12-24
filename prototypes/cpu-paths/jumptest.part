@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The changed `jump9` and `jump7` against copies of the originals: random targets from
+/// random places, across mapping and permission changes.
+namespace cpu;
+
+@overflow(wrap)
+fn jumper(num: u32, user: bool, m: Mem, from: u32, thumb: bool) -> Cpu {
+    let c: Cpu = blank(num, user)
+    c.tag = if user { 3u32 } else { 1u32 }
+    if thumb { c.cpsr |= FLAG_T }
+    c.r[15u64] = from
+    if num == 0u32 {
+        setup_code_mem(mut c, m, from)
+        c.region_code_cycles = m.mt9[(from >> 12u32).to_u64() * 4u64].to_u32().to_i32()
+    }
+    c
+}
+
+@overflow(wrap)
+fn landed(c: Cpu) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    for v in [c.r[15u64], c.r[14u64], c.next0, c.next1, c.cycles.to_u32(), c.code_cycles.to_u32(), c.cpsr,
+              c.raised, c.region_code_cycles.to_u32(), c.code_kind, c.code_mask, c.code_base.to_u32(),
+              c.code_region] {
+        h = (h ^ v.to_u64()) * 0x100_0000_01B3u64
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn jumptest(seed: u64, mut c9: Cpu, mut m: Mem, count: u64) -> u8 needs { std.sys.Stdio } {
+    let s: u64 = seed ^ 0x7777u64
+    let user: bool = false
+    let near: u32 = PAGES[5]
+    let refused: u64 = 0u64
+    for i in 0u64..count {
+        let r: u32 = draw(mut s)
+        if r % 300u32 == 0u32 { disturb(mut c9, mut m, mut s) }
+        if r % 61u32 == 1u32 { near = PAGES[((r >> 8u32) % 24u32).to_u64()] }
+        if r % 97u32 == 2u32 { user = !user }
+        let pick: u32 = draw(mut s)
+        let num: u32 = pick & 1u32
+        let u: bool = num == 0u32 && user
+        // often the last words of a cache line, and any alignment
+        let off: u32 = if (pick & 6u32) == 0u32 { 0x1Cu32 + ((pick >> 3u32) & 7u32) } else { (pick >> 3u32) & 0xFFFu32 }
+        let to: u32 = (if (pick & 0x8000u32) == 0u32 { near } else { PAGES[((pick >> 16u32) % 24u32).to_u64()] }) + off
+        let from: u32 = if (pick & 0x20_0000u32) == 0u32 { near + 0x100u32 } else { PAGES[((pick >> 24u32) % 24u32).to_u64()] }
+        let thumb: bool = (pick & 0x40_0000u32) != 0u32
+        let a: Cpu = jumper(num, u, m, from, thumb)
+        let b: Cpu = jumper(num, u, m, from, thumb)
+        if num == 0u32 {
+            jump9(mut a, mut m, to, false)
+            jump9_plain(mut b, mut m, to, false)
+        } else {
+            jump7(mut a, mut m, to, false)
+            jump7_plain(mut b, mut m, to, false)
+        }
+        if (b.raised & RAISED_PREFETCH_ABORT) != 0u32 { refused += 1u64 }
+        if landed(a) != landed(b) {
+            std.sys.Stdio.eprintln("jumptest: seed $seed differs at $i: cpu $num from $from to $to user $u")
+            return 1u8
+        }
+    }
+    std.sys.Stdio.eprintln("jumptest: seed $seed: $count jumps, $refused refused, all agree")
+    0u8
+}
