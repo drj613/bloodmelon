@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: CmdNumParams, ExecuteCommand).
+// Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+/// The FIFO entries a command with parameters takes. 0 for a command without any and
+/// for an undefined command.
+pub fn param_count(command: u32) -> u32 {
+    match command {
+        0x10 | 0x12 | 0x13 | 0x14 => 1,
+        0x16 | 0x18 => 16,
+        0x17 | 0x19 => 12,
+        0x1A => 9,
+        0x1B | 0x1C => 3,
+        0x20 | 0x21 | 0x22 | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2A | 0x2B => 1,
+        0x23 => 2,
+        0x30 | 0x31 | 0x32 | 0x33 => 1,
+        0x34 => 32,
+        0x40 | 0x50 | 0x60 | 0x72 => 1,
+        0x70 => 3,
+        0x71 => 2,
+        _ => 0,
+    }
+}
+
+/// Executes one FIFO entry. A command with more than one parameter takes one call a
+/// parameter and runs on the last.
+@overflow(wrap)
+pub fn Geometry.execute(mut g: Geometry, mut ram: render3d.PolygonRam, command: u32, param: u32) {
+    let required: u32 = param_count(command)
+    if required <= 1 {
+        match command {
+            0x10 => {
+                g.delayed4()
+                g.matrix_mode = param & 3
+            }
+            0x11 => { g.push_matrix() }
+            0x12 => { g.pop_matrix(param) }
+            0x13 => { g.store_matrix(param) }
+            0x14 => { g.restore_matrix(param) }
+            0x15 => { g.identity_matrix() }
+            0x20 => {
+                g.delayed6()
+                g.vertex_color = rgb5(param)
+            }
+            0x21 => { g.set_normal(param) }
+            0x22 => { g.texcoord(param) }
+            0x24 => {
+                g.vertex_delay()
+                g.cur_vertex[0] = ((param & 0x3FF) << 6).to_u16().to_i16()
+                g.cur_vertex[1] = ((param & 0xFFC00) >> 4).to_u16().to_i16()
+                g.cur_vertex[2] = ((param & 0x3FF0_0000) >> 14).to_u16().to_i16()
+                submit_vertex(mut g, mut ram)
+            }
+            0x25 => {
+                g.vertex_delay()
+                g.cur_vertex[0] = low_half(param)
+                g.cur_vertex[1] = high_half(param)
+                submit_vertex(mut g, mut ram)
+            }
+            0x26 => {
+                g.vertex_delay()
+                g.cur_vertex[0] = low_half(param)
+                g.cur_vertex[2] = high_half(param)
+                submit_vertex(mut g, mut ram)
+            }
+            0x27 => {
+                g.vertex_delay()
+                g.cur_vertex[1] = low_half(param)
+                g.cur_vertex[2] = high_half(param)
+                submit_vertex(mut g, mut ram)
+            }
+            0x28 => {
+                g.vertex_delay()
+                let d: [i16; 3] = signed10(param)
+                for i in 0u64..3 { g.cur_vertex[i] += d[i] }
+                submit_vertex(mut g, mut ram)
+            }
+            0x29 => {
+                g.delayed8()
+                g.polygon_attr = param
+            }
+            0x2A => {
+                g.delayed8()
+                g.tex_param = param
+            }
+            0x2B => {
+                g.delayed8()
+                g.tex_palette = param & 0x1FFF
+            }
+            0x30 => { g.diffuse_ambient(param) }
+            0x31 => { g.specular_emission(param) }
+            0x32 => { g.light_vector(param) }
+            0x33 => { g.set_light_color(param) }
+            0x40 => { g.begin_polygons(param) }
+            // END_VTXS does nothing but take its time
+            0x41 => { g.delayed8() }
+            0x50 => { g.swap_buffers(param) }
+            0x60 => { g.set_viewport(param) }
+            0x72 => {
+                g.delayed6()
+                g.num_test -= 1
+                g.vec_test(param)
+            }
+            _ => { g.delayed4() }
+        }
+        return
+    }
+
+    g.exec_params[g.exec_param_count] = param
+    g.exec_param_count += 1
+    // the delay of the command is charged on its first entry
+    if g.exec_param_count == 1 {
+        match command {
+            0x23 => { g.vertex_delay() }
+            0x34 | 0x71 => { g.delayed8() }
+            0x70 => { g.stall_polygon_pipeline(10 + 1, 0) }
+            _ => { g.delayed4() }
+        }
+        return
+    }
+    g.add_cycles(1)
+    if g.exec_param_count < required { return }
+    g.exec_param_count = 0
+    match command {
+        0x16 => { g.load_matrix4x4() }
+        0x17 => { g.load_matrix4x3() }
+        0x18 => { g.multiply_matrix4x4() }
+        0x19 => { g.multiply_matrix4x3() }
+        0x1A => { g.multiply_matrix3x3() }
+        0x1B => { g.scale_matrix() }
+        0x1C => { g.translate_matrix() }
+        0x23 => {
+            g.full_vertex_position()
+            submit_vertex(mut g, mut ram)
+        }
+        0x34 => { g.load_shininess_table() }
+        0x71 => {
+            g.num_test -= 2
+            g.full_vertex_position()
+            g.pos_test()
+        }
+        // the only other command with more than one parameter is BOX_TEST
+        _ => {
+            g.num_test -= 3
+            g.box_test()
+        }
+    }
+}
+
+/// `SWAP_BUFFERS`: the engine then waits for VBlank, which the caller sees in
+/// `flush_request`.
+fn Geometry.swap_buffers(mut g: Geometry, param: u32) {
+    g.delayed4()
+    g.flush_request = 1
+    g.flush_attributes = param & 3
+    g.cycle_count = 325
+    g.vertex_pipeline = 0
+    g.normal_pipeline = 0
+    g.polygon_pipeline = 0
+    g.vertex_slot_counter = 0
+    g.vertex_slots_free = 1
+}
+
+/// `VIEWPORT`. Y counts up from the bottom of the screen.
+@overflow(wrap)
+fn Geometry.set_viewport(mut g: Geometry, param: u32) {
+    g.delayed8()
+    let x0: u32 = param & 0xFF
+    let y0: u32 = (191u32 - ((param >> 8) & 0xFF)) & 0xFF
+    let x1: u32 = (param >> 16) & 0xFF
+    let y1: u32 = (191u32 - (param >> 24)) & 0xFF
+    g.viewport = [x0, y0, x1, y1, (x1 - x0 + 1) & 0x1FF, (y0 - y1 + 1) & 0xFF]
+}
+
+/// The halves of a parameter as two signed 16-bit coordinates.
+fn low_half(param: u32) -> i16 { param.to_u16().to_i16() }
+
+fn high_half(param: u32) -> i16 { (param >> 16).to_u16().to_i16() }
+
+/// Three signed 10-bit fields, at bits 0, 10 and 20.
+@overflow(wrap)
+fn signed10(param: u32) -> [i16; 3] {
+    [((param & 0x3FF) << 6).to_u16().to_i16() >> 6,
+     ((param & 0xFFC00) >> 4).to_u16().to_i16() >> 6,
+     ((param & 0x3FF0_0000) >> 14).to_u16().to_i16() >> 6]
+}
+
+/// Three 5-bit channels, at bits 0, 5 and 10.
+fn rgb5(param: u32) -> [u8; 3] {
+    [(param & 0x1F).to_u8(), ((param >> 5) & 0x1F).to_u8(), ((param >> 10) & 0x1F).to_u8()]
+}

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.h: VertexPipeline*; GPU3D.cpp: AddCycles, NextVertexSlot,
+// StallPolygonPipeline, FinishWork). Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+// The vertex, normal and polygon pipelines run beside the command stream. A command
+// waits until the ones it cannot overlap are done.
+
+/// Passes `n` cycles.
+@overflow(wrap)
+fn Geometry.add_cycles(mut g: Geometry, n: i32) {
+    g.cycle_count += n
+    if g.vertex_pipeline > 0 {
+        g.vertex_pipeline = if g.vertex_pipeline > n { g.vertex_pipeline - n } else { 0 }
+    }
+    if g.polygon_pipeline > 0 {
+        if g.polygon_pipeline > n {
+            g.polygon_pipeline -= n
+            g.vertex_slot_counter += n
+            // a vertex slot is 9 cycles
+            while g.vertex_slot_counter > 9 {
+                g.vertex_slot_counter -= 9
+                g.vertex_slots_free >>= 1
+            }
+        } else {
+            g.polygon_pipeline = 0
+            g.vertex_slot_counter = 0
+            g.vertex_slots_free = 1
+        }
+    }
+}
+
+/// Passes cycles until the polygon pipeline leaves a slot for a vertex. Runs only while
+/// the pipeline holds the slots, so `polygon_pipeline` is above 0.
+@overflow(wrap)
+fn Geometry.next_vertex_slot(mut g: Geometry) {
+    let n: i32 = 9 - g.vertex_slot_counter + 1
+    loop {
+        g.cycle_count += n
+        if g.vertex_pipeline > 0 {
+            g.vertex_pipeline = if g.vertex_pipeline > n { g.vertex_pipeline - n } else { 0 }
+        }
+        if g.polygon_pipeline <= n {
+            g.polygon_pipeline = 0
+            g.vertex_slot_counter = 0
+            g.vertex_slots_free = 1
+            break
+        }
+        g.polygon_pipeline -= n
+        g.vertex_slot_counter = 1
+        g.vertex_slots_free >>= 1
+        if g.vertex_slots_free & 1 != 0 {
+            g.vertex_slots_free &= ~1u32
+            break
+        }
+        n = 9
+    }
+}
+
+/// The wait of a command that needs the polygon pipeline empty: `delay` cycles after it,
+/// or with an empty one, up to `after_vertex` cycles into the vertex pipeline.
+@overflow(wrap)
+fn Geometry.stall_polygon_pipeline(mut g: Geometry, delay: i32, after_vertex: i32) {
+    if g.polygon_pipeline > 0 {
+        g.cycle_count += g.polygon_pipeline + delay
+        g.vertex_pipeline = 0
+        g.normal_pipeline = 0
+        g.polygon_pipeline = 0
+        g.vertex_slot_counter = 0
+        g.vertex_slots_free = 1
+    } else if g.vertex_pipeline > after_vertex {
+        g.add_cycles(g.vertex_pipeline - after_vertex + 1)
+    } else {
+        g.add_cycles(g.normal_pipeline + 1)
+    }
+}
+
+/// The delay of commands 0x23 to 0x28.
+fn Geometry.vertex_delay(mut g: Geometry) {
+    if g.vertex_slots_free & 1 == 0 { g.next_vertex_slot() } else { g.add_cycles(1) }
+    g.normal_pipeline = 0
+}
+
+/// The delay of commands that can start 6 cycles after a vertex: 0x20, 0x30, 0x31, 0x72.
+@overflow(wrap)
+fn Geometry.delayed6(mut g: Geometry) {
+    if g.vertex_pipeline > 2 {
+        g.add_cycles(g.vertex_pipeline - 2 + 1)
+    } else {
+        g.add_cycles(g.normal_pipeline + 1)
+    }
+    g.normal_pipeline = 0
+}
+
+/// The delay of commands that can start 8 cycles after a vertex: 0x29, 0x2A, 0x2B, 0x33,
+/// 0x34, 0x41, 0x60, 0x71.
+@overflow(wrap)
+fn Geometry.delayed8(mut g: Geometry) {
+    if g.vertex_pipeline > 0 {
+        g.add_cycles(g.vertex_pipeline + 1)
+    } else {
+        g.add_cycles(g.normal_pipeline + 1)
+    }
+    g.normal_pipeline = 0
+}
+
+/// The delay of every other command, which can start 4 cycles after a vertex.
+@overflow(wrap)
+fn Geometry.delayed4(mut g: Geometry) {
+    g.add_cycles(g.normal_pipeline + 1)
+    g.normal_pipeline = 0
+}
+
+/// What the caller does when the FIFO runs dry: `cycles` pass with no command, and
+/// `GXSTAT` bit 27 (busy) drops once the pipelines are empty.
+@overflow(wrap)
+pub fn Geometry.finish_work(mut g: Geometry, cycles: i32) {
+    g.add_cycles(cycles)
+    if g.normal_pipeline != 0 {
+        g.normal_pipeline -= if cycles < g.normal_pipeline { cycles } else { g.normal_pipeline }
+    }
+    g.cycle_count = 0
+    if g.vertex_pipeline != 0 || g.normal_pipeline != 0 || g.polygon_pipeline != 0 { return }
+    g.gx_stat &= ~(1u32 << 27)
+}

@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: VBlank, YSort). Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+/// The geometry part of VBlank, which the caller runs while the geometry engine is
+/// powered. After a `SWAP_BUFFERS` it puts the bank's polygons in drawing order into the
+/// render list, if rendering is powered, and switches to the other bank. The caller
+/// latches the render registers.
+pub fn Geometry.vblank(mut g: Geometry, mut ram: render3d.PolygonRam, rendering: bool) {
+    if g.flush_request == 0 { return }
+    if rendering {
+        if g.num_polygons != 0 { order_polygons(g, mut ram) }
+        ram.render_count = g.num_polygons
+    }
+    g.cur_ram_bank = if g.cur_ram_bank == 0 { 1u32 } else { 0u32 }
+    g.num_vertices = 0
+    g.num_polygons = 0
+    g.num_opaque_polygons = 0
+    g.flush_request = 0
+}
+
+/// Opaque polygons first, then translucent ones, each in the order submitted. Then a
+/// stable sort by `sort_key`: of all of them, or with `SWAP_BUFFERS` bit 0 (manual order)
+/// of the opaque ones only.
+@overflow(wrap)
+fn order_polygons(g: Geometry, mut ram: render3d.PolygonRam) {
+    let base: u64 = g.cur_ram_bank.to_u64() * 2048
+    let n: u64 = g.num_polygons.to_u64()
+    let opaque: u64 = 0
+    let translucent: u64 = g.num_opaque_polygons.to_u64()
+    for i in 0u64..n {
+        if ram.polygons[base + i].translucent {
+            ram.render_list[translucent] = (base + i).to_u16()
+            translucent += 1
+        } else {
+            ram.render_list[opaque] = (base + i).to_u16()
+            opaque += 1
+        }
+    }
+    let sorted: u64 = if g.flush_attributes & 1 != 0 { g.num_opaque_polygons.to_u64() } else { n }
+    // the place in the list in the low bits keeps the sort stable
+    let keys: [u64; 2048] = [0u64; 2048]
+    for i in 0u64..sorted {
+        let at: u64 = ram.render_list[i].to_u64()
+        keys[i] = (ram.polygons[at].sort_key.to_u64() << 32) | (i << 16) | at
+    }
+    std.slice.sort_unstable(mut keys[0u64..sorted])
+    for i in 0u64..sorted { ram.render_list[i] = (keys[i] & 0xFFFF).to_u16() }
+}

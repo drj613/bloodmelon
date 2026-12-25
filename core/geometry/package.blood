@@ -1,0 +1,4 @@
+Package {
+    name: "geometry"
+    deps: [Dep { name: "render3d", source: .Path { path: "../render3d" } }]
+}

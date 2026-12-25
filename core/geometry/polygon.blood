@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: SubmitPolygon, ClipCoordsEqual).
+// Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+/// Culls, clips and stores the polygon in `temp_vertices`.
+@overflow(wrap)
+fn submit_polygon(mut g: Geometry, mut ram: render3d.PolygonRam) {
+    let corners: u64 = if g.polygon_mode & 1 != 0 { 4u64 } else { 3u64 }
+    // one vertex slot is held until the polygon gets through culling and clipping
+    g.polygon_pipeline = 8
+    g.vertex_slot_counter = 1
+    g.vertex_slots_free = 0b11110
+
+    let facing: i64 = facing_dot(g.temp_vertices)
+    // polygon attribute bit 7 renders front faces, bit 6 back faces
+    if (facing < 0 && g.cur_polygon_attr & 0x80 == 0)
+            || (facing > 0 && g.cur_polygon_attr & 0x40 == 0) {
+        g.last_strip_polygon = NO_POLYGON
+        return
+    }
+
+    // a strip polygon shares two vertices with the one before if that one was not
+    // clipped at them and has as many corners
+    let clipped: [render3d.Vertex; 10] = [render3d.Vertex {}; 10]
+    let shared: [u16; 2] = [0u16; 2]
+    let start: u64 = 0
+    let strip_corners: u64 = 0
+    if g.polygon_mode >= 2 && g.last_strip_polygon != NO_POLYGON {
+        let last: u64 = g.last_strip_polygon.to_u64()
+        let (first, second): (u64, u64) = if g.polygon_mode == 3 {
+            (3u64, 2u64)
+        } else if g.num_consecutive_polygons & 1 != 0 {
+            (2u64, 1u64)
+        } else {
+            (0u64, 2u64)
+        }
+        strip_corners = if g.polygon_mode == 3 { 4u64 } else { 3u64 }
+        if ram.polygons[last].num_vertices.to_u64() == strip_corners {
+            let a: u64 = ram.polygons[last].vertices[first].to_u64()
+            let b: u64 = ram.polygons[last].vertices[second].to_u64()
+            if !ram.vertices[a].clipped && !ram.vertices[b].clipped {
+                shared = [a.to_u16(), b.to_u16()]
+                clipped[0] = ram.vertices[a]
+                clipped[1] = ram.vertices[b]
+                start = 2
+            }
+        }
+    }
+    for i in start..corners { clipped[i] = g.temp_vertices[i] }
+
+    // a triangle with two equal corners is a line (melonDS Type)
+    let line: bool = corners == 3
+        && (same_position(clipped[0], clipped[1]) || same_position(clipped[0], clipped[2])
+            || same_position(clipped[1], clipped[2]))
+
+    let n: u64 = clip_polygon(mut clipped, corners, start, g.cur_polygon_attr, true)
+    if n == 0 {
+        g.last_strip_polygon = NO_POLYGON
+        return
+    }
+    if g.num_polygons >= 2048 || g.num_vertices + n.to_u32() > 6144 {
+        g.last_strip_polygon = NO_POLYGON
+        // DISP3DCNT bit 13: polygon or vertex RAM overflow
+        g.disp_cnt |= 1u32 << 13
+        return
+    }
+    for i in start..n { to_screen(g.viewport, mut clipped[i]) }
+
+    // polygon attribute bit 13 keeps polygons that cover one dot and lie behind
+    // DISP_1DOT_DEPTH
+    if g.cur_polygon_attr & (1u32 << 13) == 0 && one_dot_behind(clipped, n, g.zero_dot_limit) {
+        g.last_strip_polygon = NO_POLYGON
+        return
+    }
+
+    let strip: bool = g.polygon_mode & 2 != 0
+    if n == 4 {
+        g.polygon_pipeline = 35
+        g.vertex_slots_free = if strip { 0b11100u32 } else { 0b11110u32 }
+    } else {
+        g.polygon_pipeline = 26
+        g.vertex_slots_free = if strip { 0b1000u32 } else { 0b1110u32 }
+    }
+    g.vertex_slot_counter = 1
+
+    let bank: u64 = g.cur_ram_bank.to_u64()
+    let slot: u64 = bank * 2048 + g.num_polygons.to_u64()
+    g.num_polygons += 1
+    let attr: u32 = g.cur_polygon_attr
+    let format: u32 = (g.tex_param >> 26) & 7
+    let alpha: u32 = (attr >> 16) & 0x1F
+    let translucent: bool = format == 1 || format == 6 || (alpha > 0 && alpha < 31)
+    let shadow_mask: bool = attr & 0x3F00_0030 == 0x30
+    ram.polygons[slot].num_vertices = 0
+    ram.polygons[slot].attr = attr
+    ram.polygons[slot].tex_param = g.tex_param
+    ram.polygons[slot].tex_palette = g.tex_palette
+    ram.polygons[slot].degenerate = false
+    ram.polygons[slot].facing_view = facing <= 0
+    ram.polygons[slot].translucent = translucent
+    ram.polygons[slot].is_shadow_mask = shadow_mask
+    ram.polygons[slot].is_shadow = attr & 0x30 == 0x30 && !shadow_mask
+    ram.polygons[slot].kind = if line { 1u32 } else { 0u32 }
+    if !translucent { g.num_opaque_polygons += 1 }
+
+    let base: u64 = bank * 6144
+    if start > 0 {
+        if n == strip_corners {
+            ram.polygons[slot].vertices[0] = shared[0]
+            ram.polygons[slot].vertices[1] = shared[1]
+        } else {
+            // the shared vertices are copied when the polygon gained or lost corners
+            let first: render3d.Vertex = ram.vertices[shared[0].to_u64()]
+            let second: render3d.Vertex = ram.vertices[shared[1].to_u64()]
+            let at: u64 = base + g.num_vertices.to_u64()
+            ram.vertices[at] = first
+            ram.vertices[at + 1] = second
+            ram.polygons[slot].vertices[0] = at.to_u16()
+            ram.polygons[slot].vertices[1] = (at + 1).to_u16()
+            g.num_vertices += 2
+        }
+        ram.polygons[slot].num_vertices = 2
+    }
+    for i in start..n {
+        let at: u64 = base + g.num_vertices.to_u64()
+        ram.vertices[at] = clipped[i]
+        for c in 0u64..3 {
+            // 5-bit colour widened to 9 bits
+            let level: i32 = clipped[i].color[c] >> 12
+            ram.vertices[at].final_color[c] = if level != 0 { (level << 4) + 0xF } else { 0 }
+        }
+        ram.polygons[slot].vertices[i] = at.to_u16()
+        ram.polygons[slot].num_vertices += 1
+        g.num_vertices += 1
+    }
+
+    finish_polygon(mut ram, slot, n, g.flush_attributes)
+    g.last_strip_polygon = if g.polygon_mode >= 2 { slot.to_u32() } else { NO_POLYGON }
+}
+
+/// The dot product of the view vector with the normal of the first three corners, in clip
+/// space without z: below 0 a front face.
+@overflow(wrap)
+fn facing_dot(v: [render3d.Vertex; 4]) -> i64 {
+    let ax: i64 = (v[0].position[0] - v[1].position[0]).to_i64()
+    let ay: i64 = (v[0].position[1] - v[1].position[1]).to_i64()
+    let aw: i64 = (v[0].position[3] - v[1].position[3]).to_i64()
+    let bx: i64 = (v[2].position[0] - v[1].position[0]).to_i64()
+    let by: i64 = (v[2].position[1] - v[1].position[1]).to_i64()
+    let bw: i64 = (v[2].position[3] - v[1].position[3]).to_i64()
+    let x: i64 = ay * bw - aw * by
+    let y: i64 = aw * bx - ax * bw
+    let z: i64 = ax * by - ay * bx
+    // shifted down until each component fits 32 bits
+    while ((x >> 31) ^ (x >> 63)) != 0 || ((y >> 31) ^ (y >> 63)) != 0
+            || ((z >> 31) ^ (z >> 63)) != 0 {
+        x >>= 4
+        y >>= 4
+        z >>= 4
+    }
+    v[1].position[0].to_i64() * x + v[1].position[1].to_i64() * y + v[1].position[3].to_i64() * z
+}
+
+fn same_position(a: render3d.Vertex, b: render3d.Vertex) -> bool {
+    a.position[0] == b.position[0] && a.position[1] == b.position[1]
+        && a.position[2] == b.position[2] && a.position[3] == b.position[3]
+}
+
+/// The viewport transform. It also cuts w to 24 bits. The console divides with 32 bits,
+/// so a w above 0xFFFF loses its low bit.
+@overflow(wrap)
+fn to_screen(viewport: [u32; 6], mut v: render3d.Vertex) {
+    v.position[3] &= 0x00FF_FFFF
+    let w: u32 = v.position[3].to_u32()
+    // a polygon with a w of 0 is not drawn
+    if w == 0 {
+        v.final_position = [0i32, 0i32]
+        return
+    }
+    let x: u32 = v.position[0].to_u32() + w
+    let y: u32 = (-v.position[1]).to_u32() + w
+    let cut: u32 = if w > 0xFFFF { 1u32 } else { 0u32 }
+    let den: u32 = (w >> cut) << 1
+    v.final_position[0] = ((((x >> cut) * viewport[4]) / den + viewport[0]) & 0x1FF).to_i32()
+    v.final_position[1] = ((((y >> cut) * viewport[5]) / den + viewport[3]) & 0xFF).to_i32()
+
+    // the same with 4 fraction bits, at full precision
+    let wide: i64 = w.to_i64() << 1
+    let hx: i64 = ((x.to_i64() * viewport[4].to_i64()) << 4) / wide + (viewport[0] << 4).to_i64()
+    let hy: i64 = ((y.to_i64() * viewport[5].to_i64()) << 4) / wide + (viewport[3] << 4).to_i64()
+    v.hires_position[0] = (hx & 0x1FFF).to_i32()
+    v.hires_position[1] = (hy & 0xFFF).to_i32()
+}
+
+/// Whether every corner is on one screen dot and beyond `limit`.
+fn one_dot_behind(v: [render3d.Vertex; 10], n: u64, limit: u32) -> bool {
+    for i in 0u64..n {
+        if v[i].final_position[0] != v[0].final_position[0]
+                || v[i].final_position[1] != v[0].final_position[1]
+                || v[i].position[3].to_u32() <= limit {
+            return false
+        }
+    }
+    true
+}
+
+/// The screen bounds, sort key and normalised depth of a stored polygon.
+@overflow(wrap)
+fn finish_polygon(mut ram: render3d.PolygonRam, slot: u64, n: u64, flush_attributes: u32) {
+    let v_top: u32 = 0
+    let v_bottom: u32 = 0
+    let y_top: i32 = 192
+    let y_bottom: i32 = 0
+    let x_top: i32 = 256
+    let x_bottom: i32 = 0
+    // bits the widest w needs, in steps of 4
+    let size: u32 = 0
+    for i in 0u64..n {
+        let at: u64 = ram.polygons[slot].vertices[i].to_u64()
+        let x: i32 = ram.vertices[at].final_position[0]
+        let y: i32 = ram.vertices[at].final_position[1]
+        if y < y_top {
+            x_top = x
+            y_top = y
+            v_top = i.to_u32()
+        }
+        if y > y_bottom || (y == y_bottom && x > x_bottom) {
+            x_bottom = x
+            y_bottom = y
+            v_bottom = i.to_u32()
+        }
+        let w: u32 = ram.vertices[at].position[3].to_u32()
+        if w == 0 { ram.polygons[slot].degenerate = true }
+        while size < 32 && (w >> size) != 0 { size += 4 }
+    }
+    ram.polygons[slot].v_top = v_top
+    ram.polygons[slot].v_bottom = v_bottom
+    ram.polygons[slot].y_top = y_top
+    ram.polygons[slot].y_bottom = y_bottom
+    ram.polygons[slot].x_top = x_top
+    ram.polygons[slot].x_bottom = x_bottom
+    if y_bottom > 192 { ram.polygons[slot].degenerate = true }
+    let key: u32 = (y_bottom.to_u32() << 8) | y_top.to_u32()
+    ram.polygons[slot].sort_key =
+        if ram.polygons[slot].translucent { key | 0x10000 } else { key }
+    // SWAP_BUFFERS bit 1 selects W buffering
+    let w_buffer: bool = flush_attributes & 2 != 0
+    ram.polygons[slot].w_buffer = w_buffer
+
+    for i in 0u64..n {
+        let at: u64 = ram.polygons[slot].vertices[i].to_u64()
+        let z: i32 = ram.vertices[at].position[2]
+        let full: i32 = ram.vertices[at].position[3]
+        // each polygon's w is shifted to 16 bits
+        let w: i32 =
+            if size < 16 { full << (16 - size).to_i32() } else { full >> (size - 16).to_i32() }
+        let depth: i32 = if w_buffer {
+            if size < 16 { w >> (16 - size).to_i32() } else { w << (size - 16).to_i32() }
+        } else if full != 0 {
+            ((((z.to_i64() * 0x4000) / full.to_i64()) + 0x3FFF) * 0x200).to_i32()
+        } else {
+            0x7FFE00
+        }
+        ram.polygons[slot].final_z[i] =
+            if depth < 0 { 0 } else if depth > 0xFF_FFFF { 0xFF_FFFF } else { depth }
+        ram.polygons[slot].final_w[i] = w
+    }
+}

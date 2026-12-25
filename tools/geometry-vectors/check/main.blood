@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `g3dcheck FILE...` compares core/geometry with vector files: the state after every
+/// command and the polygon and vertex lists at every VBlank. A file stops at its first
+/// difference.
+/// `g3dcheck --bench N FILE...` counts the instructions and cycles of the commands.
+namespace g3dcheck;
+
+/// The engine and its polygon RAM, in one-element vectors to keep them off the stack.
+struct Engine {
+    g: Vec<geometry.Geometry>,
+    ram: Vec<render3d.PolygonRam>,
+}
+
+fn Engine.new() -> Engine {
+    let e: Engine = Engine { g: [geometry.Geometry {}], ram: [render3d.PolygonRam {}] }
+    geometry.mark_unused(mut e.ram[0])
+    e
+}
+
+struct Totals {
+    commands: u64 = 0,
+    vblanks: u64 = 0,
+    bad: u32 = 0,
+}
+
+/// Where a run of one file stands.
+struct Position {
+    at: u64 = 2,
+    record: u64 = 0,
+    kind: u32 = 0,
+    command: u32 = 0,
+    param: u32 = 0,
+}
+
+fn report(path: str, p: Position, what: str, ours: u32, reference: u32)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$path record ${p.record}")?
+    if p.kind == COMMAND {
+        std.sys.Stdio.write_out(" (command ${p.command}, param ${p.param})")?
+    } else {
+        std.sys.Stdio.write_out(" (kind ${p.kind})")?
+    }
+    std.sys.Stdio.write_out(": $what is $ours, reference $reference\n")?
+}
+
+fn counter_name(i: u64) -> str {
+    match i {
+        0 => "cycle count",
+        1 => "vertex pipeline",
+        2 => "normal pipeline",
+        3 => "polygon pipeline",
+        4 => "vertex slot counter",
+        5 => "vertex slots free",
+        6 => "GXSTAT",
+        7 => "vertex count",
+        8 => "polygon count",
+        9 => "opaque polygon count",
+        10 => "RAM bank",
+        _ => "flush request",
+    }
+}
+
+fn group_name(i: u64) -> str {
+    match i {
+        0 => "matrix hash",
+        1 => "stack hash",
+        2 => "attribute hash",
+        3 => "assembly hash",
+        _ => "new vertex and polygon hash",
+    }
+}
+
+/// Compares the 17 words that follow a record that ran the engine.
+@overflow(wrap)
+fn expected(path: str, p: Position, file: Vec<u8>, e: Engine, vertices: u32, polygons: u32) -> bool
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let c: [u32; 12] = counters(e.g[0])
+    for i in 0u64..12 {
+        let want: u32 = word(file, p.at + i)
+        if c[i] != want {
+            report(path, p, counter_name(i), c[i], want)?
+            return false
+        }
+    }
+    let hashes: [u32; 5] = group_hashes(e, vertices, polygons)
+    for i in 0u64..5 {
+        let want: u32 = word(file, p.at + COUNTER_WORDS + i)
+        if hashes[i] != want {
+            report(path, p, group_name(i), hashes[i], want)?
+            return false
+        }
+    }
+    true
+}
+
+/// `vertices` and `polygons` are the counts before the record ran.
+@overflow(wrap)
+fn group_hashes(e: Engine, vertices: u32, polygons: u32) -> [u32; 5] {
+    let m: Hash = Hash {}
+    matrices(mut m, e.g[0])
+    let s: Hash = Hash {}
+    stacks(mut s, e.g[0])
+    let a: Hash = Hash {}
+    attributes(mut a, e.g[0])
+    let b: Hash = Hash {}
+    assembly(mut b, e.g[0])
+    let n: Hash = Hash {}
+    let bank: u64 = e.g[0].cur_ram_bank.to_u64()
+    for i in vertices..e.g[0].num_vertices { vertex(mut n, e.ram[0].vertices[bank * 6144 + i.to_u64()]) }
+    for i in polygons..e.g[0].num_polygons { polygon(mut n, e.ram[0].polygons[bank * 2048 + i.to_u64()]) }
+    [m.h, s.h, a.h, b.h, n.h]
+}
+
+/// Compares the render list and the lists of the bank that VBlank took from the engine,
+/// then the whole state. Moves `p` past them.
+@overflow(wrap)
+fn lists(path: str, mut p: Position, file: Vec<u8>, e: Engine, bank: u64) -> bool
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let render: u32 = word(file, p.at)
+    p.at += 1
+    if e.ram[0].render_count != render {
+        report(path, p, "render count", e.ram[0].render_count, render)?
+        return false
+    }
+    for i in 0u64..render.to_u64() {
+        let ours: u32 = e.ram[0].render_list[i].to_u32()
+        let want: u32 = word(file, p.at + i)
+        if ours != want {
+            report(path, p, "render list entry $i", ours, want)?
+            return false
+        }
+    }
+    p.at += render.to_u64()
+
+    let vertices: u64 = word(file, p.at).to_u64()
+    p.at += 1
+    for i in 0u64..vertices {
+        let w: [u32; 17] = vertex_words(e.ram[0].vertices[bank * 6144 + i])
+        for f in 0u64..17 {
+            let want: u32 = word(file, p.at + f)
+            if w[f] != want {
+                report(path, p, "vertex $i word $f", w[f], want)?
+                return false
+            }
+        }
+        p.at += VERTEX_WORDS
+    }
+
+    let polygons: u64 = word(file, p.at).to_u64()
+    p.at += 1
+    for i in 0u64..polygons {
+        let w: [u32; 48] = polygon_words(e.ram[0].polygons[bank * 2048 + i])
+        for f in 0u64..48 {
+            let want: u32 = word(file, p.at + f)
+            if w[f] != want {
+                report(path, p, "polygon $i word $f", w[f], want)?
+                return false
+            }
+        }
+        p.at += POLYGON_WORDS
+    }
+
+    let ours: u32 = state_hash(e.g[0], e.ram[0])
+    let want: u32 = word(file, p.at)
+    p.at += 1
+    if ours != want {
+        report(path, p, "whole state hash", ours, want)?
+        return false
+    }
+    true
+}
+
+@overflow(wrap)
+fn check_file(mut e: Engine, path: str, file: Vec<u8>, mut totals: Totals) -> bool
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let p: Position = Position {}
+    let words: u64 = file.len() / 4
+    let power_on: bool = false
+    while p.at < words {
+        p.kind = word(file, p.at)
+        p.at += 1
+        p.record += 1
+        match p.kind {
+            POWER_ON => { power_on = true }
+            SNAPSHOT => {
+                let n: u64 = word(file, p.at).to_u64()
+                p.at += 1
+                if n != STATE_WORDS {
+                    report(path, p, "snapshot length", STATE_WORDS.to_u32(), n.to_u32())?
+                    return false
+                }
+                if power_on {
+                    let fresh: Engine = Engine.new()
+                    let ours: u32 = state_hash(fresh.g[0], fresh.ram[0])
+                    load_state(file, p.at, mut e.g[0], mut e.ram[0])
+                    let want: u32 = state_hash(e.g[0], e.ram[0])
+                    if ours != want {
+                        report(path, p, "power-on state hash", ours, want)?
+                        return false
+                    }
+                } else {
+                    load_state(file, p.at, mut e.g[0], mut e.ram[0])
+                }
+                p.at += n
+            }
+            POKE => {
+                poke(mut e, word(file, p.at), word(file, p.at + 1))
+                p.at += 2
+            }
+            COMMAND | FINISH_WORK | CLIP_READ => {
+                let vertices: u32 = e.g[0].num_vertices
+                let polygons: u32 = e.g[0].num_polygons
+                if p.kind == COMMAND {
+                    p.command = word(file, p.at)
+                    p.param = word(file, p.at + 1)
+                    p.at += 2
+                    e.g[0].execute(mut e.ram[0], p.command, p.param)
+                    totals.commands += 1
+                } else if p.kind == FINISH_WORK {
+                    let cycles: i32 = word(file, p.at).to_i32()
+                    p.at += 1
+                    e.g[0].finish_work(cycles)
+                } else {
+                    e.g[0].update_clip_matrix()
+                }
+                if !expected(path, p, file, e, vertices, polygons)? { return false }
+                p.at += EXPECTED_WORDS
+            }
+            VBLANK => {
+                let rendering: bool = word(file, p.at) != 0
+                p.at += 1
+                let bank: u64 = e.g[0].cur_ram_bank.to_u64()
+                e.g[0].vblank(mut e.ram[0], rendering)
+                totals.vblanks += 1
+                // counts are zeroed or unchanged: nothing is new
+                let vertices: u32 = e.g[0].num_vertices
+                let polygons: u32 = e.g[0].num_polygons
+                if !expected(path, p, file, e, vertices, polygons)? { return false }
+                p.at += EXPECTED_WORDS
+                if !lists(path, mut p, file, e, bank)? { return false }
+            }
+            RESET => {
+                e.g[0].reset(mut e.ram[0])
+                if !expected(path, p, file, e, 0, 0)? { return false }
+                p.at += EXPECTED_WORDS
+                let ours: u32 = state_hash(e.g[0], e.ram[0])
+                let want: u32 = word(file, p.at)
+                p.at += 1
+                if ours != want {
+                    report(path, p, "whole state hash", ours, want)?
+                    return false
+                }
+            }
+            _ => {
+                report(path, p, "record kind", 0, p.kind)?
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Writes a value that something other than a command wrote in the reference.
+fn poke(mut e: Engine, field: u32, value: u32) {
+    match field {
+        0 => { e.g[0].cycle_count = value.to_i32() }
+        1 => { e.g[0].gx_stat = value }
+        2 => { e.g[0].disp_cnt = value }
+        3 => { e.g[0].zero_dot_limit = value }
+        4 => { e.g[0].proj_stack_pointer = value }
+        5 => { e.g[0].tex_stack_pointer = value }
+        6 => { e.g[0].num_push_pop = value }
+        7 => { e.g[0].num_test = value }
+        _ => { e.ram[0].render_count = value }
+    }
+}
+
+fn is_vectors(file: Vec<u8>) -> bool {
+    file.len() > 16 && word(file, 0) == 0x5644_3347 && word(file, 1) == 0x0031_4345
+}
+
+fn check(paths: Vec<str>) -> u8
+        needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let e: Engine = Engine.new()
+    let totals: Totals = Totals {}
+    for i in 0u64..paths.len() {
+        let file: Vec<u8> = std.sys.Fs.read(paths[i])?
+        if !is_vectors(file) {
+            std.sys.Stdio.write_out("${paths[i]}: not a vector file\n")?
+            return 2
+        }
+        if !check_file(mut e, paths[i], file, mut totals)? { totals.bad += 1 }
+    }
+    std.sys.Stdio.write_out(
+        "${paths.len()} files, ${totals.commands} commands, ${totals.vblanks} vblanks, ${totals.bad} files differ\n")?
+    if totals.bad == 0 && totals.commands != 0 { 0 } else { 1 }
+}
+
+/// One record without its expected values. A snapshot keeps the place of its state.
+@derive(Copy)
+struct Op {
+    kind: u32 = 0,
+    a: u64 = 0,
+    b: u32 = 0,
+}
+
+@overflow(wrap)
+fn operations(file: Vec<u8>) -> Vec<Op> {
+    let ops: Vec<Op> = []
+    let at: u64 = 2
+    let words: u64 = file.len() / 4
+    while at < words {
+        let kind: u32 = word(file, at)
+        at += 1
+        match kind {
+            POWER_ON => {}
+            SNAPSHOT => {
+                ops.push(Op { kind, a: at + 1 })
+                at += 1 + word(file, at).to_u64()
+            }
+            COMMAND => {
+                ops.push(Op { kind, a: word(file, at).to_u64(), b: word(file, at + 1) })
+                at += 2 + EXPECTED_WORDS
+            }
+            POKE => {
+                ops.push(Op { kind, a: word(file, at).to_u64(), b: word(file, at + 1) })
+                at += 2
+            }
+            FINISH_WORK => {
+                ops.push(Op { kind, a: word(file, at).to_u64() })
+                at += 1 + EXPECTED_WORDS
+            }
+            VBLANK => {
+                ops.push(Op { kind, a: word(file, at).to_u64() })
+                at += 1 + EXPECTED_WORDS
+                at += 1 + word(file, at).to_u64()
+                at += 1 + word(file, at).to_u64() * VERTEX_WORDS
+                at += 1 + word(file, at).to_u64() * POLYGON_WORDS
+                at += 1
+            }
+            RESET => {
+                ops.push(Op { kind })
+                at += EXPECTED_WORDS + 1
+            }
+            _ => { at += EXPECTED_WORDS }
+        }
+    }
+    ops
+}
+
+/// With `run` false only the pokes happen, which leaves the cost of this loop.
+@overflow(wrap)
+fn replay(mut g: geometry.Geometry, mut ram: render3d.PolygonRam, ops: Vec<Op>, run: bool) {
+    for i in 1u64..ops.len() {
+        let op: Op = ops[i]
+        match op.kind {
+            COMMAND => { if run { g.execute(mut ram, op.a.to_u32(), op.b) } }
+            POKE => {
+                match op.a {
+                    0 => { g.cycle_count = op.b.to_i32() }
+                    1 => { g.gx_stat = op.b }
+                    2 => { g.disp_cnt = op.b }
+                    3 => { g.zero_dot_limit = op.b }
+                    4 => { g.proj_stack_pointer = op.b }
+                    5 => { g.tex_stack_pointer = op.b }
+                    6 => { g.num_push_pop = op.b }
+                    7 => { g.num_test = op.b }
+                    _ => { ram.render_count = op.b }
+                }
+            }
+            FINISH_WORK => { if run { g.finish_work(op.a.to_u32().to_i32()) } }
+            VBLANK => { if run { g.vblank(mut ram, op.a != 0) } }
+            CLIP_READ => { if run { g.update_clip_matrix() } }
+            RESET => { if run { g.reset(mut ram) } }
+            _ => {}
+        }
+    }
+}
+
+fn spent(counters: std.perf.HwCounters, before: std.perf.HwSample) -> (u64, u64) {
+    let d: std.perf.HwSample = std.perf.HwSample.diff(counters.read(), before)
+    (d.instructions ?? 0u64, d.cycles ?? 0u64)
+}
+
+@overflow(wrap)
+fn bench(paths: Vec<str>, rounds: u64) -> u8
+        needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let e: Engine = Engine.new()
+    let commands: u64 = 0
+    let vblanks: u64 = 0
+    let instructions: u64 = 0
+    let cycles: u64 = 0
+    let counters: std.perf.HwCounters = std.perf.HwCounters.open()
+    defer counters.close()
+    for f in 2u64..paths.len() {
+        let file: Vec<u8> = std.sys.Fs.read(paths[f])?
+        if !is_vectors(file) {
+            std.sys.Stdio.write_out("${paths[f]}: not a vector file\n")?
+            return 2
+        }
+        let ops: Vec<Op> = operations(file)
+        for i in 0u64..ops.len() {
+            if ops[i].kind == COMMAND { commands += rounds }
+            if ops[i].kind == VBLANK { vblanks += rounds }
+        }
+        for round in 0u64..rounds {
+            load_state(file, ops[0].a, mut e.g[0], mut e.ram[0])
+            let before: std.perf.HwSample = counters.read()
+            replay(mut e.g[0], mut e.ram[0], ops, false)
+            let idle: (u64, u64) = spent(counters, before)
+            load_state(file, ops[0].a, mut e.g[0], mut e.ram[0])
+            let start: std.perf.HwSample = counters.read()
+            replay(mut e.g[0], mut e.ram[0], ops, true)
+            let busy: (u64, u64) = spent(counters, start)
+            instructions += busy.0 - idle.0
+            cycles += busy.1 - idle.1
+        }
+    }
+    std.sys.Stdio.write_out(
+        "commands $commands vblanks $vblanks instructions $instructions cycles $cycles\n")?
+    if instructions == 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args: Vec<str> = std.os.args()
+        if args.len() > 2 && args[0] == "--bench" {
+            bench(args, args[1].parse_u64() ?? 1u64)?
+        } else {
+            check(args)?
+        }
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}

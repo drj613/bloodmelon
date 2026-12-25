@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: SubmitVertex and the texture coordinate, vertex and
+// polygon list cases of ExecuteCommand). Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+/// `TEXCOORD`. Texture coordinate mode 1 puts the coordinates through the texture matrix
+/// here; modes 2 and 3 do it at the normal and the vertex.
+@overflow(wrap)
+fn Geometry.texcoord(mut g: Geometry, param: u32) {
+    g.delayed4()
+    g.raw_tex_coords = [low_half(param), high_half(param)]
+    if g.tex_param >> 30 == 1 {
+        let s: i32 = g.raw_tex_coords[0].to_i32()
+        let t: i32 = g.raw_tex_coords[1].to_i32()
+        for i in 0u64..2 {
+            g.tex_coords[i] = ((s * g.tex_matrix[i] + t * g.tex_matrix[4 + i]
+                + g.tex_matrix[8 + i] + g.tex_matrix[12 + i]) >> 12).to_i16()
+        }
+    } else {
+        g.tex_coords = g.raw_tex_coords
+    }
+}
+
+/// The position of `VTX_16` and `POS_TEST`: x and y in the first parameter, z in the
+/// second.
+fn Geometry.full_vertex_position(mut g: Geometry) {
+    g.cur_vertex[0] = low_half(g.exec_params[0])
+    g.cur_vertex[1] = high_half(g.exec_params[0])
+    g.cur_vertex[2] = low_half(g.exec_params[1])
+}
+
+/// `BEGIN_VTXS`
+fn Geometry.begin_polygons(mut g: Geometry, param: u32) {
+    g.stall_polygon_pipeline(1, 0)
+    g.polygon_mode = param & 3
+    g.vertex_num = 0
+    g.vertex_num_in_poly = 0
+    g.num_consecutive_polygons = 0
+    g.last_strip_polygon = NO_POLYGON
+    g.cur_polygon_attr = g.polygon_attr
+}
+
+/// `cur_vertex` through `m`, with w 1.0.
+@overflow(wrap)
+fn transform(cur: [i16; 3], m: [i32; 16]) -> [i32; 4] {
+    let x: i64 = cur[0].to_i64()
+    let y: i64 = cur[1].to_i64()
+    let z: i64 = cur[2].to_i64()
+    let out: [i32; 4] = [0i32; 4]
+    for k in 0u64..4 {
+        out[k] = ((x * m[k].to_i64() + y * m[4 + k].to_i64() + z * m[8 + k].to_i64()
+            + 4096i64 * m[12 + k].to_i64()) >> 12).to_i32()
+    }
+    out
+}
+
+/// Transforms `cur_vertex` into the polygon being assembled, and submits a polygon when
+/// the list type has one complete. Modes 0 to 3 are triangles, quads, triangle strip and
+/// quad strip.
+@overflow(wrap)
+fn submit_vertex(mut g: Geometry, mut ram: render3d.PolygonRam) {
+    g.update_clip_matrix()
+    let at: u64 = g.vertex_num_in_poly.to_u64()
+    g.temp_vertices[at].position = transform(g.cur_vertex, g.clip_matrix)
+    for c in 0u64..3 {
+        g.temp_vertices[at].color[c] = (g.vertex_color[c].to_i32() << 12) + 0xFFF
+    }
+    if g.tex_param >> 30 == 3 {
+        for i in 0u64..2 {
+            let sum: i64 = g.cur_vertex[0].to_i64() * g.tex_matrix[i].to_i64()
+                + g.cur_vertex[1].to_i64() * g.tex_matrix[4 + i].to_i64()
+                + g.cur_vertex[2].to_i64() * g.tex_matrix[8 + i].to_i64()
+            g.temp_vertices[at].tex_coords[i] =
+                ((sum >> 24) + g.raw_tex_coords[i].to_i64()).to_i16()
+        }
+    } else {
+        g.temp_vertices[at].tex_coords = g.tex_coords
+    }
+    g.temp_vertices[at].clipped = false
+
+    g.vertex_num += 1
+    g.vertex_num_in_poly += 1
+
+    match g.polygon_mode {
+        0 => {
+            if g.vertex_num_in_poly == 3 {
+                g.vertex_num_in_poly = 0
+                submit_polygon(mut g, mut ram)
+                g.num_consecutive_polygons += 1
+            }
+        }
+        1 => {
+            if g.vertex_num_in_poly == 4 {
+                g.vertex_num_in_poly = 0
+                submit_polygon(mut g, mut ram)
+                g.num_consecutive_polygons += 1
+            }
+        }
+        2 => {
+            // every second triangle of a strip has the other winding
+            if g.num_consecutive_polygons & 1 != 0 {
+                swap_temp(mut g, 0, 1)
+                g.vertex_num_in_poly = 2
+                submit_polygon(mut g, mut ram)
+                g.num_consecutive_polygons += 1
+                let last: render3d.Vertex = g.temp_vertices[2]
+                g.temp_vertices[1] = last
+            } else if g.vertex_num_in_poly == 3 {
+                g.vertex_num_in_poly = 2
+                submit_polygon(mut g, mut ram)
+                g.num_consecutive_polygons += 1
+                let second: render3d.Vertex = g.temp_vertices[1]
+                let third: render3d.Vertex = g.temp_vertices[2]
+                g.temp_vertices[0] = second
+                g.temp_vertices[1] = third
+            }
+        }
+        _ => {
+            if g.vertex_num_in_poly == 4 {
+                swap_temp(mut g, 2, 3)
+                g.vertex_num_in_poly = 2
+                submit_polygon(mut g, mut ram)
+                g.num_consecutive_polygons += 1
+                let fourth: render3d.Vertex = g.temp_vertices[3]
+                let third: render3d.Vertex = g.temp_vertices[2]
+                g.temp_vertices[0] = fourth
+                g.temp_vertices[1] = third
+            }
+        }
+    }
+    g.vertex_pipeline = 7
+    g.add_cycles(3)
+}
+
+fn swap_temp(mut g: Geometry, a: u64, b: u64) {
+    let first: render3d.Vertex = g.temp_vertices[a]
+    let second: render3d.Vertex = g.temp_vertices[b]
+    g.temp_vertices[a] = second
+    g.temp_vertices[b] = first
+}

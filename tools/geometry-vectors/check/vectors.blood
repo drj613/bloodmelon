@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Reads vector files and hashes the engine state the way the tool that wrote them does
+/// (src/vectors.cpp; the README gives the layout).
+namespace g3dcheck;
+
+pub const SNAPSHOT: u32 = 1
+pub const COMMAND: u32 = 2
+pub const POKE: u32 = 3
+pub const FINISH_WORK: u32 = 4
+pub const VBLANK: u32 = 5
+pub const CLIP_READ: u32 = 6
+pub const POWER_ON: u32 = 7
+pub const RESET: u32 = 8
+
+pub const COUNTER_WORDS: u64 = 12
+pub const EXPECTED_WORDS: u64 = 17
+pub const VERTEX_WORDS: u64 = 17
+pub const POLYGON_WORDS: u64 = 48
+/// 12 counters, 82 matrix, 1059 stack, 199 attribute and 111 assembly words, then
+/// vertex RAM, polygon RAM, the render list and its count.
+pub const STATE_WORDS: u64 = 409016
+
+@overflow(wrap)
+pub fn word(file: Vec<u8>, at: u64) -> u32 {
+    std.bytes.load_u32_le(file, at * 4)
+}
+
+/// FNV-1a over words.
+pub struct Hash {
+    pub h: u32 = 2166136261,
+}
+
+@overflow(wrap)
+pub fn Hash.word(mut s: Hash, w: u32) {
+    s.h = (s.h ^ w) * 16777619u32
+}
+
+fn Hash.signed(mut s: Hash, v: i32) { s.word(v.to_u32()) }
+
+fn Hash.half(mut s: Hash, v: i16) { s.signed(v.to_i32()) }
+
+fn flag(b: bool) -> u32 { if b { 1u32 } else { 0u32 } }
+
+pub fn counters(g: geometry.Geometry) -> [u32; 12] {
+    [g.cycle_count.to_u32(), g.vertex_pipeline.to_u32(), g.normal_pipeline.to_u32(),
+     g.polygon_pipeline.to_u32(), g.vertex_slot_counter.to_u32(), g.vertex_slots_free,
+     g.gx_stat, g.num_vertices, g.num_polygons, g.num_opaque_polygons, g.cur_ram_bank,
+     g.flush_request]
+}
+
+fn matrix(mut s: Hash, m: [i32; 16]) {
+    for i in 0u64..16 { s.signed(m[i]) }
+}
+
+pub fn matrices(mut s: Hash, g: geometry.Geometry) {
+    s.word(g.matrix_mode)
+    matrix(mut s, g.proj_matrix)
+    matrix(mut s, g.pos_matrix)
+    matrix(mut s, g.vec_matrix)
+    matrix(mut s, g.tex_matrix)
+    matrix(mut s, g.clip_matrix)
+    s.word(flag(g.clip_matrix_dirty))
+}
+
+pub fn stacks(mut s: Hash, g: geometry.Geometry) {
+    matrix(mut s, g.proj_stack)
+    for i in 0u64..32 { matrix(mut s, g.pos_stack[i]) }
+    for i in 0u64..32 { matrix(mut s, g.vec_stack[i]) }
+    matrix(mut s, g.tex_stack)
+    s.word(g.proj_stack_pointer)
+    s.word(g.pos_stack_pointer)
+    s.word(g.tex_stack_pointer)
+}
+
+pub fn attributes(mut s: Hash, g: geometry.Geometry) {
+    for i in 0u64..6 { s.word(g.viewport[i]) }
+    for i in 0u64..3 { s.half(g.cur_vertex[i]) }
+    for i in 0u64..3 { s.word(g.vertex_color[i].to_u32()) }
+    for i in 0u64..2 { s.half(g.tex_coords[i]) }
+    for i in 0u64..2 { s.half(g.raw_tex_coords[i]) }
+    for i in 0u64..3 { s.half(g.normal[i]) }
+    for l in 0u64..4 { for i in 0u64..3 { s.half(g.light_direction[l][i]) } }
+    for i in 0u64..4 { s.signed(g.spec_recip[i]) }
+    for l in 0u64..4 { for i in 0u64..3 { s.word(g.light_color[l][i].to_u32()) } }
+    for i in 0u64..3 { s.word(g.mat_diffuse[i].to_u32()) }
+    for i in 0u64..3 { s.word(g.mat_ambient[i].to_u32()) }
+    for i in 0u64..3 { s.word(g.mat_specular[i].to_u32()) }
+    for i in 0u64..3 { s.word(g.mat_emission[i].to_u32()) }
+    s.word(flag(g.use_shininess_table))
+    for i in 0u64..128 { s.word(g.shininess_table[i].to_u32()) }
+    s.word(g.polygon_attr)
+    s.word(g.cur_polygon_attr)
+    s.word(g.tex_param)
+    s.word(g.tex_palette)
+    for i in 0u64..4 { s.signed(g.pos_test_result[i]) }
+    for i in 0u64..3 { s.half(g.vec_test_result[i]) }
+}
+
+pub fn assembly(mut s: Hash, g: geometry.Geometry) {
+    for i in 0u64..4 { vertex(mut s, g.temp_vertices[i]) }
+    s.word(g.polygon_mode)
+    s.word(g.vertex_num)
+    s.word(g.vertex_num_in_poly)
+    s.word(g.num_consecutive_polygons)
+    s.word(g.last_strip_polygon)
+    for i in 0u64..32 { s.word(g.exec_params[i]) }
+    s.word(g.exec_param_count)
+    s.word(g.num_push_pop)
+    s.word(g.num_test)
+    s.word(g.disp_cnt)
+    s.word(g.zero_dot_limit)
+    s.word(g.flush_attributes)
+}
+
+pub fn vertex_words(v: render3d.Vertex) -> [u32; 17] {
+    let w: [u32; 17] = [0u32; 17]
+    for i in 0u64..4 { w[i] = v.position[i].to_u32() }
+    for i in 0u64..3 { w[4 + i] = v.color[i].to_u32() }
+    for i in 0u64..2 { w[7 + i] = v.tex_coords[i].to_i32().to_u32() }
+    w[9] = flag(v.clipped)
+    for i in 0u64..2 { w[10 + i] = v.final_position[i].to_u32() }
+    for i in 0u64..3 { w[12 + i] = v.final_color[i].to_u32() }
+    // the reference leaves the hi-res position of a clipped vertex with W 0 unwritten
+    if !(v.clipped && v.position[3] == 0) {
+        for i in 0u64..2 { w[15 + i] = v.hires_position[i].to_u32() }
+    }
+    w
+}
+
+pub fn polygon_words(p: render3d.Polygon) -> [u32; 48] {
+    let w: [u32; 48] = [0u32; 48]
+    for i in 0u64..10 {
+        w[i] = p.vertices[i].to_u32()
+        w[11 + i] = p.final_z[i].to_u32()
+        w[21 + i] = p.final_w[i].to_u32()
+    }
+    w[10] = p.num_vertices
+    w[31] = flag(p.w_buffer)
+    w[32] = p.attr
+    w[33] = p.tex_param
+    w[34] = p.tex_palette
+    w[35] = flag(p.degenerate)
+    w[36] = flag(p.facing_view)
+    w[37] = flag(p.translucent)
+    w[38] = flag(p.is_shadow_mask)
+    w[39] = flag(p.is_shadow)
+    w[40] = p.kind
+    w[41] = p.v_top
+    w[42] = p.v_bottom
+    w[43] = p.y_top.to_u32()
+    w[44] = p.y_bottom.to_u32()
+    w[45] = p.x_top.to_u32()
+    w[46] = p.x_bottom.to_u32()
+    w[47] = p.sort_key
+    w
+}
+
+pub fn vertex(mut s: Hash, v: render3d.Vertex) {
+    let w: [u32; 17] = vertex_words(v)
+    for i in 0u64..17 { s.word(w[i]) }
+}
+
+pub fn polygon(mut s: Hash, p: render3d.Polygon) {
+    let w: [u32; 48] = polygon_words(p)
+    for i in 0u64..48 { s.word(w[i]) }
+}
+
+/// The hash of the whole state, in the order of a snapshot.
+pub fn state_hash(g: geometry.Geometry, ram: render3d.PolygonRam) -> u32 {
+    let s: Hash = Hash {}
+    let c: [u32; 12] = counters(g)
+    for i in 0u64..12 { s.word(c[i]) }
+    matrices(mut s, g)
+    stacks(mut s, g)
+    attributes(mut s, g)
+    assembly(mut s, g)
+    for i in 0u64..12288 { vertex(mut s, ram.vertices[i]) }
+    for i in 0u64..4096 { polygon(mut s, ram.polygons[i]) }
+    for i in 0u64..2048 { s.word(ram.render_list[i].to_u32()) }
+    s.word(ram.render_count)
+    s.h
+}
+
+/// A position in a file that fields are loaded from in turn.
+struct Words {
+    at: u64,
+}
+
+@overflow(wrap)
+fn Words.next(mut w: Words, file: Vec<u8>) -> u32 {
+    let v: u32 = word(file, w.at)
+    w.at += 1
+    v
+}
+
+fn Words.signed(mut w: Words, file: Vec<u8>) -> i32 { w.next(file).to_i32() }
+
+fn Words.half(mut w: Words, file: Vec<u8>) -> i16 { w.next(file).to_i32().to_i16() }
+
+fn Words.byte(mut w: Words, file: Vec<u8>) -> u8 { w.next(file).to_u8() }
+
+fn load_matrix(mut w: Words, file: Vec<u8>, mut m: [i32; 16]) {
+    for i in 0u64..16 { m[i] = w.signed(file) }
+}
+
+@overflow(wrap)
+fn load_vertex(mut w: Words, file: Vec<u8>, mut v: render3d.Vertex) {
+    for i in 0u64..4 { v.position[i] = w.signed(file) }
+    for i in 0u64..3 { v.color[i] = w.signed(file) }
+    for i in 0u64..2 { v.tex_coords[i] = w.half(file) }
+    v.clipped = w.next(file) != 0
+    for i in 0u64..2 { v.final_position[i] = w.signed(file) }
+    for i in 0u64..3 { v.final_color[i] = w.signed(file) }
+    for i in 0u64..2 { v.hires_position[i] = w.signed(file) }
+}
+
+@overflow(wrap)
+fn load_polygon(mut w: Words, file: Vec<u8>, mut p: render3d.Polygon) {
+    for i in 0u64..10 { p.vertices[i] = w.next(file).to_u16() }
+    p.num_vertices = w.next(file)
+    for i in 0u64..10 { p.final_z[i] = w.signed(file) }
+    for i in 0u64..10 { p.final_w[i] = w.signed(file) }
+    p.w_buffer = w.next(file) != 0
+    p.attr = w.next(file)
+    p.tex_param = w.next(file)
+    p.tex_palette = w.next(file)
+    p.degenerate = w.next(file) != 0
+    p.facing_view = w.next(file) != 0
+    p.translucent = w.next(file) != 0
+    p.is_shadow_mask = w.next(file) != 0
+    p.is_shadow = w.next(file) != 0
+    p.kind = w.next(file)
+    p.v_top = w.next(file)
+    p.v_bottom = w.next(file)
+    p.y_top = w.signed(file)
+    p.y_bottom = w.signed(file)
+    p.x_top = w.signed(file)
+    p.x_bottom = w.signed(file)
+    p.sort_key = w.next(file)
+}
+
+/// Loads the snapshot whose first word is at `at`.
+@overflow(wrap)
+pub fn load_state(file: Vec<u8>, at: u64, mut g: geometry.Geometry, mut ram: render3d.PolygonRam) {
+    let w: Words = Words { at }
+    g.cycle_count = w.signed(file)
+    g.vertex_pipeline = w.signed(file)
+    g.normal_pipeline = w.signed(file)
+    g.polygon_pipeline = w.signed(file)
+    g.vertex_slot_counter = w.signed(file)
+    g.vertex_slots_free = w.next(file)
+    g.gx_stat = w.next(file)
+    g.num_vertices = w.next(file)
+    g.num_polygons = w.next(file)
+    g.num_opaque_polygons = w.next(file)
+    g.cur_ram_bank = w.next(file)
+    g.flush_request = w.next(file)
+
+    g.matrix_mode = w.next(file)
+    load_matrix(mut w, file, mut g.proj_matrix)
+    load_matrix(mut w, file, mut g.pos_matrix)
+    load_matrix(mut w, file, mut g.vec_matrix)
+    load_matrix(mut w, file, mut g.tex_matrix)
+    load_matrix(mut w, file, mut g.clip_matrix)
+    g.clip_matrix_dirty = w.next(file) != 0
+
+    load_matrix(mut w, file, mut g.proj_stack)
+    for i in 0u64..32 { load_matrix(mut w, file, mut g.pos_stack[i]) }
+    for i in 0u64..32 { load_matrix(mut w, file, mut g.vec_stack[i]) }
+    load_matrix(mut w, file, mut g.tex_stack)
+    g.proj_stack_pointer = w.next(file)
+    g.pos_stack_pointer = w.next(file)
+    g.tex_stack_pointer = w.next(file)
+
+    for i in 0u64..6 { g.viewport[i] = w.next(file) }
+    for i in 0u64..3 { g.cur_vertex[i] = w.half(file) }
+    for i in 0u64..3 { g.vertex_color[i] = w.byte(file) }
+    for i in 0u64..2 { g.tex_coords[i] = w.half(file) }
+    for i in 0u64..2 { g.raw_tex_coords[i] = w.half(file) }
+    for i in 0u64..3 { g.normal[i] = w.half(file) }
+    for l in 0u64..4 { for i in 0u64..3 { g.light_direction[l][i] = w.half(file) } }
+    for i in 0u64..4 { g.spec_recip[i] = w.signed(file) }
+    for l in 0u64..4 { for i in 0u64..3 { g.light_color[l][i] = w.byte(file) } }
+    for i in 0u64..3 { g.mat_diffuse[i] = w.byte(file) }
+    for i in 0u64..3 { g.mat_ambient[i] = w.byte(file) }
+    for i in 0u64..3 { g.mat_specular[i] = w.byte(file) }
+    for i in 0u64..3 { g.mat_emission[i] = w.byte(file) }
+    g.use_shininess_table = w.next(file) != 0
+    for i in 0u64..128 { g.shininess_table[i] = w.byte(file) }
+    g.polygon_attr = w.next(file)
+    g.cur_polygon_attr = w.next(file)
+    g.tex_param = w.next(file)
+    g.tex_palette = w.next(file)
+    for i in 0u64..4 { g.pos_test_result[i] = w.signed(file) }
+    for i in 0u64..3 { g.vec_test_result[i] = w.half(file) }
+
+    for i in 0u64..4 { load_vertex(mut w, file, mut g.temp_vertices[i]) }
+    g.polygon_mode = w.next(file)
+    g.vertex_num = w.next(file)
+    g.vertex_num_in_poly = w.next(file)
+    g.num_consecutive_polygons = w.next(file)
+    g.last_strip_polygon = w.next(file)
+    for i in 0u64..32 { g.exec_params[i] = w.next(file) }
+    g.exec_param_count = w.next(file)
+    g.num_push_pop = w.next(file)
+    g.num_test = w.next(file)
+    g.disp_cnt = w.next(file)
+    g.zero_dot_limit = w.next(file)
+    g.flush_attributes = w.next(file)
+
+    for i in 0u64..12288 { load_vertex(mut w, file, mut ram.vertices[i]) }
+    for i in 0u64..4096 { load_polygon(mut w, file, mut ram.polygons[i]) }
+    for i in 0u64..2048 { ram.render_list[i] = w.next(file).to_u16() }
+    ram.render_count = w.next(file)
+}

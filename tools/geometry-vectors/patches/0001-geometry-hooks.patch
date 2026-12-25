@@ -1,0 +1,85 @@
+--- a/src/GPU3D.cpp	2026-12-24 22:00:24.639452333 -0500
++++ b/src/GPU3D.cpp	2026-12-24 22:00:34.863275661 -0500
+@@ -25,6 +25,7 @@
+ #include "GPU3D_Soft.h"
+ #include "Platform.h"
+ #include "GPU3D.h"
++#include "hooks.h"
+ 
+ namespace melonDS
+ {
+@@ -794,6 +795,7 @@
+ {
+     s64 factor_num = vin->Position[3] - (plane*vin->Position[comp]);
+     s32 factor_den = factor_num - (vout->Position[3] - (plane*vout->Position[comp]));
++    if (factor_den == 0) { geometry_hooks::Undefined = true; factor_den = 1; }
+ 
+ #define INTERPOLATE(var)  { outbuf->var = (vin->var + ((vout->var - vin->var) * factor_num) / factor_den); }
+ 
+@@ -821,7 +823,7 @@
+ template<int comp, bool attribs>
+ int ClipAgainstPlane(const GPU3D& gpu, Vertex* vertices, int nverts, int clipstart)
+ {
+-    Vertex temp[10];
++    Vertex temp[64];
+     int prev, next;
+     int c = clipstart;
+ 
+@@ -896,6 +898,7 @@
+         vtx->Color[2] &= ~0xFFF; vtx->Color[2] += 0xFFF;
+     }
+ 
++    if (c > 10) geometry_hooks::Undefined = true;
+     return c;
+ }
+ 
+@@ -934,7 +937,7 @@
+ 
+ void GPU3D::SubmitPolygon() noexcept
+ {
+-    Vertex clippedvertices[10];
++    Vertex clippedvertices[64];
+     Vertex* reusedvertices[2];
+     int clipstart = 0;
+     int lastpolyverts = 0;
+@@ -1066,6 +1069,7 @@
+     // clipping
+ 
+     nverts = ClipPolygon<true>(*this, clippedvertices, nverts, clipstart);
++    if (nverts > 10) nverts = 10;
+     if (nverts == 0)
+     {
+         LastStripPolygon = NULL;
+@@ -1532,7 +1536,7 @@
+ void GPU3D::BoxTest(const u32* params) noexcept
+ {
+     Vertex cube[8];
+-    Vertex face[10];
++    Vertex face[64];
+     int res;
+ 
+     AddCycles(254);
+@@ -1734,6 +1738,7 @@
+ void GPU3D::ExecuteCommand() noexcept
+ {
+     CmdFIFOEntry entry = CmdFIFORead();
++    geometry_hooks::Scope hook(*this, geometry_hooks::Event::Command, entry.Command, entry.Param);
+ 
+     //printf("FIFO: processing %02X %08X. Levels: FIFO=%d, PIPE=%d\n", entry.Command, entry.Param, CmdFIFO->Level(), CmdPIPE->Level());
+ 
+@@ -2343,6 +2348,7 @@
+ 
+ void GPU3D::FinishWork(s32 cycles) noexcept
+ {
++    geometry_hooks::Scope hook(*this, geometry_hooks::Event::FinishWork, 0, cycles);
+     AddCycles(cycles);
+     if (NormalPipeline)
+         NormalPipeline -= std::min(NormalPipeline, cycles);
+@@ -2424,6 +2430,7 @@
+ 
+ void GPU3D::VBlank() noexcept
+ {
++    geometry_hooks::Scope hook(*this, geometry_hooks::Event::VBlank, 0, RenderingEnabled);
+     if (GeometryEnabled)
+     {
+         if (RenderingEnabled)

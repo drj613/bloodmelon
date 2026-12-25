@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: CalculateLighting and the normal, material and light cases
+// of ExecuteCommand). Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+/// `DIF_AMB`. Bit 15 also sets the vertex colour to the diffuse colour.
+fn Geometry.diffuse_ambient(mut g: Geometry, param: u32) {
+    g.delayed6()
+    g.mat_diffuse = rgb5(param)
+    g.mat_ambient = rgb5(param >> 16)
+    if param & 0x8000 != 0 { g.vertex_color = g.mat_diffuse }
+    g.add_cycles(3)
+}
+
+/// `SPE_EMI`. Bit 15 turns the shininess table on.
+fn Geometry.specular_emission(mut g: Geometry, param: u32) {
+    g.delayed6()
+    g.mat_specular = rgb5(param)
+    g.mat_emission = rgb5(param >> 16)
+    g.use_shininess_table = param & 0x8000 != 0
+    g.add_cycles(3)
+}
+
+fn Geometry.set_light_color(mut g: Geometry, param: u32) {
+    g.delayed8()
+    g.light_color[(param >> 30).to_u64()] = rgb5(param)
+    g.add_cycles(1)
+}
+
+/// `LIGHT_VECTOR`: the direction through the vector matrix, negated, and the reciprocal
+/// that scales the specular level.
+@overflow(wrap)
+fn Geometry.light_vector(mut g: Geometry, param: u32) {
+    g.stall_polygon_pipeline(8 + 1, 2)
+    let l: u64 = (param >> 30).to_u64()
+    let d: [i16; 3] = signed10(param)
+    let x: i32 = d[0].to_i32()
+    let y: i32 = d[1].to_i32()
+    let z: i32 = d[2].to_i32()
+    let row: [i32; 3] = [0i32; 3]
+    for r in 0u64..3 {
+        row[r] = x * g.vec_matrix[r] + y * g.vec_matrix[4 + r] + z * g.vec_matrix[8 + r]
+    }
+    for r in 0u64..3 {
+        // 12 bits dropped, negated, then sign extended from 11 bits
+        g.light_direction[l][r] = (((-(row[r] >> 12)) << 21) >> 21).to_i16()
+    }
+    // the reciprocal rounds in another order: sign extend, drop 12 bits, then negate
+    let den: i32 = -((row[2] << 9) >> 21) + 512
+    g.spec_recip[l] = if den == 0 { 0 } else { (1i32 << 18) / den }
+    g.add_cycles(5)
+}
+
+fn Geometry.load_shininess_table(mut g: Geometry) {
+    for i in 0u64..128 {
+        g.shininess_table[i] = (g.exec_params[i / 4] >> (8 * (i % 4)).to_u32()).to_u8()
+    }
+}
+
+/// `NORMAL`: sets the vertex colour from the lights enabled in the polygon attributes.
+fn Geometry.set_normal(mut g: Geometry, param: u32) {
+    g.delayed4()
+    g.normal = signed10(param)
+    g.calculate_lighting()
+}
+
+@overflow(wrap)
+fn Geometry.calculate_lighting(mut g: Geometry) {
+    let nx: i32 = g.normal[0].to_i32()
+    let ny: i32 = g.normal[1].to_i32()
+    let nz: i32 = g.normal[2].to_i32()
+    if g.tex_param >> 30 == 2 {
+        for i in 0u64..2 {
+            let sum: i64 = nx.to_i64() * g.tex_matrix[i].to_i64()
+                + ny.to_i64() * g.tex_matrix[4 + i].to_i64()
+                + nz.to_i64() * g.tex_matrix[8 + i].to_i64()
+            g.tex_coords[i] = (g.raw_tex_coords[i].to_i64() + (sum >> 21)).to_i16()
+        }
+    }
+    // the normal through the vector matrix: sign and 10 fraction bits
+    let n: [i32; 3] = [0i32; 3]
+    for r in 0u64..3 {
+        n[r] = ((nx * g.vec_matrix[r] + ny * g.vec_matrix[4 + r] + nz * g.vec_matrix[8 + r])
+            << 9) >> 21
+    }
+
+    let sum: [u32; 3] = [0u32; 3]
+    for c in 0u64..3 { sum[c] = g.mat_emission[c].to_u32() << 14 }
+    let lights: i32 = 0
+    for l in 0u64..4 {
+        if g.cur_polygon_attr & (1u32 << l.to_u32()) == 0 { continue }
+        // 9 bits of each product are dropped before adding
+        let dot: i32 = ((g.light_direction[l][0].to_i32() * n[0]) >> 9)
+            + ((g.light_direction[l][1].to_i32() * n[1]) >> 9)
+            + ((g.light_direction[l][2].to_i32() * n[2]) >> 9)
+        let shine: i32 = 0
+        if dot > 0 {
+            // diffuse: the dot product as signed 11 bits, each product cut to 20 bits
+            let level: i32 = (dot << 21) >> 21
+            for c in 0u64..3 {
+                sum[c] += ((g.mat_diffuse[c].to_i32() * g.light_color[l][c].to_i32() * level)
+                    & 0xFFFFF).to_u32()
+            }
+            // specular: the dot product plus the normal's z, squared
+            let half: i32 = ((dot + n[2]) << 21) >> 21
+            let square: i32 = ((half * half) >> 10) & 0x3FF
+            shine = ((square * g.spec_recip[l]) >> 8) - 512
+            if shine < 0 {
+                shine = 0
+            } else {
+                // signed 14 bits, held within 0 to 0x1FF
+                shine = (shine << 18) >> 18
+                if shine < 0 { shine = 0 } else if shine > 0x1FF { shine = 0x1FF }
+            }
+        }
+        if g.use_shininess_table {
+            shine = g.shininess_table[(shine >> 2).to_u64()].to_i32() << 1
+        }
+        for c in 0u64..3 {
+            sum[c] += ((g.mat_specular[c].to_i32() * shine + (g.mat_ambient[c].to_i32() << 9))
+                * g.light_color[l][c].to_i32()).to_u32()
+        }
+        lights += 1
+    }
+
+    for c in 0u64..3 {
+        let v: u32 = sum[c] >> 14
+        g.vertex_color[c] = if v > 31 { 31u8 } else { v.to_u8() }
+    }
+    g.normal_pipeline = 7
+    g.add_cycles(if lights < 1 { 1 } else { lights })
+}

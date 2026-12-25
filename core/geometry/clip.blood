@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: ClipSegment, ClipAgainstPlane, ClipPolygon).
+// Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+/// Clips the first `n` vertices to -w <= z, y, x <= w and returns how many remain. The
+/// first `start` vertices are those a strip shares, already inside. `attributes` false
+/// leaves colour and texture coordinates out.
+///
+/// The buffer holds 10, the most a convex quad can give. melonDS writes past its end for
+/// more (undefined there); those vertices are dropped here.
+fn clip_polygon(mut v: [render3d.Vertex; 10], n: u64, start: u64, polygon_attr: u32,
+                attributes: bool) -> u64 {
+    // most polygons lie inside, and then every pass copies the vertices unchanged
+    if all_inside(v, n, start) {
+        reset_colour_fraction(mut v, n)
+        return n
+    }
+    // polygon attribute bit 12 clips at the far plane; clear, it drops the polygon
+    let far_clips: bool = polygon_attr & (1u32 << 12) != 0
+    let m: u64 = clip_axis(mut v, n, start, 2, !far_clips, attributes)
+    let m: u64 = clip_axis(mut v, m, start, 1, false, attributes)
+    clip_axis(mut v, m, start, 0, false, attributes)
+}
+
+/// Clips against w = +axis, then w = -axis.
+@overflow(wrap)
+fn clip_axis(mut v: [render3d.Vertex; 10], n: u64, start: u64, axis: u64, drop_beyond: bool,
+             attributes: bool) -> u64 {
+    if drop_beyond {
+        for i in start..n {
+            if v[i].position[axis] > v[i].position[3] { return 0 }
+        }
+    }
+    let half: [render3d.Vertex; 10] = [render3d.Vertex {}; 10]
+    if start == 2 {
+        half[0] = v[0]
+        half[1] = v[1]
+    }
+    let m: u64 = clip_side(v, n, start, axis, 1, attributes, mut half)
+    let out: u64 = clip_side(half, m, start, axis, -1, attributes, mut v)
+    reset_colour_fraction(mut v, out)
+    out
+}
+
+@overflow(wrap)
+fn all_inside(v: [render3d.Vertex; 10], n: u64, start: u64) -> bool {
+    for i in start..n {
+        let w: i32 = v[i].position[3]
+        for axis in 0u64..3 {
+            if v[i].position[axis] > w || v[i].position[axis] < -w { return false }
+        }
+    }
+    true
+}
+
+/// The reference does this after each axis.
+@overflow(wrap)
+fn reset_colour_fraction(mut v: [render3d.Vertex; 10], n: u64) {
+    for i in 0u64..n {
+        for c in 0u64..3 { v[i].color[c] = (v[i].color[c] & ~0xFFFi32) + 0xFFF }
+    }
+}
+
+@overflow(wrap)
+fn outside(v: render3d.Vertex, axis: u64, side: i32) -> bool {
+    if side > 0 { v.position[axis] > v.position[3] } else { v.position[axis] < -v.position[3] }
+}
+
+/// One plane: each vertex outside it gives way to the points where its edges to inside
+/// neighbours cross the plane.
+@overflow(wrap)
+fn clip_side(from: [render3d.Vertex; 10], n: u64, start: u64, axis: u64, side: i32,
+             attributes: bool, mut to: [render3d.Vertex; 10]) -> u64 {
+    let count: u64 = start
+    for i in start..n {
+        if !outside(from[i], axis, side) {
+            if count < 10 {
+                to[count] = from[i]
+                count += 1
+            }
+            continue
+        }
+        let previous: u64 = if i == 0 { n - 1 } else { i - 1 }
+        if !outside(from[previous], axis, side) && count < 10 {
+            crossing(mut to[count], from[i], from[previous], axis, side, attributes)
+            count += 1
+        }
+        let next: u64 = if i + 1 >= n { 0u64 } else { i + 1 }
+        if !outside(from[next], axis, side) && count < 10 {
+            crossing(mut to[count], from[i], from[next], axis, side, attributes)
+            count += 1
+        }
+    }
+    count
+}
+
+/// The vertex where the edge from `a`, outside, to `b`, inside, meets the plane.
+@overflow(wrap)
+fn crossing(mut out: render3d.Vertex, a: render3d.Vertex, b: render3d.Vertex, axis: u64,
+            side: i32, attributes: bool) {
+    let num: i64 = (a.position[3] - side * a.position[axis]).to_i64()
+    let den: i64 = (num - (b.position[3] - side * b.position[axis]).to_i64()).to_i32().to_i64()
+    out = render3d.Vertex {}
+    for k in 0u64..4 {
+        if k != axis { out.position[k] = along(a.position[k], b.position[k], num, den) }
+    }
+    out.position[axis] = side * out.position[3]
+    if attributes {
+        for c in 0u64..3 { out.color[c] = along(a.color[c], b.color[c], num, den) }
+        for t in 0u64..2 {
+            out.tex_coords[t] =
+                along(a.tex_coords[t].to_i32(), b.tex_coords[t].to_i32(), num, den).to_i16()
+        }
+    }
+    out.clipped = true
+}
+
+/// `a + (b - a) * num / den`, the division truncating.
+@overflow(wrap)
+fn along(a: i32, b: i32, num: i64, den: i64) -> i32 {
+    (a.to_i64() + ((b - a).to_i64() * num) / den).to_i32()
+}

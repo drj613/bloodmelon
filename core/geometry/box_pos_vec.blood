@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: BoxTest, PosTest, VecTest). Copyright 2016-2026 melonDS team.
+
+namespace geometry;
+
+/// `BOX_TEST`: `GXSTAT` bit 1 reports whether any face of the box is in the view volume.
+@overflow(wrap)
+fn Geometry.box_test(mut g: Geometry) {
+    g.add_cycles(254)
+    g.gx_stat &= ~(1u32 << 1)
+
+    // x, y, z, width, height, depth
+    let p: [i16; 6] = [0i16; 6]
+    for i in 0u64..3 {
+        p[2 * i] = low_half(g.exec_params[i])
+        p[2 * i + 1] = high_half(g.exec_params[i])
+    }
+    let x: [i16; 2] = [p[0], p[0] + p[3]]
+    let y: [i16; 2] = [p[1], p[1] + p[4]]
+    let z: [i16; 2] = [p[2], p[2] + p[5]]
+    // bits 0, 1 and 2 of a corner index pick the far x, y and z
+    g.update_clip_matrix()
+    let corners: [[i32; 4]; 8] = [[0i32; 4]; 8]
+    for i in 0u64..8 {
+        corners[i] = transform([x[i & 1], y[(i >> 1) & 1], z[(i >> 2) & 1]], g.clip_matrix)
+    }
+
+    // -z, +z, -x, +x, -y, +y, each in the reference's corner order
+    let faces: [[u64; 4]; 6] = [
+        [0u64, 1u64, 3u64, 2u64], [4u64, 5u64, 7u64, 6u64], [0u64, 2u64, 6u64, 4u64],
+        [1u64, 3u64, 7u64, 5u64], [0u64, 1u64, 5u64, 4u64], [3u64, 2u64, 6u64, 7u64],
+    ]
+    for f in 0u64..6 {
+        let face: [render3d.Vertex; 10] = [render3d.Vertex {}; 10]
+        for i in 0u64..4 { face[i].position = corners[faces[f][i]] }
+        if clip_polygon(mut face, 4, 0, g.cur_polygon_attr, false) > 0 {
+            g.gx_stat |= 1u32 << 1
+            return
+        }
+    }
+}
+
+/// `POS_TEST`: `cur_vertex` in clip space.
+fn Geometry.pos_test(mut g: Geometry) {
+    g.update_clip_matrix()
+    g.pos_test_result = transform(g.cur_vertex, g.clip_matrix)
+    g.add_cycles(5)
+}
+
+/// `VEC_TEST`: a direction through the vector matrix, as signed 4.12 with bit 12 as the
+/// sign.
+@overflow(wrap)
+fn Geometry.vec_test(mut g: Geometry, param: u32) {
+    let d: [i16; 3] = signed10(param)
+    for r in 0u64..3 {
+        let v: i16 = ((d[0].to_i32() * g.vec_matrix[r] + d[1].to_i32() * g.vec_matrix[4 + r]
+            + d[2].to_i32() * g.vec_matrix[8 + r]) >> 9).to_i16()
+        g.vec_test_result[r] = if v & 0x1000 != 0 { v | -4096i16 } else { v }
+    }
+    g.add_cycles(4)
+}

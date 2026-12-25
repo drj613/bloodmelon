@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.h, GPU3D.cpp: Reset, ResetRenderingState, the members
+// the commands use). Copyright 2016-2026 melonDS team.
+
+/// The 3D geometry engine: it executes one FIFO entry at a time into vertex and polygon
+/// RAM and counts the cycles each takes. The command FIFO, time, stalls and interrupts
+/// belong to the caller.
+namespace geometry;
+
+/// `last_strip_polygon` when no strip is running.
+pub const NO_POLYGON: u32 = 0xFFFF_FFFF
+/// A polygon vertex or render list entry never written. A savestate stores it as
+/// 0xFFFFFFFF.
+pub const NO_INDEX: u16 = 0xFFFF
+
+/// Fields with no comment keep the melonDS name in snake case.
+pub struct Geometry {
+    /// Cycles the engine is ahead of the caller. The caller subtracts the time passed and
+    /// runs commands while this is 0 or less.
+    pub cycle_count: i32 = 0,
+    pub vertex_pipeline: i32 = 0,
+    pub normal_pipeline: i32 = 0,
+    pub polygon_pipeline: i32 = 0,
+    pub vertex_slot_counter: i32 = 0,
+    pub vertex_slots_free: u32 = 1,
+    /// `GXSTAT` without the FIFO level and matrix stack pointer fields. Commands set bits
+    /// 1 and 15; the caller sets the rest.
+    pub gx_stat: u32 = 0,
+    /// Push, pop and test entries still queued. The caller counts them in.
+    pub num_push_pop: u32 = 0,
+    pub num_test: u32 = 0,
+    /// `DISP3DCNT`. A full polygon or vertex RAM sets bit 13.
+    pub disp_cnt: u32 = 0,
+    /// The `DISP_1DOT_DEPTH` value times 0x200, plus 0x1FF.
+    pub zero_dot_limit: u32 = 0xFF_FFFF,
+
+    pub matrix_mode: u32 = 0,
+    pub proj_matrix: [i32; 16] = [4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32, 0i32, 0i32,
+                                  0i32, 0i32, 4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32],
+    pub pos_matrix: [i32; 16] = [4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32, 0i32, 0i32,
+                                 0i32, 0i32, 4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32],
+    pub vec_matrix: [i32; 16] = [4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32, 0i32, 0i32,
+                                 0i32, 0i32, 4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32],
+    pub tex_matrix: [i32; 16] = [4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32, 0i32, 0i32,
+                                 0i32, 0i32, 4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32],
+    /// Position times projection, brought up to date by `update_clip_matrix`.
+    pub clip_matrix: [i32; 16] = [4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32, 0i32, 0i32,
+                                  0i32, 0i32, 4096i32, 0i32, 0i32, 0i32, 0i32, 4096i32],
+    pub clip_matrix_dirty: bool = false,
+    pub proj_stack: [i32; 16] = [0i32; 16],
+    pub pos_stack: [[i32; 16]; 32] = [[0i32; 16]; 32],
+    pub vec_stack: [[i32; 16]; 32] = [[0i32; 16]; 32],
+    pub tex_stack: [i32; 16] = [0i32; 16],
+    pub proj_stack_pointer: u32 = 0,
+    pub pos_stack_pointer: u32 = 0,
+    pub tex_stack_pointer: u32 = 0,
+
+    pub viewport: [u32; 6] = [0u32; 6],
+    pub cur_vertex: [i16; 3] = [0i16; 3],
+    pub vertex_color: [u8; 3] = [0u8; 3],
+    pub tex_coords: [i16; 2] = [0i16; 2],
+    pub raw_tex_coords: [i16; 2] = [0i16; 2],
+    pub normal: [i16; 3] = [0i16; 3],
+    pub light_direction: [[i16; 3]; 4] = [[0i16; 3]; 4],
+    pub spec_recip: [i32; 4] = [0i32; 4],
+    pub light_color: [[u8; 3]; 4] = [[0u8; 3]; 4],
+    pub mat_diffuse: [u8; 3] = [0u8; 3],
+    pub mat_ambient: [u8; 3] = [0u8; 3],
+    pub mat_specular: [u8; 3] = [0u8; 3],
+    pub mat_emission: [u8; 3] = [0u8; 3],
+    pub use_shininess_table: bool = false,
+    pub shininess_table: [u8; 128] = [0u8; 128],
+    pub polygon_attr: u32 = 0,
+    /// `polygon_attr` as latched by `BEGIN_VTXS`.
+    pub cur_polygon_attr: u32 = 0,
+    pub tex_param: u32 = 0,
+    pub tex_palette: u32 = 0,
+    pub pos_test_result: [i32; 4] = [0i32; 4],
+    pub vec_test_result: [i16; 3] = [0i16; 3],
+
+    /// The vertices of the polygon being assembled.
+    pub temp_vertices: [render3d.Vertex; 4] = [render3d.Vertex {}; 4],
+    pub polygon_mode: u32 = 0,
+    pub vertex_num: u32 = 0,
+    pub vertex_num_in_poly: u32 = 0,
+    pub num_consecutive_polygons: u32 = 0,
+    /// Polygon RAM index of the polygon a strip continues from.
+    pub last_strip_polygon: u32 = NO_POLYGON,
+
+    /// Parameters of a command that takes more than one, kept until the last arrives.
+    pub exec_params: [u32; 32] = [0u32; 32],
+    pub exec_param_count: u32 = 0,
+
+    /// The bank of vertex and polygon RAM being filled, and what it holds.
+    pub cur_ram_bank: u32 = 0,
+    pub num_vertices: u32 = 0,
+    pub num_polygons: u32 = 0,
+    pub num_opaque_polygons: u32 = 0,
+    pub flush_request: u32 = 0,
+    pub flush_attributes: u32 = 0,
+}
+
+/// Puts the marks for "never written" into polygon RAM at power on. `PolygonRam` starts
+/// as zeros, which would name vertex 0.
+pub fn mark_unused(mut ram: render3d.PolygonRam) {
+    for i in 0u64..4096 {
+        for v in 0u64..10 { ram.polygons[i].vertices[v] = NO_INDEX }
+    }
+    for i in 0u64..2048 { ram.render_list[i] = NO_INDEX }
+}
+
+/// The console's reset. It keeps vertex and polygon RAM, the last position and vector
+/// stack entries and the specular reciprocals, as the reference does.
+pub fn Geometry.reset(mut g: Geometry, mut ram: render3d.PolygonRam) {
+    let spec_recip: [i32; 4] = g.spec_recip
+    let pos_last: [i32; 16] = g.pos_stack[31]
+    let vec_last: [i32; 16] = g.vec_stack[31]
+    g = Geometry {}
+    g.spec_recip = spec_recip
+    g.pos_stack[31] = pos_last
+    g.vec_stack[31] = vec_last
+    ram.render_count = 0
+}
