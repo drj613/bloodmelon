@@ -35,11 +35,16 @@ pub fn load_state(move data: Vec<u8>, mut c9: Cpu, mut c7: Cpu, mut sys: Sys,
             section: c.err_sec.clone(), offset: c.err_at, reason: c.err_reason.clone(),
         })
     }
-    power_on_for_load(mut c9, mut c7, mut sys, mut ar)
+    // a state load keeps what the file does not hold at its power-on values
+    power_on(mut c9, mut c7, mut sys, mut ar)
+    // a state does not hold the shared WRAM mapping. The reference keeps the one in force,
+    // which in a new, direct-booted process gives it all to the ARM7
+    set_swram(mut sys, 3u32)
     c.mode = .Load
     c.pos = 0u64
     walk_file(mut c, mut c9, mut c7, mut sys, mut ar)
     finish_load(mut sys)
+    if sys.host.cart.chip_id != 0u32 { copy_logo(sys, mut ar) }
     cart_boot_key1(mut sys, ar)
     cart_state_loaded(mut sys)
     Option.None
@@ -58,72 +63,6 @@ pub fn save_state(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Vec<
     c.out.put_u32_le(8u64, total)
     let out: std.bytes.Bytes = std.mem.replace(mut c.out, std.bytes.Bytes.new())
     out.into_vec()
-}
-
-/// What the console holds before the file goes over it. A state load keeps what the file
-/// does not hold at these values.
-fn power_on_for_load(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
-    c9 = Cpu {}
-    c7 = Cpu { num: ARM7 }
-    reset_guest(mut sys.guest)
-    sys.host.audio.clear()
-    if sys.host.picture.len() != 0u64 { clear_picture(mut sys.host.picture[0u64]) }
-    clear_views(mut ar)
-    // a run value no page has: the protection maps in the arena are written again in full
-    sys.guest.runs.val[0u64] = 0xFFFF_FFFFu32
-    forget_stop(mut sys.host.hooks[0u64])
-    forget_stop(mut sys.host.hooks[1u64])
-    // the first timing pass reads the ARM9's privileged map: no page of it is cached in a
-    // new console
-    for i in 0u64..PAGE_TABLE_LEN { ar.b[PU_PRIVILEGED + i] = 0u8 }
-    // a state does not hold the shared WRAM mapping. The reference keeps the one in force,
-    // which in a new, direct-booted process gives it all to the ARM7
-    set_swram(mut sys, 3u32)
-}
-
-/// Field by field, so that no whole `Guest` value is built on the stack. The memory the
-/// file holds in full (RAM, VRAM, polygon and vertex RAM) is not cleared.
-fn reset_guest(mut g: Guest) {
-    g.lines = [Lines {}; 2]
-    g.cp15 = Cp15 {}
-    g.wramcnt = 0u32
-    g.swram9 = SwramView {}
-    g.swram7 = SwramView {}
-    g.exmemcnt0 = 0u32
-    g.exmemcnt1 = 0u32
-    g.wifiwaitcnt = 0u32
-    g.powcnt2 = 0u32
-    g.biosprot = 0u32
-    g.code7_index = 0i32
-    g.code7_thumb = false
-    g.bad_vector = false
-    g.runs = Runs {}
-    g.vram = Vram {}
-    g.conductor = Conductor {}
-    g.events = Events {}
-    g.irq = Irq {}
-    g.timers = Timers {}
-    g.lcd = Lcd {}
-    g.frame_counters = FrameCounters {}
-    g.dma = Dma {}
-    g.ipc = Ipc {}
-    g.math = MathUnit {}
-    g.keys = Keys {}
-    g.io9 = Io9 {}
-    g.io7 = Io7 {}
-    g.video = Video {}
-    reset_gx_for_load(mut g.gx)
-    g.sound = Sound {}
-    g.mic = Mic {}
-    g.spi.cnt = 0u16
-    g.spi.power = PowerMan {}
-    g.spi.flash = Flash { image_len: g.spi.flash.image_len }
-    g.spi.touch = Touch {}
-    g.rtc = Rtc {}
-    g.cart = Cart {}
-    // the file does not hold the RF tables a reset reads from the firmware
-    g.wifi = Wifi { rf_index: g.wifi.rf_index, rf_data: g.wifi.rf_data }
-    ap_reset(mut g.wifi.ap)
 }
 
 /// What follows from the loaded registers in the 2D, 3D and sound units.

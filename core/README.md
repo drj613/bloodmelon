@@ -10,10 +10,10 @@ video memory (VRAM banks A to I with `VRAMCNT`, the palettes and OAM), CP15 with
 protection unit, the access timing tables, the main loop with its event list, interrupts,
 halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the keys and
 the pen, the system control registers, the timing of the LCD, the sound unit with its mixer,
-the cartridge slot with a retail cartridge and its save memory, slot 2 with nothing in it, the
-SPI bus with power management, the firmware flash, the touch screen controller and the
-microphone, and the real-time clock. The behaviour is that of melonDS 94f9bf5, its bugs
-included.
+the cartridge slot with a retail cartridge and its save memory or with a homebrew cartridge,
+slot 2 with nothing in it, the SPI bus with power management, the firmware flash, the touch
+screen controller and the microphone, and the real-time clock. The behaviour is that of melonDS
+94f9bf5, its bugs included.
 
 The other devices are not in the loop yet. A run reads the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
@@ -66,6 +66,27 @@ load zeroes.
 A `Sys` is 1.5 MiB. A dev build builds one through temporaries that pass the default 8 MiB
 stack, so a program that builds one raises its stack limit first.
 
+### How a console starts
+
+A console starts from a melonDS savestate or from a ROM. From a ROM it is reset and then
+direct booted, as melonDS does it (`NDS::Reset` and `NDS::SetupDirectBoot`):
+
+- `console_reset` gives the console of a new process: the RAMs, TCMs, VRAM, palettes and OAM
+  are zero and every register has its reset value. melonDS's own reset keeps some registers,
+  among them the operands of the divider and the square root.
+- `direct_boot` copies the header and the two programs of the cartridge in slot 1 into RAM,
+  writes what the firmware would leave in main RAM and in the registers, and starts both CPUs at
+  the header's entry addresses. The firmware is not run, so a ROM is needed.
+
+The host puts the BIOS images and the firmware image in the arena and inserts the cartridge
+first. A generated ARM9 BIOS gets the logo of the ROM's header. The ROM is not copied: the
+cartridge reads the host's mapping.
+
+A ROM is refused, with the header field named, when a program starts below 0x200 or ends past
+the end of the image (the file padded to a power of two), when the 2 KiB secure area runs past
+that end, or when the last word of a program does. In the last two cases melonDS reads past its
+buffer. Load and entry addresses are taken as melonDS takes them.
+
 ### Use
 
 ```
@@ -74,14 +95,18 @@ nds bench  STATE STREAM FRAMES BIOSDIR [OPTION...]
 nds follow STATE STREAM BIOSDIR [OPTION...]
 ```
 
-`STATE` is a melonDS savestate (version 14, gzipped or not), `STREAM` the reference's stream
-from that state, and `BIOSDIR` holds the `bios9.bin` and `bios7.bin` the reference used. Make
-the stream and the expected hashes with a hooks build of refcore:
+`STATE` is a melonDS savestate (version 14, gzipped or not) or the word `boot`, which starts
+the program of the ROM given with `--rom`. `STREAM` is the reference's stream from that start,
+and `BIOSDIR` holds the `bios9.bin` and `bios7.bin` the reference used. Make the stream and the
+expected hashes with a hooks build of refcore:
 
 ```sh
 refcore run --rom ROM --state S --frames 60 --stream STREAM --hash all,insns --out REF.tsv
-nds replay S STREAM 60 BIOSDIR > OURS.tsv
+nds replay S STREAM 60 BIOSDIR --rom ROM > OURS.tsv
 ```
+
+For a start from the ROM, leave `--state` out of the first command and give `boot` as `S` in
+the second.
 
 `replay` prints one line a frame under the column names of `refcore run --hash`: registers,
 timestamps, hashes of the RAMs, VRAM, the palettes and OAM, and a hash of every instruction
@@ -98,9 +123,10 @@ the reading of the stream. `follow` makes the calls of a stream that no main loo
 as `refcore quirks` writes them.
 
 The programs start the console as refcore does: with the firmware melonDS generates, its
-default user settings, and the clock at 2000-01-01 00:00:00. They read no firmware file. A
-savestate does not hold the firmware image; a snapshot does. After a write of the guest or a
-snapshot restore, `firmware_take_dirty` gives the range of the image to write back.
+default user settings, and the clock at 2000-01-01 00:00:00, also after a boot. They read no
+firmware file. A savestate does not hold the firmware image; a snapshot does. After a write of
+the guest or a snapshot restore, `firmware_take_dirty` gives the range of the image to write
+back.
 
 A run that uses the cartridge needs its ROM, named by `--rom`. The file is mapped read only.
 Without it a savestate still loads, and the first access of the cartridge in the state stops
@@ -161,12 +187,12 @@ runs a loop that looks none of them up.
 
 | Command | What it shows |
 |---|---|
-| `nds replay` against `refcore run --hash` | Frames of a real program match the reference, call for call |
+| `nds replay` against `refcore run --hash` | Frames of a real program match the reference, call for call, from a savestate or from the ROM |
 | `nds follow` on the streams of `refcore quirks` | Nine of the ten rare scheduler cases. It cannot make the sleeping pass of `sleep` |
 | `nds follow` on the streams of `refcore cases` | DMA and timer cases match, call for call |
 | [tools/cart-vectors](../tools/cart-vectors/README.md) | The cartridge slot matches the reference's, call for call, with the save memory and the state |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
-| `blood test` | Stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit, the cartridge slots and the chips on the serial ports in the console |
+| `blood test` | Direct boot of two ROMs, stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit, the cartridge slots and the chips on the serial ports in the console |
 | [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
 | [tools/spi-rtc-vectors](../tools/spi-rtc-vectors/README.md) | The SPI bus, its chips, the microphone and the clock match the reference's |
 | `../../tools/io-vectors/gate.sh WORK REF` | [IPC, the divider and root, the keys and the I/O registers](../tools/io-vectors/README.md) match on constructed accesses |
@@ -197,9 +223,12 @@ runs a loop that looks none of them up.
 - The SPI bus and the clock are those of the DS, not the DSi (see
   [their other limits](../tools/spi-rtc-vectors/README.md#known-limits)).
 - A request for GBA mode ends the run with an error.
-- Only a retail cartridge goes in slot 1. A ROM that needs a homebrew, R4, NAND save, infrared
-  or Bluetooth cartridge is refused, as is a DSi-enhanced one. A savestate of a homebrew
-  cartridge loads and saves without a ROM.
+- A ROM that needs an R4, NAND save, infrared or Bluetooth cartridge is refused, as is a
+  DSi-enhanced one. A homebrew cartridge has no SD card and gets no DLDI patch. A savestate of a
+  homebrew cartridge loads and saves without a ROM.
+- The firmware is not run: a console cannot start without a ROM.
+- melonDS marks a savestate as "game running" when the ARM9 jumps to the entry address of the
+  header, at any time. The core checks for it at direct boot only.
 - A savestate with a slot-2 cartridge (`GBCS`) is refused.
 - A savestate holding a value this core would trap on, such as a timer shift of 3, or VRAM maps
   that VRAMCNT does not give, is refused; melonDS loads it.

@@ -71,13 +71,6 @@ pub struct Gx {
     carry_over: render3d.CarryOver = render3d.CarryOver {},
 }
 
-/// Resets what a savestate does not hold of the 3D engine. melonDS never clears the shadow
-/// stencil; it is zero here, as in a process whose memory is new.
-fn reset_gx_for_load(mut g: Gx) {
-    g.geometry = geometry.Geometry {}
-    g.carry_over = render3d.CarryOver {}
-}
-
 /// melonDS `ResetRenderingState`.
 fn reset_rendering_state(mut g: Gx) {
     g.ram.render_count = 0u32

@@ -49,6 +49,15 @@ ERRORS = [
      "    if sys.guest.cart.cart_type == CART_NONE { sys.guest.cart.cart_active = false }\n", ""),
     ("refused ROM forgets the secure area", "cart_rom.blood",
      "    let padded: u64 = 0x1000u64\n", "    sys.host.cart.secure_at = 0u32\n    let padded: u64 = 0x1000u64\n"),
+    ("homebrew ROM below 0x8000 redirected", "cart_protocol.blood",
+     "at < 0x8000u32 && sys.guest.cart.cart_type != CART_HOMEBREW", "at < 0x8000u32"),
+    ("sector read not restarted by its command", "cart_protocol.blood",
+     "(code == 0xC0u8 || code == 0xC1u8)", "code == 0xC1u8"),
+    ("sector buffer kept by a new cartridge", "cart_rom.blood",
+     "    sys.guest.cart.sector = [0u32; 128]\n", ""),
+    ("sector buffer cleared by a reset", "cart_protocol.blood",
+     "    sys.guest.cart.spi_selected = false\n    cart_save_reset(mut sys)",
+     "    sys.guest.cart.spi_selected = false\n    sys.guest.cart.sector = [0u32; 128]\n    cart_save_reset(mut sys)"),
 ]
 
 

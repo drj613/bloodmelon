@@ -14,7 +14,7 @@ pub enum CartError {
     /// The file is under 4 KiB or over 512 MiB.
     Size { len: u64 },
     /// The header places the ARM9 or ARM7 program outside the image or below 0x200.
-    Header,
+    Header { field: str },
     /// The ROM needs a cartridge of this kind, which is not emulated.
     Unsupported { kind: str },
 }
@@ -23,7 +23,7 @@ pub enum CartError {
 pub fn cart_error_text(e: CartError) -> str {
     match e {
         CartError.Size { len } => "a ROM is 4 KiB to 512 MiB, not $len bytes",
-        CartError.Header => "the header places the ARM9 or ARM7 program outside the ROM",
+        CartError.Header { field } => "$field in the header places a program below 0x200 or past the end of the ROM",
         CartError.Unsupported { kind } => "needs a cartridge that is not emulated: $kind",
     }
 }
@@ -44,12 +44,18 @@ pub fn cart_insert(mut sys: Sys, mut ar: Arena, rom: [u8], save: [u8]) -> Option
     let arm7: u32 = std.bytes.load_u32_le(rom, 0x30u64)
     let arm7_len: u32 = std.bytes.load_u32_le(rom, 0x3Cu64)
     // the reference adds in 32 bits, takes a sum that wraps and crashes later
-    if arm9 < 0x200u32 || arm9.to_u64() + arm9_len.to_u64() > padded { return Option.Some(CartError.Header) }
-    if arm7 < 0x200u32 || arm7.to_u64() + arm7_len.to_u64() > padded { return Option.Some(CartError.Header) }
+    if arm9 < 0x200u32 || arm9.to_u64() > padded { return Option.Some(CartError.Header { field: "ARM9ROMOffset" }) }
+    if arm9.to_u64() + arm9_len.to_u64() > padded { return Option.Some(CartError.Header { field: "ARM9Size" }) }
+    if arm7 < 0x200u32 || arm7.to_u64() > padded { return Option.Some(CartError.Header { field: "ARM7ROMOffset" }) }
+    if arm7.to_u64() + arm7_len.to_u64() > padded { return Option.Some(CartError.Header { field: "ARM7Size" }) }
 
     let code: u32 = signed_game_code(std.bytes.load_u32_le(rom, 0x0Cu64))
-    let save_type: u8 = rom_save_type(code).to_u8()
-    if unsupported_kind(rom, code, arm9, save_type) is .Some(kind) {
+    let listed: u8 = rom_save_type(code).to_u8()
+    // homebrew: its program is below the secure area, or its game code is "####"
+    let homebrew: bool = arm9 < 0x4000u32 || code == 0x2323_2323u32
+    // a homebrew cartridge has no save memory, whatever the list says
+    let save_type: u8 = if homebrew { 0u8 } else { listed }
+    if unsupported_kind(rom, code, homebrew, save_type) is .Some(kind) {
         return Option.Some(CartError.Unsupported { kind })
     }
 
@@ -63,7 +69,7 @@ pub fn cart_insert(mut sys: Sys, mut ar: Arena, rom: [u8], save: [u8]) -> Option
         ((size >> 20u32) - 1u32) << 8u32
     } else {
         (0x100u32 - (size >> 28u32)) << 8u32
-    })
+    }) | (if listed >= 8u8 && listed <= 10u8 { 0x0800_0000u32 } else { 0u32 })      // NAND
     sys.host.cart.rom = Option.Some(rom)
     sys.host.cart.secure_at = 0u32
     sys.host.cart.rom_mask = size - 1u32
@@ -75,7 +81,10 @@ pub fn cart_insert(mut sys: Sys, mut ar: Arena, rom: [u8], save: [u8]) -> Option
     sys.host.cart.saved.clear()
     cart_save_insert(mut sys, mut ar, save, save_length(save_type))
 
-    sys.guest.cart.cart_type = CART_RETAIL
+    sys.guest.cart.cart_type = if homebrew { CART_HOMEBREW } else { CART_RETAIL }
+    // a new cartridge's sector buffer
+    sys.guest.cart.sector = [0u32; 128]
+    sys.guest.cart.sector_pos = 0u32
     cart_image_reset(mut sys)
     cart_update_state(mut sys)
     if arm9 >= 0x4000u32 && arm9 < 0x8000u32 { encrypt_secure_area(mut sys, ar, code, arm9) }
@@ -97,15 +106,15 @@ fn signed_game_code(word: u32) -> u32 {
 }
 
 /// The reference's choice of cartridge type, for the types that are not emulated.
-fn unsupported_kind(rom: [u8], code: u32, arm9: u32, save_type: u8) -> Option<str> {
-    // "####"
-    if arm9 < 0x4000u32 || code == 0x2323_2323u32 { return Option.Some("homebrew") }
-    if code == 0x414D_5341u32 && r4_title(rom) { return Option.Some("R4 flash card") }
-    if save_type >= 8u8 { return Option.Some("NAND save") }
-    if (code & 0xFFu32) == 0x49u32 { return Option.Some("infrared") }
-    if (code & 0xFF_FFFFu32) == 0x50_5A55u32 { return Option.Some("Bluetooth") }
-    // with no region the DSi flag is a bad dump, which runs as a DS cartridge
-    if (rom[0x12u64] & 2u8) != 0u8 && std.bytes.load_u32_le(rom, 0x1B0u64) != 0u32 {
+fn unsupported_kind(rom: [u8], code: u32, homebrew: bool, save_type: u8) -> Option<str> {
+    if !homebrew {
+        if code == 0x414D_5341u32 && r4_title(rom) { return Option.Some("R4 flash card") }
+        if save_type >= 8u8 { return Option.Some("NAND save") }
+        if (code & 0xFFu32) == 0x49u32 { return Option.Some("infrared") }
+        if (code & 0xFF_FFFFu32) == 0x50_5A55u32 { return Option.Some("Bluetooth") }
+    }
+    // the DSi flag of a game with no region is a bad dump, which runs as a DS cartridge
+    if (rom[0x12u64] & 2u8) != 0u8 && (homebrew || std.bytes.load_u32_le(rom, 0x1B0u64) != 0u32) {
         return Option.Some("DSi")
     }
     Option.None

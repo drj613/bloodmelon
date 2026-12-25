@@ -218,7 +218,9 @@ public:
 
     NDSCart::NDSCartSlot& Slot() { return NDSCartSlot; }
     NDSCart::NDSCartSlot::Interface& Port(int cpu) { return NDSCartSlot.Interfaces[cpu]; }
-    NDSCart::CartRetail* Card() { return static_cast<NDSCart::CartRetail*>(NDSCartSlot.GetCart()); }
+    NDSCart::CartCommon* Card() { return NDSCartSlot.GetCart(); }
+    // the part with save memory, which a homebrew cartridge lacks
+    NDSCart::CartRetail* Save() { return dynamic_cast<NDSCart::CartRetail*>(NDSCartSlot.GetCart()); }
     bool Inserted() { return NDSCartSlot.GetCart() != nullptr; }
     int Owner() { return (ExMemCnt[0] >> 11) & 1; }
 
@@ -260,7 +262,8 @@ public:
             default: return 0;
             }
         }
-        NDSCart::CartRetail* c = Card();
+        NDSCart::CartCommon* c = Card();
+        NDSCart::CartRetail* r = Save();
         switch (i)
         {
         case 0: return NDSCartSlot.LogicalNum;
@@ -276,13 +279,13 @@ public:
         case 10: return c ? pack(c->ROMCmd) : 0;
         case 11: return c ? c->ROMAddr : 0;
         case 12: return c ? c->SPISelected : 0;
-        case 13: return c ? c->SRAMLength : 0;
-        case 14: return c ? c->SRAMPos : 0;
-        case 15: return c ? c->SRAMCmd : 0;
-        case 16: return c ? c->SRAMAddr : 0;
-        case 17: return c ? c->SRAMStatus : 0;
-        case 18: return c ? c->SRAMSaveAddr : 0;
-        case 19: return c ? c->SRAMSaveLen : 0;
+        case 13: return r ? r->SRAMLength : 0;
+        case 14: return r ? r->SRAMPos : 0;
+        case 15: return r ? r->SRAMCmd : 0;
+        case 16: return r ? r->SRAMAddr : 0;
+        case 17: return r ? r->SRAMStatus : 0;
+        case 18: return r ? r->SRAMSaveAddr : 0;
+        case 19: return r ? r->SRAMSaveLen : 0;
         case 20: return c ? c->Type() : 0;
         case 21: return c ? c->Checksum() : 0;
         default: return 0;
@@ -318,8 +321,8 @@ public:
         if (g_saved || all)
         {
             g_saved = false;
-            u32 length = Card() ? Card()->SRAMLength : 0;
-            REFCORE_NOTE(None, Cart, kMarkSramCrc, 0, 0, length ? CRC32(Card()->SRAM.get(), length) : CRC32(nullptr, 0));
+            u32 length = Save() ? Save()->SRAMLength : 0;
+            REFCORE_NOTE(None, Cart, kMarkSramCrc, 0, 0, length ? CRC32(Save()->SRAM.get(), length) : CRC32(nullptr, 0));
         }
         REFCORE_NOTE(None, Cart, kMarkCheck);
     }
@@ -551,7 +554,8 @@ Case Open(const std::string& name, Rng& rng, const Rom& rom, u32 saveLength, boo
             args.SRAMLength = saveLength;
         }
         auto cart = NDSCart::ParseROM(image.data(), image.size(), nullptr, std::move(args));
-        if (!cart || cart->Type() != 0x101) Fail(name + ": the reference does not take the ROM as a retail cartridge");
+        u32 type = rom.arm9 < 0x4000 || rom.code == 0x23232323 ? 0x201 : 0x101;
+        if (!cart || cart->Type() != type) Fail(name + ": the reference takes the ROM as another kind of cartridge");
         c.nds->SetNDSCart(std::move(cart));
     }
     if (direct) c.nds->Slot().SetupDirectBoot("cartvec");
@@ -961,7 +965,7 @@ void Save(Case& c, int rounds)
     int cpu = c.rng(2);
     c.Own(cpu);
     Spi spi {c, cpu};
-    u32 length = n.Card()->SRAMLength, type = n.Card()->SRAMType;
+    u32 length = n.Save()->SRAMLength, type = n.Save()->SRAMType;
     std::string chip = Chip(length, type);
     std::vector<u32> places = {0, 1, 0xFF, 0x100, 0x1FE, 0x1FF, 0x200, 0xFFFF, 0x10000, 0xFFFFFF};
     if (length)
@@ -1071,6 +1075,34 @@ void SlotTwo(Case& c)
                         n.Read(arm7, addr & ~(width / 8 - 1), width);
                 Reached("slot 2 reads at the end of the ROM area");
             }
+}
+
+// Commands 0xC0 and 0xC1 of a homebrew cartridge, which read and write its sector
+// buffer. Some transfers run against the command's direction.
+void Sectors(Case& c, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        int cpu = c.rng(2);
+        c.Own(cpu);
+        c.RomOn(cpu, c.rng.Chance(50));
+        bool write = c.rng.Chance(50);
+        c.Command(cpu, write ? 0xC1 : 0xC0, c.rng.Word());
+        u32 code = c.rng(8);    // from 2 to 6 the transfer passes the end of the 512 bytes
+        bool outward = c.rng.Chance(90) ? write : !write;
+        c.Transfer(cpu, code << 24 | c.Gaps() | (outward ? 1u << 30 : 0), c.rng.Chance(20) ? c.rng(5) : 0);
+        Reached(std::string(write ? "sector write" : "sector read") + (outward == write ? "" : ", wrong direction"));
+    }
+}
+
+// Reads the whole sector buffer, which shows what a reset or a new cartridge left.
+void ReadSector(Case& c, int cpu)
+{
+    c.Own(cpu);
+    c.RomOn(cpu, false);
+    c.Command(cpu, 0xC0, 0);
+    c.Transfer(cpu, 1u << 24);
+    Reached("sector read back");
 }
 
 // Reset, direct boot and savestate loading, each with a transfer running and a
@@ -1213,14 +1245,17 @@ struct Inserter
             if ((u64)h.ARM9ROMOffset + h.ARM9Size > padded || (u64)h.ARM7ROMOffset + h.ARM7Size > padded)
                 kind = "header";
         }
-        if (kind == "retail")
+        if (kind == "retail" || kind == "homebrew")
         {
             fprintf(stderr, "insert %s: %s\n", name.c_str(), what.c_str());
             nds->SetNDSCart(std::move(cart));
             auto* card = nds->Card();
             chip = card->ID();
-            saveType = card->SRAMType;
-            saveLength = card->SRAMLength;
+            if (auto* save = nds->Save())
+            {
+                saveType = save->SRAMType;
+                saveLength = save->SRAMLength;
+            }
             checksum = card->Checksum();
             u32 arm9 = card->GetHeader().ARM9ROMOffset;
             if (arm9 >= 0x4000 && arm9 < 0x8000 && (size_t)arm9 + 0x800 <= card->GetROMLength())
@@ -1301,6 +1336,10 @@ void Insertions(Rng& rng)
         for (u32 region : {0u, 1u})
             in.Add(with([&](Rom& r) { r.unit = unit; r.region = region; }),
                    "unit " + std::to_string(unit) + " region " + std::to_string(region));
+    // a homebrew cartridge has no save memory, whatever the list says of its code
+    for (u32 type : {5u, 8u})
+        if (u32 code = CodeWithType(type, 0))
+            in.Add(with([&](Rom& r) { r.code = code; r.arm9 = 0x200; }), "listed save type " + std::to_string(type));
     for (u32 type = 0; type <= 10; type++)
     {
         u32 code = CodeWithType(type, 0);
@@ -1550,6 +1589,7 @@ int main(int argc, char** argv)
                     c.Transfer(cpu, code << 24 | gaps | 1u << 30, code == 5 ? 4 : 0);
                 }
         }
+        Sectors(c, 10);         // not commands of a game
         Interruptions(c, 200);
         Close(c);
     }
@@ -1667,6 +1707,33 @@ int main(int argc, char** argv)
         Reset(c);
         DirectBoot(c);
         Noise(c, 300);
+        Close(c);
+    }
+    {
+        Rom r;
+        r.code = UnlistedCode(rng);
+        r.arm9 = 0x200;
+        Case c = Open("homebrew", rng, r, 0, false);
+        Sectors(c, 10);         // not commands yet
+        for (int i = 0; i < 2; i++)
+        {
+            // the handshake resets the console, which keeps the sector buffer
+            Handshake(c, i);
+            ReadSector(c, i);
+            DataCommands(c, i, 20);
+            Sectors(c, 40);
+        }
+        Restarts(c, 12);
+        Handshake(c, 0);
+        Sectors(c, 20);
+        Rom other;
+        other.code = 0x23232323;
+        Replace(c, 1, Build(other, rng), 0);
+        c.rom = other;
+        Handshake(c, 1);
+        ReadSector(c, 1);
+        Sectors(c, 20);
+        Noise(c, 1500);
         Close(c);
     }
     Insertions(rng);

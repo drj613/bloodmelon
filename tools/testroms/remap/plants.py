@@ -143,7 +143,7 @@ def main(plants=PLANTS, suite=remap.HERE, description=__doc__):
         list(pool.map(lambda n: remap.record(n, ref, work / "programs" / n, suite), programs))
 
         def fails(core, name):
-            found = remap.replay(str(core), work / "programs" / name, bios)
+            found = remap.replay(str(core), work / "programs" / name, name, bios)
             if name in expected:
                 return not (found and found.startswith(expected[name]))
             return found is not None

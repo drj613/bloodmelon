@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Direct boot of ROMs built here. The expected state and traces are the reference's:
+/// `tools/refcore` on the same ROM.
+namespace nds;
+
+extern service BootTest {
+    @c_symbol("core_boot_reference") fn reference() -> std.ffi.CFn<u64>;
+    @c_symbol("core_boot_header") fn header() -> std.ffi.CFn<u64>;
+    @c_symbol("core_boot_load") fn load() -> std.ffi.CFn<u64>;
+    @c_symbol("core_boot_again") fn again() -> std.ffi.CFn<u64>;
+    @c_symbol("core_boot_refusals") fn refusals() -> std.ffi.CFn<u64>;
+}
+
+const BOOT_ROM_BYTES: u64 = 0x8000
+
+/// The ARM9 reads the I/O registers and the main RAM words that direct boot sets, and its
+/// CP15 registers, then loops: every value read is in the trace.
+const BOOT_ARM9: [u32; 56] = [
+    0xE321F0D2, 0xE1A0800D, 0xE321F0D3, 0xE1A0900D, 0xE28F003C, 0xE4901004,
+    0xE3510000, 0x15912000, 0x1AFFFFFB, 0xEE112F10, 0xEE122F10, 0xEE122F30,
+    0xEE132F10, 0xEE152F50, 0xEE152F70, 0xEE162F13, 0xEE162F16, 0xEE162F17,
+    0xEE192F11, 0xEE192F31, 0xEAFFFFEE, 0x04000004, 0x04000130, 0x040001A0,
+    0x040001A4, 0x04000204, 0x04000240, 0x04000247, 0x04000280, 0x04000290,
+    0x04000298, 0x040002B0, 0x040002B8, 0x04000300, 0x04000304, 0x027FF800,
+    0x027FF808, 0x027FF850, 0x027FFC00, 0x027FFC08, 0x027FFC10, 0x027FFC30,
+    0x027FFC40, 0x027FFC80, 0x027FFCE0, 0x027FFE00, 0x027FFF5C, 0x02000000,
+    0x027FFFFC, 0x03000000, 0x05000000, 0x07000000, 0x08000000, 0x0A000000,
+    0xFFFF0020, 0,
+]
+
+/// The ARM7's reads, after it left Thumb state.
+const BOOT_ARM7: [u32; 33] = [
+    0x4700A000, 0xE321F0D2, 0xE1A0800D, 0xE321F0D3, 0xE1A0900D, 0xE28F0010,
+    0xE4901004, 0xE3510001, 0x15912000, 0x1AFFFFFB, 0xEAFFFFF9, 0x00000000,
+    0x04000004, 0x04000130, 0x04000134, 0x04000138, 0x040001A0, 0x040001A4,
+    0x040001C0, 0x04000204, 0x04000206, 0x04000241, 0x04000300, 0x04000304,
+    0x04000500, 0x04000504, 0x027FFC80, 0x027FFFF0, 0x03800000, 0x037F8000,
+    0x08000000, 0x0A000000, 0x00000001,
+]
+
+fn put_word(mut rom: Vec<u8>, at: u64, value: u32) {
+    for i in 0u64..4u64 { rom[at + i] = (value >> (i * 8u64).to_u32()).to_u8() }
+}
+
+/// A homebrew ROM with the two programs. `arm9` and `arm7` are the header's four words of
+/// each: ROM offset, entry, load address and size. An ARM9 program at 0x4000 follows 2 KiB
+/// of secure area, marked as decrypted.
+fn boot_rom(arm9: [u32; 4], arm7: [u32; 4]) -> Vec<u8> {
+    let rom: Vec<u8> = Vec.new()
+    for _ in 0u64..BOOT_ROM_BYTES { rom.push(0u8) }
+    put_word(mut rom, 0u64, 0x544F_4F42u32)          // "BOOT"
+    put_word(mut rom, 0x0Cu64, 0x2323_2323u32)       // "####", which makes it homebrew
+    for i in 0u64..4u64 {
+        put_word(mut rom, 0x20u64 + i * 4u64, arm9[i])
+        put_word(mut rom, 0x30u64 + i * 4u64, arm7[i])
+    }
+    for i in 0u64..0x9Cu64 { rom[0xC0u64 + i] = i.to_u8() ^ 0x5Au8 }
+    put_word(mut rom, 0x6Cu64, 0x1111_BEEFu32)       // secure area CRC
+    put_word(mut rom, 0x15Cu64, 0x1234_CF56u32)      // logo CRC, header CRC
+    put_word(mut rom, 0x16Cu64, 0x5566_7788u32)      // the last word of the header boot copies
+
+    let program: u64 = arm9[0u64].to_u64()
+    if program == 0x4000u64 {
+        for i in 0u64..0x200u64 { put_word(mut rom, program + i * 4u64, 0x2200_0000u32 + i.to_u32()) }
+        put_word(mut rom, program, 0xE7FF_DEFFu32)
+        put_word(mut rom, program + 4u64, 0xE7FF_DEFFu32)
+        program += 0x800u64
+    }
+    for i in 0u64..56u64 { put_word(mut rom, program + i * 4u64, BOOT_ARM9[i]) }
+    for i in 0u64..33u64 { put_word(mut rom, arm7[0u64].to_u64() + i * 4u64, BOOT_ARM7[i]) }
+    rom
+}
+
+fn plain_rom() -> Vec<u8> {
+    boot_rom([0x4000u32, 0x0200_4800u32, 0x0200_4000u32, 0x8E0u32],
+             [0x6000u32, 0x037F_8001u32, 0x037F_8000u32, 0x84u32])
+}
+
+/// Numbers the reference masks: an entry with bit 1 set, a load address and a size that are
+/// not multiples of 4, an ARM9 program below the secure area, and an ARM7 load address
+/// where nothing is.
+fn masked_rom() -> Vec<u8> {
+    boot_rom([0x200u32, 0x0200_0002u32, 0x0200_0001u32, 0x1FDu32],
+             [0x6000u32, 0x037F_8001u32, 0x0A00_0000u32, 0x84u32])
+}
+
+/// A new console that booted `rom` as `nds replay boot` does.
+fn booted(rom: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<BootError> {
+    start_as_recorder(mut sys, mut ar)
+    let save: Vec<u8> = Vec.new()
+    assert cart_insert(mut sys, mut ar, rom, save.view_of()) is Option.None
+    boot(mut c9, mut c7, mut sys, mut ar)
+}
+
+/// The hash of the savestate up to the Wi-Fi section.
+fn state_hash(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> u64 {
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    // TODO when the Wi-Fi unit is in the core: hash the whole file
+    xxh64(file.view_of()[0u64..section_at(file.view_of(), "WIFI")])
+}
+
+/// Runs to the end of a frame without a stream. Until the geometry engine is part of the
+/// run, the run stops at each of its calls; these programs give it no command.
+fn finish_frame(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    loop {
+        match run(mut c9, mut c7, mut sys, mut ar) {
+            Stopped.Frame => return,
+            Stopped.Error { why } => {
+                assert why == ERROR_UNWRITTEN + TAG_GX || why == ERROR_UNWRITTEN + TAG_GEOMETRY
+                sys.guest.conductor.error = 0u32
+            },
+            _ => assert false,
+        }
+    }
+}
+
+/// The state after boot, then the instructions of two frames: how many each CPU ran, and
+/// the hash of their registers and times.
+@c_fn("core_boot_reference")
+fn boot_reference_entry(mut ar: Arena) -> u32 {
+    let rom: Vec<u8> = plain_rom()
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
+    // the generated BIOS has the header's logo, and no byte past it
+    for i in 0u64..0x9Cu64 { assert ar.b[BIOS9 + 0x20u64 + i] == rom[0xC0u64 + i] }
+    assert ar.b[BIOS9 + 0xBCu64] == 0u8
+    assert state_hash(mut c9, mut c7, mut sys, mut ar) == 13742261346387149797u64
+
+    let counts: [u64; 4] = [42376u64, 215460, 42377, 215460]
+    let hashes: [u64; 4] = [0x28E0_143F_6ECA_6944u64, 0xEF41_4E2F_87AE_CCA4,
+                             0x4926_ED7B_715E_8251, 0xEF01_7571_806B_4E73]
+    sys.host.tracing = true
+    for frame in 0u64..2u64 {
+        trace_reset(mut sys.host.trace[0u64])
+        trace_reset(mut sys.host.trace[1u64])
+        finish_frame(mut c9, mut c7, mut sys, mut ar)
+        for cpu in 0u64..2u64 {
+            assert sys.host.trace[cpu].n == counts[frame * 2u64 + cpu]
+            assert trace_hash(sys.host.trace[cpu]) == hashes[frame * 2u64 + cpu]
+        }
+    }
+
+    // a BIOS with the CRC of the console's own keeps its logo bytes
+    std.slice.fill(mut ar.b[BIOS9..BIOS9 + BIOS9_LEN], 0u8)
+    let native: [u8; 4] = [0x80u8, 0x4B, 0x8C, 0xC5]
+    for i in 0u64..4u64 { ar.b[BIOS9 + BIOS9_LEN - 4u64 + i] = native[i] }
+    assert boot(mut c9, mut c7, mut sys, mut ar) is Option.None
+    assert ar.b[BIOS9 + 0x20u64] == 0u8
+    1u32
+}
+
+@c_fn("core_boot_header")
+fn boot_header_entry(mut ar: Arena) -> u32 {
+    let rom: Vec<u8> = masked_rom()
+    let sys: Sys = Sys.new()
+    sys.guest.cart.key1_buf[0u64] = 7u32
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
+    assert state_hash(mut c9, mut c7, mut sys, mut ar) == 5065553526259057109u64
+    // only a program in the secure area leaves a key table
+    assert sys.guest.cart.key1_buf[0u64] == 0u32
+    1u32
+}
+
+/// A load of the booted console's state into a used console gives the whole booted console
+/// back, with what the file does not hold.
+@c_fn("core_boot_load")
+fn boot_load_entry(mut ar: Arena) -> u32 {
+    let rom: Vec<u8> = plain_rom()
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
+    // with the protection unit on, the pages of no region have no rights
+    cp15_write(mut c9, mut sys, mut ar, 0x100u32, 0x0005_2079u32)
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    let memory: Vec<u8> = std.slice.to_vec(ar.b)
+    let key1: [u32; 1042] = sys.guest.cart.key1_buf
+
+    std.slice.fill(mut ar.b, 0u8)
+    let other: Sys = Sys.new()
+    start_as_recorder(mut other, mut ar)
+    let save: Vec<u8> = Vec.new()
+    assert cart_insert(mut other, mut ar, rom.view_of(), save.view_of()) is Option.None
+    assert load_state(file.clone(), mut c9, mut c7, mut other, mut ar) is Option.None
+    let code_cycles: i32 = c9.region_code_cycles
+    use_console(mut c9, mut c7, mut other, mut ar)
+    set_swram(mut other, 0u32)
+    assert load_state(file, mut c9, mut c7, mut other, mut ar) is Option.None
+    assert files_equal(ar.b, memory.view_of())
+    assert c9.region_code_cycles == code_cycles
+    assert other.host.cart.saved.len() == 0u64
+    assert other.guest.wramcnt == 3u32 && other.guest.swram7.mapped && !other.guest.swram9.mapped
+    for i in 0u64..1042u64 { assert other.guest.cart.key1_buf[i] == key1[i] }
+    1u32
+}
+
+/// Values in each part that a reset has to set.
+fn use_console(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    c9.r[3u64] = 7u32
+    c9.r_fiq[2u64] = 7u32
+    c7.r_und[0u64] = 7u32
+    c7.cpsr = 0x1Fu32
+    sys.guest.math.numer = 7u64
+    sys.guest.math.denom = 7u64
+    sys.guest.mic.open_mask = 1u8
+    rtc_set_date_time(mut sys, 2011i32, 5i32, 6i32, 7i32, 8i32, 9i32)
+    sys.guest.spi.cnt = 0x8800u32.to_u16()
+    sys.guest.keys.control[0u64] = 7u32
+    sys.guest.timers.counter[1u64] = 7u32
+    sys.guest.irq.ie[0u64] = 7u32
+    sys.guest.exmemcnt0 = 0x0001u32
+    sys.guest.biosprot = 0u32
+    sys.guest.io9.postflg = 3u32
+    sys.guest.gx.clear_attr1 = 7u32
+    sys.guest.sound.channel[0u64].cnt = 7u32
+    sys.guest.cart.interface[0u64].rom_cnt = 7u32
+    sys.guest.cart.cmd_enc_mode = 1u32
+    sys.guest.cart.key1_buf[0u64] = 7u32
+    sys.guest.cart.sector[0u64] = 7u32
+    sys.host.cart.saved.push(SaveRange { at: 0u32, len: 1u32 })
+    std.slice.fill(mut ar.b[PU_USER..PU_USER + PAGE_TABLE_LEN], 0xFFu8)
+    std.slice.fill(mut ar.b[PU_PRIVILEGED..PU_PRIVILEGED + PAGE_TABLE_LEN], 0xFFu8)
+    for at in [MAIN_RAM + 0x10u64, WRAM7, SWRAM, ITCM + 0x20u64, DTCM, PALETTE, OAM, WIFI_RAM, VRAM + 5u64] {
+        ar.b[at] = 0xA5u8
+    }
+    ar.vram_a.bg[5u64] = 0xA5u8
+}
+
+/// A boot in a console that ran gives the console a new process gives.
+@c_fn("core_boot_again")
+fn boot_again_entry(mut ar: Arena) -> u32 {
+    let rom: Vec<u8> = plain_rom()
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    let memory: Vec<u8> = std.slice.to_vec(ar.b)
+    let key1: [u32; 1042] = sys.guest.cart.key1_buf
+
+    use_console(mut c9, mut c7, mut sys, mut ar)
+    assert boot(mut c9, mut c7, mut sys, mut ar) is Option.None
+    let second: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    assert files_equal(second.view_of(), file.view_of())
+    assert files_equal(ar.b, memory.view_of())
+    assert sys.guest.math.numer == 0u64 && sys.guest.math.denom == 0u64
+    assert sys.guest.cart.sector[0u64] == 0u32
+    assert ar.vram_a.bg[5u64] == 0u8
+    for i in 0u64..1042u64 { assert sys.guest.cart.key1_buf[i] == key1[i] }
+
+    // a state brings a cartridge into an empty slot, and a reset empties the slot again
+    let empty: Sys = Sys.new()
+    assert load_state(file, mut c9, mut c7, mut empty, mut ar) is Option.None
+    assert empty.guest.cart.cart_type == CART_HOMEBREW
+    console_reset(mut c9, mut c7, mut empty, mut ar)
+    assert empty.guest.cart.cart_type == CART_NONE && !empty.guest.cart.cart_active
+    1u32
+}
+
+fn insert_refusal(mut ar: Arena, at: u64, value: u32) -> str {
+    let rom: Vec<u8> = plain_rom()
+    put_word(mut rom, at, value)
+    let sys: Sys = Sys.new()
+    let save: Vec<u8> = Vec.new()
+    match cart_insert(mut sys, mut ar, rom.view_of(), save.view_of()) {
+        Option.Some(e) => cart_error_text(e),
+        Option.None => "",
+    }
+}
+
+fn boot_refusal(mut ar: Arena, arm9: [u32; 4], arm7: [u32; 4]) -> str {
+    let rom: Vec<u8> = Vec.new()
+    let good: Vec<u8> = plain_rom()
+    for i in 0u64..BOOT_ROM_BYTES { rom.push(good[i]) }
+    for i in 0u64..4u64 {
+        put_word(mut rom, 0x20u64 + i * 4u64, arm9[i])
+        put_word(mut rom, 0x30u64 + i * 4u64, arm7[i])
+    }
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    match booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) {
+        Option.Some(e) => boot_error_text(e),
+        Option.None => "",
+    }
+}
+
+/// The header numbers that insertion and boot refuse, each at its first refused value.
+@c_fn("core_boot_refusals")
+fn boot_refusals_entry(mut ar: Arena) -> u32 {
+    let outside: str = " in the header places a program below 0x200 or past the end of the ROM"
+    assert insert_refusal(mut ar, 0x20u64, 0x1FFu32) == "ARM9ROMOffset$outside"
+    assert insert_refusal(mut ar, 0x2Cu64, 0x4001u32) == "ARM9Size$outside"
+    assert insert_refusal(mut ar, 0x30u64, 0x8001u32) == "ARM7ROMOffset$outside"
+    assert insert_refusal(mut ar, 0x3Cu64, 0x2001u32) == "ARM7Size$outside"
+    // the DSi bit of the unit code, with no region
+    assert insert_refusal(mut ar, 0x10u64, 0x0002_0000u32) == "needs a cartridge that is not emulated: DSi"
+
+    let arm9: [u32; 4] = [0x200u32, 0x0200_0000u32, 0x0200_0000u32, 4u32]
+    let arm7: [u32; 4] = [0x200u32, 0x037F_8000u32, 0x037F_8000u32, 4u32]
+    assert boot_refusal(mut ar, [0x7801u32, 0x0200_0000u32, 0x0200_0000u32, 4u32], arm7)
+        == "ARM9ROMOffset in the header puts the 2 KiB secure area past the end of the ROM"
+    let last: str = " in the header is not a multiple of 4 and the program's last word runs past the end of the ROM"
+    assert boot_refusal(mut ar, [0x201u32, 0x0200_0000u32, 0x0200_0000u32, 0x7DFFu32], arm7) == "ARM9Size$last"
+    assert boot_refusal(mut ar, arm9, [0x7E01u32, 0x037F_8000u32, 0x037F_8000u32, 0x1FFu32]) == "ARM7Size$last"
+    1u32
+}
+
+test "boot: state and two frames as the reference's" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.reference()) }
+    }
+}
+
+test "boot: masked header numbers as in the reference" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.header()) }
+    }
+}
+
+test "boot: a load of the booted state into a used console gives the booted one" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.load()) }
+    }
+}
+
+test "boot: a used console boots as a new one" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.again()) }
+    }
+}
+
+test "boot: refused header numbers" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.refusals()) }
+    }
+}

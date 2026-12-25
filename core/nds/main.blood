@@ -51,6 +51,7 @@ const USAGE: str = "usage: nds replay STATE STREAM FRAMES BIOSDIR [OPTION...]
        nds hooksmc FILE
        nds tlbtest SEED OPS
        nds putest SEED N
+A STATE of boot starts the program of the ROM in place of a savestate.
 A STREAM of - is read from standard input.
 options of replay, bench and follow:
   --rom FILE       the ROM of the cartridge in slot 1

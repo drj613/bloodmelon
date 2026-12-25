@@ -134,12 +134,11 @@ def check_program(stream):
 
 
 def record(name, ref, out, suite=HERE):
-    """Builds the program and runs it on the reference: start state, stream, per-frame hashes."""
+    """Builds the program and runs it on the reference: stream and per-frame hashes."""
     out.mkdir(parents=True, exist_ok=True)
     rom = build(name, out, suite)
     argv = [ref, "run", "--rom", str(rom), "--frames", str(FRAMES), "--hash", "all,insns",
-            "--out", str(out / "ref.tsv"), "--stream", str(out / "stream.bin"),
-            "--stream-start", str(out / "start.state")]
+            "--out", str(out / "ref.tsv"), "--stream", str(out / "stream.bin")]
     r = sh(argv)
     # a program that turns the power off ends the run after that frame, with status 1
     if r.returncode and "core requested stop, reason %d\n" % POWER_OFF not in r.stderr:
@@ -147,11 +146,11 @@ def record(name, ref, out, suite=HERE):
     check_program(out / "stream.bin")
 
 
-def replay(core, out, bios):
+def replay(core, out, name, bios):
     """None when the core agrees with the reference, else the first difference."""
     head, want = table((out / "ref.tsv").read_text())
-    r = sh([core, "replay", str(out / "start.state"), str(out / "stream.bin"), str(len(want)), str(bios)],
-           timeout=120)
+    r = sh([core, "replay", "boot", str(out / "stream.bin"), str(len(want)), str(bios),
+            "--rom", str(out / (name + ".nds"))], timeout=120)
     if r.returncode:
         lines = r.stderr.strip().splitlines()
         return lines[0] if lines else "exit status %d" % r.returncode
@@ -177,7 +176,7 @@ def zero_bios(work):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ref", required=True, help="refcore built with REFCORE_HOOKS=ON")
-    p.add_argument("--core", required=True, help="the core under test: CORE replay STATE STREAM FRAMES BIOSDIR")
+    p.add_argument("--core", required=True, help="the core under test: CORE replay boot STREAM FRAMES BIOSDIR --rom ROM")
     p.add_argument("--suite", help="a directory with its own cases/ and known.tsv")
     p.add_argument("--work", help="keep the ROMs and streams here")
     p.add_argument("--jobs", type=int, default=2)
@@ -205,13 +204,12 @@ def main():
         out = work / name
         try:
             record(name, ref, out, suite)
-            found = replay(core, out, bios)
+            found = replay(core, out, name, bios)
         except Failure as e:
             return name, "BROKEN", str(e)
         finally:
-            # a start state is 18 MB, a stream may be more
+            # a stream is large
             if temp:
-                (out / "start.state").unlink(missing_ok=True)
                 (out / "stream.bin").unlink(missing_ok=True)
         if name in expected:
             if found and found.startswith(expected[name]):

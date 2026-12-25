@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// `replay`, `bench` and `follow`: a savestate, a boundary stream of the reference running
-/// on from it, and the BIOS images it used (bios9.bin, bios7.bin).
+/// `replay`, `bench` and `follow`: a savestate or a direct boot of the ROM, a boundary stream
+/// of the reference running on from it, and the BIOS images it used (bios9.bin, bios7.bin).
 namespace nds;
 
 pub struct Options {
@@ -69,6 +69,10 @@ pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
     }
     if o.save != "" && o.rom == "" {
         std.sys.Stdio.eprintln("nds: --save names the save memory of a cartridge: give its ROM with --rom")
+        return Option.None
+    }
+    if o.state == "boot" && o.rom == "" {
+        std.sys.Stdio.eprintln("nds: boot starts the program of a cartridge, and the firmware is not run: give a ROM with --rom")
         return Option.None
     }
     Option.Some(o)
@@ -156,6 +160,15 @@ fn start_as_recorder(mut sys: Sys, mut ar: Arena) {
     rtc_set_date_time(mut sys, 2000i32, 1i32, 1i32, 0i32, 0i32, 0i32)
 }
 
+/// The rest of `Machine::Setup` for a console that starts from its cartridge: reset, direct
+/// boot, and the clock again.
+fn boot(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<BootError> {
+    console_reset(mut c9, mut c7, mut sys, mut ar)
+    if direct_boot(mut c9, mut c7, mut sys, mut ar) is .Some(e) { return Option.Some(e) }
+    rtc_set_date_time(mut sys, 2000i32, 1i32, 1i32, 0i32, 0i32, 0i32)
+    Option.None
+}
+
 /// Fills the console from the files and opens the stream. Nothing, with a message printed,
 /// when a file is not what it should be.
 /// `rom` and `save` are the files of `--rom` and `--save`.
@@ -163,20 +176,24 @@ fn setup(o: Options, rom: [u8], save: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: S
     if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return Option.None }
     if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return Option.None }
     start_as_recorder(mut sys, mut ar)
-    // the cartridge goes in before the state, as in a new console that loads it
+    // the cartridge goes in before the boot or the state, as in a new console
     if o.rom != "" {
         if cart_insert(mut sys, mut ar, rom, save) is .Some(e) {
             std.sys.Stdio.eprintln("nds: ${o.rom}: ${cart_error_text(e)}")
             return Option.None
         }
     }
-    let Option.Some(state) = read_state(o.state.clone())? else { return Option.None }
-    match load_state(state, mut c9, mut c7, mut sys, mut ar) {
-        Option.Some(e) => {
+    if o.state == "boot" {
+        if boot(mut c9, mut c7, mut sys, mut ar) is .Some(e) {
+            std.sys.Stdio.eprintln("nds: ${o.rom}: ${boot_error_text(e)}")
+            return Option.None
+        }
+    } else {
+        let Option.Some(state) = read_state(o.state.clone())? else { return Option.None }
+        if load_state(state, mut c9, mut c7, mut sys, mut ar) is .Some(e) {
             std.sys.Stdio.eprintln("nds: ${o.state}: ${load_error_text(e)}")
             return Option.None
-        },
-        Option.None => {},
+        }
     }
     sys.host.rederive_every = o.rederive
     if o.hooks != "" && !(load_hooks(o.hooks.clone(), mut sys)?) { return Option.None }

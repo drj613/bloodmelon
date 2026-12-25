@@ -6,9 +6,6 @@
 /// (cart_slot.blood); save memory is in the arena.
 namespace nds;
 
-/// No save memory. Test programs are of this type.
-pub const CART_HOMEBREW: u32 = 0x201
-
 fn walk_interface(mut c: Codec, mut f: CartInterface) {
     c.u16(mut f.spi_cnt)
     c.u8(mut f.spi_data)

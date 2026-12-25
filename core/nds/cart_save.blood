@@ -32,12 +32,22 @@ fn cart_save_insert(mut sys: Sys, mut ar: Arena, file: [u8], length: u32) {
 
 /// The chip select line goes low: the next byte is a command.
 fn cart_spi_select(mut sys: Sys) {
-    if !cart_missing(mut sys) { sys.guest.cart.sram_pos = 0u32 }
+    if cart_missing(mut sys) { return }
+    // a cartridge without save memory notes the line and nothing else
+    if sys.guest.cart.cart_type == CART_HOMEBREW {
+        sys.guest.cart.spi_selected = true
+    } else {
+        sys.guest.cart.sram_pos = 0u32
+    }
 }
 
 /// The chip select line goes high: an enabled write ends, and its range is listed.
 fn cart_spi_release(mut sys: Sys) {
     if cart_missing(mut sys) { return }
+    if sys.guest.cart.cart_type == CART_HOMEBREW {
+        sys.guest.cart.spi_selected = false
+        return
+    }
     if (sys.guest.cart.sram_status & STATUS_WRITE_ENABLED) == 0u8 || sys.guest.cart.sram_save_len == 0u32 { return }
     let mask: u32 = sys.guest.cart.sram_length.wrapping_sub(1u32)
     // the reference masks the length too: a write of exactly the whole chip has length 0
@@ -53,6 +63,7 @@ fn cart_spi_release(mut sys: Sys) {
 /// One byte to the chip and the byte it sends back.
 fn cart_spi_transfer(mut sys: Sys, mut ar: Arena, value: u8) -> u8 {
     if cart_missing(mut sys) { return 0u8 }
+    if sys.guest.cart.cart_type == CART_HOMEBREW { return 0xFFu8 }
     let kind: u32 = sys.host.cart.save_type
     if kind == 0u32 { return 0u8 }
     let answer: u8 = 0xFFu8

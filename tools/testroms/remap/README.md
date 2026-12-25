@@ -7,8 +7,8 @@ on such a core. These DS programs do it on purpose.
 
 `remap.py` builds each program for both CPUs with clang and ld.lld, records it on
 [refcore](../../refcore/README.md) with a
-[boundary stream](../../refcore/STREAM.md), replays the stream on the core under
-test and compares every hash and register column.
+[boundary stream](../../refcore/STREAM.md), boots the same ROM in the core under
+test, replays the stream on it and compares every hash and register column.
 
 ## Run
 

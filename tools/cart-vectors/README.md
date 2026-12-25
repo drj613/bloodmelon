@@ -15,7 +15,7 @@ command in each encryption mode, each block size, clock and gap, the IRQ on and 
 started during another, CPU and DMA reads, both slot owners, every save type with no save file and
 with an exact, short and long one, console reset, direct boot and savestate loading during a
 transfer, the cartridge held in reset, a cartridge replaced while the console runs, the empty
-slot 2, and ROMs that insertion refuses.
+slot 2, a homebrew cartridge, and ROMs that insertion refuses.
 
 ## Build
 
@@ -30,7 +30,7 @@ tools/cart-vectors/gate.sh .work/cart path/to/melonDS
 ```
 
 builds the generator, writes the cases (about 600 MB), compares, requires every path of
-[`paths.txt`](paths.txt) to be reached, plants sixteen errors and requires the cases to catch each,
+[`paths.txt`](paths.txt) to be reached, plants twenty errors and requires the cases to catch each,
 and runs blood-check. It ends with `gate passed` or `gate failed` and the steps that did.
 
 Each group `ROM SAVE STATE STREAM` after the two directories replays a recording of
@@ -44,7 +44,7 @@ Each group `ROM SAVE STATE STREAM` after the two directories replays a recording
 | `run.py --work DIR replay ROM SAVE STATE STREAM` | compares one recording |
 | `run.py --work DIR states ROM SAVE STATE...` | loads the slot from each savestate and reads its save memory back through the save commands |
 | `run.py --work DIR bench ROM SAVE STATE STREAM 0\|1\|10` | makes the recorded calls without comparing, that many times, for counting instructions and memory |
-| `plant.py --work DIR VECTORS` | the sixteen planted errors |
+| `plant.py --work DIR VECTORS` | the twenty planted errors |
 | `cartvec bench ROM SAVE STATE STREAM PASSES` | makes the same calls as `run.py bench` on the reference |
 | `cartvec count COMMAND...` | runs a command and prints the user instructions it executes |
 
@@ -62,8 +62,8 @@ Recordings and savestates of a ROM contain parts of it. Keep them out of the rep
 
 ## Differences from the reference
 
-- A ROM that needs another kind of cartridge (homebrew, R4, NAND save, infrared, Bluetooth) is
-  refused with its name.
+- A ROM that needs an R4, NAND save, infrared or Bluetooth cartridge is refused with its name.
+- A homebrew cartridge has no SD card, so commands 0xC0 and 0xC1 only move the sector buffer.
 - A DSi-enhanced game is refused, although the reference runs it on a DS.
 - A ROM whose ARM9 or ARM7 program size wraps 32 bits is refused as a bad header. The reference
   accepts it and reads past its image.

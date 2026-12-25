@@ -94,6 +94,11 @@ fn load_cart_state(mut sys: Sys, mut ar: Arena, d: [u8]) -> bool {
     for i in 0u64..8u64 { sys.guest.cart.rom_cmd[i] = c.u8(d) }
     sys.guest.cart.rom_addr = c.u32(d)
     sys.guest.cart.spi_selected = c.flag(d)
+    // a homebrew cartridge has no save memory, and its `NDCS` ends here
+    if kind == CART_HOMEBREW {
+        cart_state_loaded(mut sys)
+        return true
+    }
     let length: u32 = c.u32(d)
     if length.to_u64() > ar.b.len() - SRAM { return false }
     sys.guest.cart.sram_length = length
@@ -331,7 +336,7 @@ fn insert(mut sys: Sys, mut ar: Arena, rom: [u8], save: [u8]) -> bool needs { st
         Option.Some(e) => {
             let what: str = match e {
                 CartError.Size { .. } => "the size",
-                CartError.Header => "the header",
+                CartError.Header { .. } => "the header",
                 CartError.Unsupported { kind } => kind,
             }
             std.sys.Stdio.eprintln("cartcheck: the ROM is refused: $what")
@@ -614,16 +619,16 @@ fn check_insertion(mut ar: Arena, rom: [u8], line: [u8]) -> u64 needs { std.sys.
     let kind: str = match cart_insert(mut sys, mut ar, rom, save.view_of()) {
         Option.Some(e) => match e {
             CartError.Size { .. } => "size",
-            CartError.Header => "header",
+            CartError.Header { .. } => "header",
             CartError.Unsupported { kind } => kind.clone(),
         },
-        Option.None => "retail",
+        Option.None => if sys.guest.cart.cart_type == CART_HOMEBREW { "homebrew" } else { "retail" },
     }
     if kind != want {
         std.sys.Stdio.eprintln("  insert $name ($what): taken as $kind, reference $want")
         return 1u64
     }
-    if kind != "retail" { return 0u64 }
+    if kind != "retail" && kind != "homebrew" { return 0u64 }
     differs_at(name, "the chip id", cart_chip_id(sys).to_u64(), column_number(line, 2u64))
         + differs_at(name, "the checksum", sys.guest.cart.cart_checksum.to_u64(), column_number(line, 3u64))
         + differs_at(name, "the save type", sys.host.cart.save_type.to_u64(), column_number(line, 4u64))

@@ -146,6 +146,8 @@ insert: header, length 8192
 insert: homebrew, ARM9 at 0x200
 insert: homebrew, ARM9 at 0x3FFF
 insert: homebrew, code ####
+insert: homebrew, listed save type 5
+insert: homebrew, listed save type 8
 insert: infrared, code I
 insert: retail, ARM7 at 0x200
 insert: retail, ARM7 to the end
@@ -266,6 +268,11 @@ save type 7, long file
 save type 7, no save file
 save type 7, short file
 savestate loaded
+sector read
+sector read back
+sector read, wrong direction
+sector write
+sector write, wrong direction
 secure area at an unaligned address
 secure area decrypted
 secure area not decryptable

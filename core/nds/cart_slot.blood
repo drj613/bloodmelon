@@ -16,6 +16,8 @@ namespace nds;
 
 pub const CART_NONE: u32 = 0
 pub const CART_RETAIL: u32 = 0x101
+/// No save memory. Test programs are of this type.
+pub const CART_HOMEBREW: u32 = 0x201
 
 pub const EVENT_CART_ROM_TRANSFER9: u32 = 5
 pub const EVENT_CART_SPI_TRANSFER9: u32 = 6
@@ -81,6 +83,10 @@ pub struct Cart {
     sram_status: u8 = 0,
     sram_save_addr: u32 = 0,
     sram_save_len: u32 = 0,
+    // a homebrew cartridge's sector buffer, which its reference class keeps without an SD
+    // card too. A savestate does not hold it.
+    sector: [u32; 128] = [0u32; 128],
+    sector_pos: u32 = 0,
 }
 
 /// What the slot holds besides its registers: the image the host maps and what follows
@@ -344,14 +350,17 @@ fn cart_advance_receive(mut sys: Sys, cpu: u32) {
     cart_schedule(mut sys, rom_event(cpu), transfer_cycle(cnt) * delay, ROM_RECEIVE)
 }
 
-/// melonDS `ROMSendData`: a word leaves the FIFO for the cartridge. No retail command takes
-/// data.
+/// melonDS `ROMSendData`: a word leaves the FIFO for the cartridge.
 fn cart_send(mut sys: Sys, cpu: u32) {
     let n: u64 = cpu.to_u64()
     if sys.guest.cart.interface[n].rom_data_count == 0u32 {
         // the next write of the data port goes on
         sys.guest.cart.interface[n].rom_data_late = true
         return
+    }
+    if cart_reachable(sys, cpu) {
+        let at: u64 = sys.guest.cart.interface[n].rom_data_pos_cart.to_u64()
+        cart_command_transmit(mut sys, sys.guest.cart.interface[n].rom_data[at])
     }
     sys.guest.cart.interface[n].rom_data_pos_cart ^= 1u32
     sys.guest.cart.interface[n].rom_data_count -= 1u32
@@ -435,14 +444,22 @@ fn cart_update_state(mut sys: Sys) {
     cart_set_reset(mut sys, !released)
 }
 
-/// The slot at console reset. The owner and the save memory stay.
+/// The slot at console reset. The owner and the save memory stay. What a savestate put in a
+/// slot without a ROM goes.
 pub fn cart_reset(mut sys: Sys) {
     sys.guest.cart.logical_num = 0u8
     sys.guest.cart.power_state = 2u8
     sys.guest.cart.interface = [CartInterface {}; 2]
     sys.guest.cart.key2_x = 0u64
     sys.guest.cart.key2_y = 0u64
-    if sys.host.cart.chip_id != 0u32 { cart_image_reset(mut sys) }
+    if sys.host.cart.chip_id != 0u32 {
+        cart_image_reset(mut sys)
+    } else {
+        sys.guest.cart.cart_type = CART_NONE
+        sys.guest.cart.cart_checksum = 0u32
+        sys.guest.cart.sram_length = 0u32
+        sys.guest.cart.cart_active = false
+    }
 }
 
 /// The part of melonDS's direct boot that the slot and the cartridge see. The console copies
@@ -465,9 +482,9 @@ pub fn cart_state_loaded(mut sys: Sys) {
     // the reference's empty slot drives no clock. A state with a cartridge stays active without
     // its ROM, so that the first access says it is missing
     if sys.guest.cart.cart_type == CART_NONE { sys.guest.cart.cart_active = false }
+    // the ranges listed before belong to the save memory the load replaced
+    sys.host.cart.saved.clear()
     if sys.guest.cart.sram_length != 0u32 {
-        // the whole takes in every range listed before
-        sys.host.cart.saved.clear()
         sys.host.cart.saved.push(SaveRange { at: 0u32, len: sys.guest.cart.sram_length })
     }
 }

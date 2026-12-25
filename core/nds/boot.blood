@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, ARM.cpp). Copyright 2016-2026 melonDS team.
+
+/// How a console starts: `NDS::Reset`, then `NDS::SetupDirectBoot` into the programs of the
+/// cartridge in slot 1. The firmware is not run. A savestate load starts from the same
+/// power-on values.
+namespace nds;
+
+// offsets into the cartridge header
+const ARM9_ROM_OFFSET: u32 = 0x20
+const ARM9_ENTRY: u32 = 0x24
+const ARM9_RAM_ADDRESS: u32 = 0x28
+const ARM9_SIZE: u32 = 0x2C
+const ARM7_ROM_OFFSET: u32 = 0x30
+const ARM7_ENTRY: u32 = 0x34
+const ARM7_RAM_ADDRESS: u32 = 0x38
+const ARM7_SIZE: u32 = 0x3C
+const SECURE_AREA_CRC: u32 = 0x6C       // 16 bits
+const LOGO: u32 = 0xC0                  // 0x9C bytes
+const HEADER_CRC: u32 = 0x15E           // 16 bits
+
+// of the console's own ARM9 BIOS (`IsLoadedARM9BIOSKnownNative`)
+const ARM9_BIOS_CRC32: u32 = 0x2AB2_3573
+
+pub enum BootError {
+    /// The 2 KiB of the secure area run past the end of the image.
+    SecureArea,
+    /// A program ends at the end of the image and its length is not a multiple of 4.
+    LastWord { field: str },
+}
+
+/// Why a ROM is not booted, for a message that names the file first. The reference reads
+/// past its buffer in both cases.
+pub fn boot_error_text(e: BootError) -> str {
+    match e {
+        BootError.SecureArea => "ARM9ROMOffset in the header puts the 2 KiB secure area past the end of the ROM",
+        BootError.LastWord { field } => "$field in the header is not a multiple of 4 and the program's last word runs past the end of the ROM",
+    }
+}
+
+/// Both CPUs and every register at the value a new process holds, and every cached value
+/// dropped. The cartridge stays in the slot.
+fn power_on(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    c9 = Cpu {}
+    c7 = Cpu { num: ARM7 }
+    reset_guest(mut sys.guest)
+    sys.host.audio.clear()
+    if sys.host.picture.len() != 0u64 { clear_picture(mut sys.host.picture[0u64]) }
+    clear_views(mut ar)
+    // a run value no page has: the protection maps in the arena are written again in full
+    sys.guest.runs.val[0u64] = 0xFFFF_FFFFu32
+    forget_stop(mut sys.host.hooks[0u64])
+    forget_stop(mut sys.host.hooks[1u64])
+    // the first timing pass reads the ARM9's privileged map: no page of it is cached in a
+    // new console
+    std.slice.fill(mut ar.b[PU_PRIVILEGED..PU_PRIVILEGED + PAGE_TABLE_LEN], 0u8)
+}
+
+/// Field by field, so that no whole `Guest` value is built on the stack. What stays is what
+/// insertion set of the cartridge, what the console read from the firmware, and the
+/// microphone, which a load takes from the file and a reset sets with `mic_reset`.
+fn reset_guest(mut g: Guest) {
+    g.lines = [Lines {}; 2]
+    g.cp15 = Cp15 {}
+    g.wramcnt = 0u32
+    g.swram9 = SwramView {}
+    g.swram7 = SwramView {}
+    g.exmemcnt0 = 0u32
+    g.exmemcnt1 = 0u32
+    g.wifiwaitcnt = 0u32
+    g.powcnt2 = 0u32
+    g.biosprot = 0u32
+    g.code7_index = 0i32
+    g.code7_thumb = false
+    g.bad_vector = false
+    g.runs = Runs {}
+    g.vram = Vram {}
+    g.conductor = Conductor {}
+    g.events = Events {}
+    g.irq = Irq {}
+    g.timers = Timers {}
+    g.lcd = Lcd {}
+    g.frame_counters = FrameCounters {}
+    g.dma = Dma {}
+    g.ipc = Ipc {}
+    g.math = MathUnit {}
+    g.keys = Keys {}
+    g.io9 = Io9 {}
+    g.io7 = Io7 {}
+    g.video = Video {}
+    // melonDS never clears the shadow stencil. It is zero here, as in a new process
+    g.gx = Gx {}
+    g.sound = Sound {}
+    g.spi.cnt = 0u16
+    g.spi.power = PowerMan {}
+    g.spi.flash = Flash { image_len: g.spi.flash.image_len }
+    g.spi.touch = Touch {}
+    g.rtc = Rtc {}
+    g.cart = Cart {
+        cart_type: g.cart.cart_type,
+        cart_checksum: g.cart.cart_checksum,
+        cart_active: g.cart.cart_active,
+        sram_length: g.cart.sram_length,
+    }
+    // the RF tables a reset reads from the firmware, which a savestate does not hold
+    g.wifi = Wifi { rf_index: g.wifi.rf_index, rf_data: g.wifi.rf_data }
+    ap_reset(mut g.wifi.ap)
+}
+
+/// `ARM::Reset` without its jump: supervisor mode, and every saved status register 0x10.
+fn arm_reset(num: u32, exc_base: u32) -> Cpu {
+    let banked: [u32; 3] = [0u32, 0u32, 0x10u32]
+    Cpu {
+        num: num,
+        exc_base: exc_base,
+        r_fiq: [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0x10u32],
+        r_svc: banked,
+        r_abt: banked,
+        r_irq: banked,
+        r_und: banked,
+    }
+}
+
+/// Both CPUs start at an address, the ARM9 first.
+fn start_cpus(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena, entry9: u32, entry7: u32) {
+    jump9(mut c9, mut sys, mut ar, entry9, false)
+    jump7(mut c7, mut sys, mut ar, entry7, false)
+    sys.guest.lines[0u64].pc = c9.r[15u64]
+    sys.guest.lines[1u64].pc = c7.r[15u64]
+}
+
+/// `NDS::Reset`. The arena holds both BIOS images and the firmware image. The console it
+/// leaves is that of a new process: the reference's reset keeps some registers, among them
+/// the operands of the divider and the square root. The firmware image, the save memory and
+/// the ARM9 BIOS keep what was written to them.
+pub fn console_reset(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    power_on(mut c9, mut c7, mut sys, mut ar)
+    // main RAM, both WRAMs and the TCMs
+    std.slice.fill(mut ar.b[MAIN_RAM..RAM_END], 0u8)
+    std.slice.fill(mut ar.b[PALETTE..PALETTE + PALETTE_LEN], 0u8)
+    std.slice.fill(mut ar.b[OAM..OAM + OAM_LEN], 0u8)
+    std.slice.fill(mut ar.b[WIFI_RAM..WIFI_RAM + WIFI_RAM_LEN], 0u8)
+    std.slice.fill(mut ar.b[VRAM..VRAM + VRAM_LEN], 0u8)
+
+    // `CP15Reset` builds the protection maps before `InitTimings` reads them
+    update_dtcm(mut sys)
+    update_itcm(mut sys)
+    update_pu_regions(mut sys, mut ar, true)
+    init_timings(mut sys, mut ar)
+    sys.guest.exmemcnt0 = 0x6000u32
+    sys.guest.exmemcnt1 = 0x6000u32
+    set_gba_timings(mut sys, mut ar)
+    update_wifi_timings(mut sys, mut ar)
+
+    c9 = arm_reset(ARM9, 0xFFFF_0000u32)
+    c7 = arm_reset(ARM7, 0u32)
+    start_cpus(mut c9, mut c7, mut sys, mut ar, 0xFFFF_0000u32, 0u32)
+
+    // the rear plane of `GPU3D::Reset`
+    sys.guest.gx.clear_attr1 = 0x3F00_0000u32
+    sys.guest.gx.clear_attr2 = 0x0000_7FFFu32
+    reset_rendering_state(mut sys.guest.gx)
+    cart_reset(mut sys)
+    sound_reset(mut sys)
+    chips_reset(mut sys, mut ar)
+}
+
+/// The generated ARM9 BIOS gets the logo of the cartridge's header, which software checks.
+fn copy_logo(sys: Sys, mut ar: Arena) {
+    if std.hash.crc32(ar.b[BIOS9..BIOS9 + BIOS9_LEN]) == ARM9_BIOS_CRC32 { return }
+    for i in 0u32..0x9Cu32 { ar.b[BIOS9 + 0x20u64 + i.to_u64()] = cart_rom_byte(sys, LOGO + i).to_u8() }
+}
+
+/// The words of a program from `from` on, over the bus of its CPU to its load address.
+fn load_program(cpu: u32, mut sys: Sys, mut ar: Arena, offset: u32, address: u32, from: u32, len: u32) {
+    let at: u32 = from
+    while at < len {
+        dma_write(cpu, mut sys, mut ar, address.wrapping_add(at), 4u32, cart_rom_word(sys, offset + at))
+        at += 4u32
+    }
+}
+
+/// Whether the words `from..len` of a program at `offset` end inside the padded image.
+fn words_inside(sys: Sys, offset: u32, from: u32, len: u32) -> bool {
+    len <= from || offset.to_u64() + ((len.to_u64() + 3u64) & ~3u64) <= sys.host.cart.rom_mask.to_u64() + 1u64
+}
+
+/// The CP15 writes of `NDS::SetupDirectBoot`: the TCMs and the protection regions.
+/// `putest` and `tlbtest` start from them too.
+fn direct_boot_cp15(mut c9: Cpu, mut sys: Sys, mut ar: Arena) {
+    let writes: [(u32, u32); 24] = [
+        (0x100u32, 0x0005_2078u32), (0x200u32, 0x42u32), (0x201u32, 0x42u32), (0x300u32, 0x2u32),
+        (0x502u32, 0x1511_1011u32), (0x503u32, 0x0510_0011u32),
+        (0x600u32, 0x0400_0033u32), (0x601u32, 0x0400_0033u32),
+        (0x610u32, 0x0200_002Bu32), (0x611u32, 0x0200_002Bu32),
+        (0x620u32, 0u32), (0x621u32, 0u32),
+        (0x630u32, 0x0800_0035u32), (0x631u32, 0x0800_0035u32),
+        (0x640u32, 0x0300_001Bu32), (0x641u32, 0x0300_001Bu32),
+        (0x650u32, 0u32), (0x651u32, 0u32),
+        (0x660u32, 0xFFFF_001Du32), (0x661u32, 0xFFFF_001Du32),
+        (0x670u32, 0x027F_F017u32), (0x671u32, 0x027F_F017u32),
+        (0x910u32, 0x0300_000Au32), (0x911u32, 0x20u32),
+    ]
+    for i in 0u64..24u64 {
+        let (id, value) = writes[i]
+        cp15_write(mut c9, mut sys, mut ar, id, value)
+    }
+}
+
+/// `NDS::SetupDirectBoot`, for a console that `console_reset` left, with a cartridge in the
+/// slot. After an error the console is half set up.
+pub fn direct_boot(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<BootError> {
+    let offset9: u32 = cart_rom_word(sys, ARM9_ROM_OFFSET)
+    let address9: u32 = cart_rom_word(sys, ARM9_RAM_ADDRESS)
+    let len9: u32 = cart_rom_word(sys, ARM9_SIZE)
+    let offset7: u32 = cart_rom_word(sys, ARM7_ROM_OFFSET)
+    let address7: u32 = cart_rom_word(sys, ARM7_RAM_ADDRESS)
+    let len7: u32 = cart_rom_word(sys, ARM7_SIZE)
+    let secure: bool = offset9 >= 0x4000u32 && offset9 < 0x8000u32
+    let from9: u32 = if secure { 0x800u32 } else { 0u32 }
+    if secure && offset9 + 0x800u32 > sys.host.cart.rom_mask + 1u32 { return Option.Some(BootError.SecureArea) }
+    if !words_inside(sys, offset9, from9, len9) { return Option.Some(BootError.LastWord { field: "ARM9Size" }) }
+    if !words_inside(sys, offset7, 0u32, len7) { return Option.Some(BootError.LastWord { field: "ARM7Size" }) }
+
+    map_swram(mut sys, 3u32)
+    copy_logo(sys, mut ar)
+
+    // what the firmware leaves in main RAM: the header, the card's id and checksums
+    for i in 0u32..0x170u32 / 4u32 {
+        dma_write(ARM9, mut sys, mut ar, 0x027F_FE00u32 + i * 4u32, 4u32, cart_rom_word(sys, i * 4u32))
+    }
+    let id: u32 = cart_chip_id(sys)
+    let header_crc: u32 = cart_rom_word(sys, HEADER_CRC) & 0xFFFFu32
+    let secure_crc: u32 = cart_rom_word(sys, SECURE_AREA_CRC) & 0xFFFFu32
+    for base in [0x027F_F800u32, 0x027F_FC00u32] {
+        dma_write(ARM9, mut sys, mut ar, base, 4u32, id)
+        dma_write(ARM9, mut sys, mut ar, base + 4u32, 4u32, id)
+        dma_write(ARM9, mut sys, mut ar, base + 8u32, 2u32, header_crc)
+        dma_write(ARM9, mut sys, mut ar, base + 0xAu32, 2u32, secure_crc)
+    }
+    dma_write(ARM9, mut sys, mut ar, 0x027F_F850u32, 2u32, 0x5835u32)
+    dma_write(ARM9, mut sys, mut ar, 0x027F_FC10u32, 2u32, 0x5835u32)
+    dma_write(ARM9, mut sys, mut ar, 0x027F_FC30u32, 2u32, 0xFFFFu32)
+    dma_write(ARM9, mut sys, mut ar, 0x027F_FC40u32, 2u32, 1u32)
+
+    if secure {
+        let area: [u8; 2048] = [0u8; 2048]
+        cart_secure_area(mut sys, ar, mut area[0u64..2048u64])
+        for i in 0u32..0x200u32 {
+            dma_write(ARM9, mut sys, mut ar, address9.wrapping_add(i * 4u32), 4u32,
+                      std.bytes.load_u32_le(area, i.to_u64() * 4u64))
+        }
+    }
+    load_program(ARM9, mut sys, mut ar, offset9, address9, from9, len9)
+    load_program(ARM7, mut sys, mut ar, offset7, address7, 0u32, len7)
+
+    sys.guest.biosprot = 0x1204u32
+    spi_direct_boot(sys, mut ar)
+    direct_boot_cp15(mut c9, mut sys, mut ar)
+    cart_direct_boot(mut sys)
+
+    let entry9: u32 = cart_rom_word(sys, ARM9_ENTRY)
+    let entry7: u32 = cart_rom_word(sys, ARM7_ENTRY)
+    c9.r[12u64] = entry9
+    c9.r[13u64] = 0x0300_2F7Cu32
+    c9.r[14u64] = entry9
+    c9.r_irq[0u64] = 0x0300_3F80u32
+    c9.r_svc[0u64] = 0x0300_3FC0u32
+    c7.r[12u64] = entry7
+    c7.r[13u64] = 0x0380_FD80u32
+    c7.r[14u64] = entry7
+    c7.r_irq[0u64] = 0x0380_FF80u32
+    c7.r_svc[0u64] = 0x0380_FFC0u32
+    start_cpus(mut c9, mut c7, mut sys, mut ar, entry9, entry7)
+    // `MonitorARM9Jump`: set when the ARM9 reaches the header's address as it is written
+    sys.guest.frame_counters.running_game = c9.r[15u64] == entry9.wrapping_add(4u32)
+
+    write_exmemcnt9(mut sys, mut ar, 0xE880u32)
+    write_exmemcnt7(mut sys, mut ar, 0x0080u32)
+    sys.guest.io9.postflg = 1u32
+    sys.guest.io7.postflg = 1u32
+    sys.guest.io9.powcnt1 = 0x820Fu32
+    sys.guest.powcnt2 = 1u32
+    set_power_registers(mut sys)
+    sys.guest.io7.rcnt = 0x8000u32
+    cart_write_spi_cnt(mut sys, ARM9, 0x8000u32, 0xFFFFu32)
+    cart_write_spi_cnt(mut sys, ARM7, 0x8000u32, 0xFFFFu32)
+    sound_set_bias(mut sys, 0x200u16)
+    sys.guest.wifiwaitcnt = 0x30u32
+    update_wifi_timings(mut sys, mut ar)
+    Option.None
+}

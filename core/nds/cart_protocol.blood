@@ -57,9 +57,29 @@ fn cart_command_start(mut sys: Sys, ar: Arena, cpu: u32) {
         }
     } else if code == 0xB7u8 {
         let at: u32 = address & sys.host.cart.rom_mask
-        // the header and the secure area are not readable this way
-        sys.guest.cart.rom_addr = if at < 0x8000u32 { 0x8000u32 + (at & 0x1FFu32) } else { at }
+        // the header and the secure area are not readable this way, except on homebrew
+        let hidden: bool = at < 0x8000u32 && sys.guest.cart.cart_type != CART_HOMEBREW
+        sys.guest.cart.rom_addr = if hidden { 0x8000u32 + (at & 0x1FFu32) } else { at }
+    } else if (code == 0xC0u8 || code == 0xC1u8) && sys.guest.cart.cart_type == CART_HOMEBREW {
+        sys.guest.cart.sector_pos = 0u32
     }
+}
+
+/// melonDS `CartHomebrew::ROMCommandTransmit`: 0xC1 writes the sector buffer. No other
+/// command takes data.
+fn cart_command_transmit(mut sys: Sys, value: u32) {
+    if sys.guest.cart.reset_state || cart_missing(mut sys) { return }
+    if sys.guest.cart.cart_type != CART_HOMEBREW || sys.guest.cart.cmd_enc_mode != 2u32 { return }
+    if sys.guest.cart.rom_cmd[0u64] != 0xC1u8 { return }
+    let _: u32 = sector_word(mut sys, value, true)
+}
+
+/// The next word of the sector buffer, which wraps at its end.
+fn sector_word(mut sys: Sys, value: u32, write: bool) -> u32 {
+    let at: u64 = (sys.guest.cart.sector_pos >> 2u32).to_u64()
+    if write { sys.guest.cart.sector[at] = value }
+    sys.guest.cart.sector_pos = (sys.guest.cart.sector_pos + 4u32) & 0x1FFu32
+    sys.guest.cart.sector[at]
 }
 
 /// A command of the KEY1 handshake: its two words, high word of the command last.
@@ -96,6 +116,7 @@ fn cart_command_receive(mut sys: Sys) -> u32 {
     } else if mode == 2u32 {
         if code == 0xB7u32 { return cart_next_word(mut sys) }
         if code == 0xB8u32 { return sys.host.cart.chip_id }
+        if code == 0xC0u32 && sys.guest.cart.cart_type == CART_HOMEBREW { return sector_word(mut sys, 0u32, false) }
     }
     0u32
 }
