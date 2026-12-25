@@ -37,7 +37,8 @@ const OPAQUE: u32 = 0x1_0000;
 
 /// The eight pixels of one row of a 256-colour tile. `flip` is 7 to mirror it.
 /// Colours come from the standard palette, or from the extended one at `ext_base`.
-@inline
+@overflow(wrap)
+@inline(always)
 fn tile_8bpp<V: Vram>(vram: V, palette: [u8; 2048], pixels: u64, flip: u64, extended: bool,
                       ext_base: u32, palette_base: u32, column: u64,
                       mut row: [u32; 264]) {
@@ -71,6 +72,7 @@ fn finish_tiles(flag: u32, mut row: [u32; 264]) {
     }
 }
 
+@overflow(wrap)
 fn text_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, line: u32,
                      mut row: [u32; 264]) -> u32 {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
@@ -172,6 +174,7 @@ fn affine_size(control: u32) -> (u32, u32) {
     (mask, size + 4)
 }
 
+@overflow(wrap)
 fn affine_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, mut row: [u32; 264]) {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
     let (mask, map_shift) = affine_size(control)
@@ -199,6 +202,7 @@ fn affine_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, mut row
 
 /// A bitmap of 8-bit palette indices or 15-bit colours whose bit 15 is opacity.
 /// `row_shift` is the log of the width; the masks are in 1/256 pixels.
+@overflow(wrap)
 fn bitmap_row<V: Vram>(vram: V, palette: [u8; 2048], palette_base: u32, at_start: Affine,
                        base: u32, x_mask: u32, y_mask: u32, row_shift: u32, outside_x: u32,
                        outside_y: u32, direct: bool, flag: u32, mut row: [u32; 264]) {
@@ -226,6 +230,7 @@ fn bitmap_row<V: Vram>(vram: V, palette: [u8; 2048], palette_base: u32, at_start
 /// An extended map drawn one texel to a pixel along one row of it, which is how
 /// games show a scrolled tile layer. It reads a tile at a time; the eight pixels of
 /// a tile are all on the layer or all off it.
+@overflow(wrap)
 fn straight_map_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, at: Affine,
                              mut row: [u32; 264]) -> u32 {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
@@ -258,6 +263,7 @@ fn straight_map_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, a
 
 /// An extended layer: a bitmap, or an affine map with 16-bit entries. Returns the
 /// column of the row the screen starts at.
+@overflow(wrap)
 fn extended_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32,
                          mut row: [u32; 264]) -> u32 {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()

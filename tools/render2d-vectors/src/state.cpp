@@ -91,7 +91,7 @@ u8* Memory(melonDS::GPU& gpu, Region region, u32 offset)
     }
 }
 
-void Apply(melonDS::GPU& gpu, melonDS::GPU2D& engine, StepOp op, u16 addr, u32 value)
+void Apply(melonDS::GPU& gpu, melonDS::GPU2D& engine, StepOp op, u32 addr, u32 value)
 {
     switch (op)
     {

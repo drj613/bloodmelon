@@ -209,7 +209,7 @@ fn sprite_layer<V: Vram>(e: Engine, objects: SpriteLine, vram: V, palette: [u8; 
 
 /// The colour effect of one column, from BLDCNT and the two topmost pixels.
 @overflow(wrap)
-@inline
+@inline(always)
 fn effect(e: Engine, top: u32, below: u32, window: u32) -> u32 {
     let control: u32 = e.blend_cnt.to_u32()
     let flags: u32 = top >> 24
@@ -260,8 +260,10 @@ fn effect(e: Engine, top: u32, below: u32, window: u32) -> u32 {
 fn composite(e: Engine, stack: Stack, mask: [u32; 256], mut out: [u32; 256]) {
     let none: simd<u32, 8> = std.simd.u32x8.splat(0)
     // the flags an effect can start from: sprite blending, 3D, and BLDCNT's first targets
-    let first_targets: simd<u32, 8> = std.simd.u32x8.splat(
-        (0xC0 | (e.blend_cnt.to_u32() & 0x3F)) << 24)
+    // unless its effect is none
+    let control: u32 = e.blend_cnt.to_u32()
+    let selected: u32 = if (control & 0xC0) != 0 { control & 0x3F } else { 0 }
+    let first_targets: simd<u32, 8> = std.simd.u32x8.splat((0xC0 | selected) << 24)
     for block in 0u64..32 {
         let at: u64 = block * 8
         let top: simd<u32, 8> = std.simd.u32x8.load_slice(stack.top, at)

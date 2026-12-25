@@ -26,8 +26,10 @@ public:
     std::array<u32, 256> Source3d {};
 
     // Apply a register step or read to `engine` and record it.
-    void Step(melonDS::GPU2D& engine, StepOp op, u16 addr, u32 value);
-    void Read(melonDS::GPU2D& engine, u8 width, u16 addr);
+    void Step(melonDS::GPU2D& engine, StepOp op, u32 addr, u32 value);
+    void Read(melonDS::GPU2D& engine, u8 width, u32 addr);
+    // Records the state of `engine`, which the caller has just reset.
+    void Fresh(melonDS::GPU2D& engine);
     // Records the LCDC banks as they are now and their hash: nothing outside the
     // captures may have written them.
     void HashLcdc();

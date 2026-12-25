@@ -17,7 +17,7 @@ enum class Layout
 {
     Tiles,      // 128K BG and OBJ per engine, extended palettes
     Bitmaps,    // banks A-D as 512K of engine A BG
-    Capture,    // banks B-D in LCDC space
+    Capture,    // banks A-D in LCDC space
 };
 
 constexpr u8 kVramCnt[3][9] =
@@ -25,7 +25,7 @@ constexpr u8 kVramCnt[3][9] =
     // A     B     C     D     E     F     G     H     I
     { 0x81, 0x82, 0x84, 0x84, 0x84, 0x85, 0x81, 0x82, 0x83 },
     { 0x81, 0x89, 0x91, 0x99, 0x82, 0x84, 0x8C, 0x81, 0x82 },
-    { 0x81, 0x80, 0x80, 0x80, 0x82, 0x84, 0x85, 0x81, 0x82 },
+    { 0x80, 0x80, 0x80, 0x80, 0x81, 0x82, 0x85, 0x81, 0x82 },
 };
 
 constexpr u32 kBankSize[9] = { 128*1024, 128*1024, 128*1024, 128*1024, 64*1024, 16*1024, 16*1024, 32*1024, 16*1024 };
@@ -50,9 +50,9 @@ public:
     u32 Pick(std::initializer_list<u32> values) { return values.begin()[Below(values.size())]; }
 
     GPU2D& Engine(int n) { return n ? Gpu.GPU2D_B : Gpu.GPU2D_A; }
-    void Reg8(int engine, u16 addr, u32 v) { Rec.Step(Engine(engine), Write8, addr, v & 0xFF); }
-    void Reg16(int engine, u16 addr, u32 v) { Rec.Step(Engine(engine), Write16, addr, v & 0xFFFF); }
-    void Reg32(int engine, u16 addr, u32 v) { Rec.Step(Engine(engine), Write32, addr, v); }
+    void Reg8(int engine, u32 addr, u32 v) { Rec.Step(Engine(engine), Write8, addr, v & 0xFF); }
+    void Reg16(int engine, u32 addr, u32 v) { Rec.Step(Engine(engine), Write16, addr, v & 0xFFFF); }
+    void Reg32(int engine, u32 addr, u32 v) { Rec.Step(Engine(engine), Write32, addr, v); }
 
     void Reset(Layout layout)
     {
@@ -253,28 +253,56 @@ private:
     u64 State;
 };
 
+// An address of an engine's IO block as the bus passes it on. Few are odd for their
+// width, past the last register, or so high that the second halfword wraps.
+u32 RegisterAddress(Driver& d, int e, u32 width)
+{
+    if (d.Chance(1)) return d.Pick({ 0xFFFFFFFC, 0xFFFFFFFE, 0x04000FFE, 0x04001FFE });
+    const u32 base = d.Chance(5) ? d.Rand() << 16 : 0x04000000 + 0x1000 * e;
+    const u32 offset = d.Chance(8) ? d.Below(0x1000) : d.Below(0x58);
+    return base | (d.Chance(8) ? offset : offset & ~(width - 1));
+}
+
 // Every engine register address, at every width, plus reads.
 void Registers(Driver& d)
 {
+    d.Gpu.Reset();
+    for (int e = 0; e < 2; e++)
+    {
+        // the one register a reset leaves alone; a new console starts with 0
+        d.Engine(e).BlendAlpha = 0;
+        d.Rec.Fresh(d.Engine(e));
+    }
     d.Reset(Layout::Tiles);
     for (u32 i = 0; i < 40000; i++)
     {
         if (i % 500 == 0)
             d.Gpu.SetPowerCnt(d.Chance(70) ? 0x820F : d.Pick({ 0x8001, 0x000D, 0x020D }));
         const int e = d.Below(2);
-        const u16 addr = d.Below(0x58);
         const u32 width = d.Pick({ 1, 2, 4 });
+        const u32 addr = RegisterAddress(d, e, width);
         if (d.Chance(25))
-            d.Rec.Read(d.Engine(e), width, addr & ~(width - 1));
+            d.Rec.Read(d.Engine(e), width, addr);
         else if (width == 1)
             d.Reg8(e, addr, d.Rand());
         else if (width == 2)
-            d.Reg16(e, addr & ~1, d.Rand());
+            d.Reg16(e, addr, d.Rand());
         else
-            d.Reg32(e, addr & ~3, d.Rand() ^ (d.Rand() << 16));
+            d.Reg32(e, addr, d.Rand() ^ (d.Rand() << 16));
         if (d.Chance(3))
             d.Rec.Step(d.Engine(e), d.Chance(50) ? Windows : d.Chance(50) ? PreDraw : PostDraw,
                        0, d.Chance(15) ? 262 : d.Below(263));
+        if (d.Chance(1))
+        {
+            // a reference point that has added up over many lines to the end of its range
+            GPU2D& engine = d.Engine(e);
+            const u32 bg = d.Below(2);
+            engine.LayerEnable |= 4 << bg;
+            engine.BGXRef[bg] = 0x7FFFFFFF - d.Below(0x4000);
+            engine.BGYRef[bg] = -0x7FFFFFFF - 1 + d.Below(0x4000);
+            for (u32 line = 0; line < 8; line++)
+                d.Rec.Step(engine, PostDraw, 0, line);
+        }
     }
 }
 
@@ -391,6 +419,23 @@ void Modes(Driver& d, Layout layout)
             }
         }
         d.Random3dLine();
+    });
+}
+
+// Engine B with the DISPCNT bits set that only engine A has. No register write leaves
+// them set, but a savestate can hold them.
+void EngineBForeignBits(Driver& d)
+{
+    d.Reset(Layout::Tiles);
+    d.FillVram(30);
+    d.FillPalette();
+    d.Sprites(30, 20, 20, 10);
+    d.Frames(1, [&](u32) {}, [&](u32 v) {
+        d.Random3dLine();
+        if (v % 12) return;
+        d.Engine(1).DispCnt = d.DispCnt(v / 12 % 8) | 8 | d.Rand() << 16;
+        d.Backgrounds(1, false);
+        d.Affine(1);
     });
 }
 
@@ -602,7 +647,7 @@ void Captures(Driver& d)
         for (u16& p : d.Gpu.DispFIFOBuffer) p = d.Rand();
         if (d.Chance(3)) d.Gpu.CaptureCnt = control();
         if (d.Chance(2)) d.Reg32(0, 0x00, (d.DispCnt(0) & ~0x000F0000) | (d.Below(4) << 16) | (d.Below(4) << 18));
-        if (d.Chance(1)) d.Map(1 + d.Below(3), d.Chance(70) ? 0x80 : 0);
+        if (d.Chance(1)) d.Map(d.Below(4), d.Chance(70) ? 0x80 : 0);
     });
 }
 
@@ -622,6 +667,7 @@ const Scene kScenes[] =
     { "large", Large },
     { "modes", [](Driver& d) { Modes(d, Layout::Tiles); } },
     { "modes-bitmaps", [](Driver& d) { Modes(d, Layout::Bitmaps); } },
+    { "engine-b-foreign-bits", EngineBForeignBits },
     { "mosaic", Mosaics },
     { "windows", WindowsScene },
     { "sprites", [](Driver& d) { SpriteScene(d, 0, 0, 70); } },

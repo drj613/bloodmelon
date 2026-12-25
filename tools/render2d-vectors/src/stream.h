@@ -7,8 +7,9 @@
 //   F                      frame start
 //   M  u8 region, u32 offset, u32 length, bytes      memory as it now reads
 //   E  (as M)              memory the output line before must have written
-//   W  u8 op, u16 addr, u32 value, state, state after       register step
-//   R  u8 width, u16 addr, u32 value read, state
+//   Z  state                                          an engine after a reset
+//   W  u8 op, u32 addr, u32 value, state, state after       register step
+//   R  u8 width, u32 addr, u32 value read, state
 //   L  u16 vcount, state, sprites -> state, u32[256], sprites       draw line
 //   S  u16 line, state, sprites -> sprites                       draw sprites
 //   O  output line -> screen rows and capture, see Recorder::DrawScanline
@@ -34,7 +35,7 @@ using melonDS::u32;
 using melonDS::u64;
 using melonDS::u8;
 
-constexpr u32 kVersion = 1;
+constexpr u32 kVersion = 2;
 
 enum Region : u8
 {

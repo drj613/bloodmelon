@@ -153,10 +153,19 @@ struct Run
         }
     }
 
+    void Fresh()
+    {
+        const u32 num = In.Peek32();
+        GPU2D& engine = num ? Gpu().GPU2D_B : Gpu().GPU2D_A;
+        engine.Reset();
+        engine.BlendAlpha = 0;
+        ExpectState(engine);
+    }
+
     void Step()
     {
         const u8 op = In.Get<u8>();
-        const u16 addr = In.Get<u16>();
+        const u32 addr = In.Get<u32>();
         const u32 value = In.Get<u32>();
         GPU2D& engine = State();
         Apply(Gpu(), engine, static_cast<StepOp>(op), addr, value);
@@ -166,7 +175,7 @@ struct Run
     void Read()
     {
         const u8 width = In.Get<u8>();
-        const u16 addr = In.Get<u16>();
+        const u32 addr = In.Get<u32>();
         const u32 value = In.Get<u32>();
         GPU2D& engine = State();
         const u32 got = width == 1 ? engine.Read8(addr) : width == 2 ? engine.Read16(addr) : engine.Read32(addr);
@@ -281,6 +290,7 @@ struct Run
                 else Expect(At(region, offset), length, "captured memory");
                 break;
             }
+            case 'Z': Fresh(); break;
             case 'W': Step(); break;
             case 'R': Read(); break;
             case 'L': DrawLine(); break;

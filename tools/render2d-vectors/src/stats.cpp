@@ -138,8 +138,9 @@ struct Scan
                 else Written[Lcdc] = Record;
                 break;
             }
-            case 'W': In.Skip(7 + 2 * kStateSize); break;
-            case 'R': In.Skip(7 + kStateSize); break;
+            case 'Z': In.Skip(kStateSize); break;
+            case 'W': In.Skip(9 + 2 * kStateSize); break;
+            case 'R': In.Skip(9 + kStateSize); break;
             case 'H': In.Skip(8); break;
             case 'L':
             {
@@ -171,9 +172,12 @@ struct Scan
                 auto state = Bytes(kStateSize);
                 u32 num;
                 memcpy(&num, state.data(), 4);
-                Sprites();
+                auto before = Sprites();
                 auto output = Sprites();
+                // a disabled engine keeps the sprite line, any other clears it first
+                const bool enabled = state[4] != 0;
                 Values inputs { { "registers", std::move(state) } };
+                if (!enabled) inputs.emplace_back("sprite line", std::move(before));
                 if (num)
                     Call('S', num, line, std::move(inputs), std::move(output), { ObjB, Oam });
                 else

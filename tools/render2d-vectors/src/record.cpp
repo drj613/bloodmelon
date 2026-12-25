@@ -196,12 +196,12 @@ void Recorder::DrawScanline(u32 line)
     Out.Emit(rec);
 }
 
-void Recorder::Step(melonDS::GPU2D& engine, StepOp op, u16 addr, u32 value)
+void Recorder::Step(melonDS::GPU2D& engine, StepOp op, u32 addr, u32 value)
 {
     Blob rec;
     rec.Put<u8>('W');
     rec.Put<u8>(op);
-    rec.Put<u16>(addr);
+    rec.Put<u32>(addr);
     rec.Put<u32>(value);
     PutState(rec, engine);
     Apply(Nds.GPU, engine, op, addr, value);
@@ -209,7 +209,7 @@ void Recorder::Step(melonDS::GPU2D& engine, StepOp op, u16 addr, u32 value)
     if (Recording) Out.Emit(rec);
 }
 
-void Recorder::Read(melonDS::GPU2D& engine, u8 width, u16 addr)
+void Recorder::Read(melonDS::GPU2D& engine, u8 width, u32 addr)
 {
     const u32 value = width == 1 ? engine.Read8(addr)
                     : width == 2 ? engine.Read16(addr)
@@ -217,8 +217,16 @@ void Recorder::Read(melonDS::GPU2D& engine, u8 width, u16 addr)
     Blob rec;
     rec.Put<u8>('R');
     rec.Put<u8>(width);
-    rec.Put<u16>(addr);
+    rec.Put<u32>(addr);
     rec.Put<u32>(value);
+    PutState(rec, engine);
+    if (Recording) Out.Emit(rec);
+}
+
+void Recorder::Fresh(melonDS::GPU2D& engine)
+{
+    Blob rec;
+    rec.Put<u8>('Z');
     PutState(rec, engine);
     if (Recording) Out.Emit(rec);
 }

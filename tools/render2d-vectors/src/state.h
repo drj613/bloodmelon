@@ -18,5 +18,5 @@ void GetSprites(Reader& in, melonDS::SoftRenderer2D& renderer);
 u8* Memory(melonDS::GPU& gpu, Region region, u32 offset);
 
 // One register write, window step or per-line register update on `engine`.
-void Apply(melonDS::GPU& gpu, melonDS::GPU2D& engine, StepOp op, u16 addr, u32 value);
+void Apply(melonDS::GPU& gpu, melonDS::GPU2D& engine, StepOp op, u32 addr, u32 value);
 }

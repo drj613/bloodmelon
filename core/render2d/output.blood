@@ -99,22 +99,28 @@ fn capture(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
     let address: u32 = (((cnt >> 18) & 3) << 14) + vcount * width
     let destination: u64 = (bank.to_u64() << 17) + ((address & 0xFFFF).to_u64() << 1)
 
-    // Source B, all zeros where there is none. It can be read before the destination is
-    // written: the `width` pixels used of it are the destination's own or none of them.
+    let mode: u32 = (cnt >> 29) & 3
+
+    // Source B, all zeros where there is none or the mode does not use it. It can be read
+    // before the destination is written: the `width` pixels used of it are the
+    // destination's own or none of them.
     let b_line: [u16; 256] = [0u16; 256]
-    if (cnt & 0x0200_0000) != 0 {
-        for i in 0u64..256 { b_line[i] = fifo[i] }
-    } else {
-        let source: u32 = (disp_cnt >> 18) & 3
-        if (control.lcdc_map & (1u32 << source)) != 0 {
-            let skip: u32 = if ((disp_cnt >> 16) & 3) != 2 { ((cnt >> 26) & 3) << 14 } else { 0 }
-            let start: u32 = (vcount * 256 + skip) & 0xFFFF
-            for i in 0u64..256 { b_line[i] = lcdc16(lcdc, source, start + i.to_u32()) }
+    if mode != 0 {
+        if (cnt & 0x0200_0000) != 0 {
+            for i in 0u64..256 { b_line[i] = fifo[i] }
+        } else {
+            let source: u32 = (disp_cnt >> 18) & 3
+            if (control.lcdc_map & (1u32 << source)) != 0 {
+                // the read offset does not apply in VRAM display mode
+                let vram_display: bool = ((disp_cnt >> 16) & 3) == 2
+                let skip: u32 = if vram_display { 0 } else { ((cnt >> 26) & 3) << 14 }
+                let start: u32 = (vcount * 256 + skip) & 0xFFFF
+                for i in 0u64..256 { b_line[i] = lcdc16(lcdc, source, start + i.to_u32()) }
+            }
         }
     }
 
     let from_3d: bool = (cnt & 0x0100_0000) != 0
-    let mode: u32 = (cnt >> 29) & 3
     let raw_eva: u32 = cnt & 0x1F
     let raw_evb: u32 = (cnt >> 8) & 0x1F
     let eva: u32 = if raw_eva > 16 { 16 } else { raw_eva }

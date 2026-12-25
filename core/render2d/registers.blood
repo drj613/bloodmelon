@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (GPU2D.cpp). Copyright 2016-2026 melonDS team.
 
-/// The engine's registers as the bus sees them, at offsets 0x000 to 0x06F of
-/// either engine's IO block.
+/// The engine's registers as the bus sees them, at offsets 0x000 to 0x055 of
+/// either engine's IO block. Writes to other offsets do nothing.
 ///
 /// Engine A's BG0HOFS also scrolls the 3D layer. The console forwards that write to
 /// the 3D engine itself, whether this engine is enabled or not.
@@ -91,8 +91,8 @@ pub fn write32(mut e: Engine, address: u32, value: u32) {
         e.set_disp_cnt(value)
         return
     }
-    // The reference points take 28 bits, sign extended. A disabled engine drops
-    // them like any other halfword.
+    // The reference points are 28 bits, but bits 28-31 stay as written when bit 27 is
+    // clear. A disabled engine drops them like any other halfword.
     if e.enabled && (offset == 0x28 || offset == 0x2C || offset == 0x38 || offset == 0x3C) {
         let extended: u32 = if (value & 0x0800_0000) != 0 { value | 0xF000_0000 } else { value }
         let i: u64 = ((offset >> 4) & 1).to_u64()
@@ -147,7 +147,7 @@ fn Engine.write_byte(mut e: Engine, offset: u32, value: u8) {
         e.obj_mosaic_size[0] = value & 0xF
         e.obj_mosaic_size[1] = value >> 4
     } else if offset == 0x50 || offset == 0x51 {
-        // byte writes keep the two top bits, halfword writes clear them
+        // only a byte write to 0x51 can set the two top bits; any other write clears them
         let kept: u16 = if offset == 0x50 { e.blend_cnt & 0x3F00 } else { e.blend_cnt & 0x00FF }
         e.blend_cnt = kept | (value.to_u16() << ((offset & 1) * 8).to_u16())
     } else if offset == 0x52 {
@@ -182,7 +182,8 @@ fn Engine.write_affine(mut e: Engine, offset: u32, value: u16) {
     }
 }
 
-/// One half of a reference point. Bit 11 of the high half is extended upwards.
+/// One half of a reference point. A set bit 11 of the high half sets bits 12-15; a
+/// clear one leaves them as written.
 fn with_half(old: i32, offset: u32, value: u16) -> i32 {
     let half: u32 = value.to_u32()
     let merged: u32 = if (offset & 2) == 0 {

@@ -123,6 +123,7 @@ fn tile_layout(e: Engine, s: Sprite) -> (u32, u32) {
     }
 }
 
+@overflow(wrap)
 fn draw_flat<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, s: Sprite) {
     let attr: u32 = match pixel_attributes(e, s) {
         .Some(attr) => attr,
@@ -172,6 +173,7 @@ fn draw_flat<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, s: Sprite) {
 
 /// A rotated or scaled sprite, in bounds that are twice its size if ATTR0 bit 9 is
 /// set.
+@overflow(wrap)
 fn draw_rotated<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 2048],
                          s: Sprite, bound_width: u32, bound_height: u32) {
     let attr: u32 = match pixel_attributes(e, s) {
@@ -233,6 +235,7 @@ fn draw_rotated<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 
 
 /// Renders the sprites that `line` will show, one scanline before it is drawn. A
 /// disabled engine leaves the last line's sprites in place.
+@overflow(wrap)
 pub fn draw_sprites<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 2048],
                              line: u32) {
     if !e.enabled { return }

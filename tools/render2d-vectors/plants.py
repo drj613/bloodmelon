@@ -38,6 +38,12 @@ PLANTS = {
     "capture": ("output.blood",
         "(ra * weight_a + (b & 0x1F) * weight_b + 8) >> 4",
         "(ra * weight_a + (b & 0x1F) * weight_b) >> 4"),
+    "capture bank A": ("output.blood",
+        "if (control.lcdc_map & (1u32 << bank)) == 0 { return .None }",
+        "if (control.lcdc_map & 0xE & (1u32 << bank)) == 0 { return .None }"),
+    "3D on engine B": ("line.blood",
+        "if e.num == 0 && (e.disp_cnt & 0x8) != 0 {",
+        "if (e.disp_cnt & 0x8) != 0 {"),
 }
 
 
