@@ -1,8 +1,7 @@
 # Blood cheat sheet for emulator code
 
-Blood 0.0.22, Linux x86-64. Claims come from the programs in [blood-examples/](blood-examples/),
-run on 0.0.21 with the same results on 0.0.22. "Read only" marks claims from `blood guide` or the
-standard library source that have not been run.
+Blood 0.0.23, Linux x86-64. Claims come from the programs in [blood-examples/](blood-examples/).
+"Read only" marks claims from `blood guide` or the standard library source that have not been run.
 
 ## Traps that give a wrong result
 
@@ -10,15 +9,13 @@ The compiler accepts all of these without a message.
 
 | Trap | What happens | Do this |
 |---|---|---|
-| `f(mut if c { a } else { b })`, also `match`, `??`, `o?`, `loop`, `try`, `o?.push(x)` | `f` changes a copy. #1982 | Name the place in each branch |
 | `let x = if c { a } else { b }`, then write `x` | `x` is a copy, although `let x = a` would move. #2791 | Write through `a` or `b` |
 | `let p = v[i]` or `let p = s.field`, then write `p` | `p` is a deep copy. #649 | `v[i].n = 1`, or pass `mut v[i]` |
 | `x += f(mut x)` | What `f` wrote to `x` is lost. #1215 | Call first, then add |
 | `f(v, g(mut v))` | `f` sees `v` after `g` changed it. #917 | Bind `g`'s result first |
 | A local `Vec` or `Bytes` whose pointer C or generated code keeps | It is freed after its last Blood use, not at scope end. #717 | Keep it in a longer-lived struct, or use `mmap` |
-| Rebuild after moving two calls around | The old code can be linked. #2519. Deleting `.blood` does not help, and the stale code can come from a build in another folder | `BLOOD_QUERY_V2_COLD=1 blood build ...` |
 
-[`tools/blood-check`](../tools/blood-check/README.md) finds the first three.
+[`tools/blood-check`](../tools/blood-check/README.md) finds the first two.
 
 ## Commands
 
@@ -123,8 +120,6 @@ run(mut s[0], 1000u64)
 ```
 
 - `b.view()` reads through a `Box`. `std.mem.size_of<T>()` gives the size.
-- A struct with a `fn` pointer field counts as holding a view, which makes some correct code fail
-  to compile (#2157).
 
 ## Bounds and overflow checks
 

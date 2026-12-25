@@ -2,7 +2,7 @@
 // Reads a cpufuzz vector file with fixed offsets only (FORMAT.md) and prints
 // totals. `cpufuzz totals FILE` prints the same line from the C++ side.
 //
-//   BLOOD_QUERY_V2_COLD=1 blood run examples/read.blood -- vectors.bin
+//   blood run examples/read.blood -- vectors.bin
 
 struct Totals {
     vectors: u64,

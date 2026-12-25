@@ -7,7 +7,6 @@ checker are copied side by side under the work directory.
 """
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
@@ -38,9 +37,8 @@ def build(work: Path, replace: tuple[str, str, str] | None = None) -> Path:
         planted.write_text(source.replace(old, new))
     (work / "workspace.blood").write_text('Workspace { members: ["render3d", "check"] }\n')
     out = work / "r3dcheck"
-    env = dict(os.environ, BLOOD_QUERY_V2_COLD="1")
     command = ["blood", "build", "--release", "--lto", "thin", "r3dcheck.main", "-o", str(out)]
-    subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, check=True)
+    subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, check=True)
     return out
 
 

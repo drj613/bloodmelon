@@ -93,7 +93,7 @@ def build(name, edits, source, work, blood):
     out = work / "bin" / name
     out.parent.mkdir(exist_ok=True)
     r = remap.sh([blood, "build", "--release", "--lto", "thin", "-o", str(out), "."], cwd=src / "nds",
-                 env=dict(os.environ, BLOOD_QUERY_V2_COLD="1", BLOOD_JOBS="2"))
+                 env=dict(os.environ, BLOOD_JOBS="2"))
     if r.returncode:
         raise SystemExit("plants: %s does not build:\n%s" % (name, (r.stdout + r.stderr)[-3000:]))
     return out

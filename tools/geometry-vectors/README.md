@@ -13,7 +13,7 @@ The reference is upstream melonDS commit `94f9bf534cdd1e8f89232607241aef6ca9f238
 source tree is only read: the build copies it and applies
 [patches/0001-geometry-hooks.patch](patches/0001-geometry-hooks.patch), which adds the
 recording hooks and keeps the reference running where its C++ is undefined. Needs Linux,
-GCC, CMake, make, git, zlib and Python 3; the Blood side needs Blood 0.0.22.
+GCC, CMake, make, git, zlib and Python 3; the Blood side needs Blood 0.0.23.
 
 ## Use
 

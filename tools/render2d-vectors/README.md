@@ -13,7 +13,7 @@ write between lines; `game` does not. The record layout is at the top of [`src/s
 
 The reference is upstream melonDS commit `94f9bf534cdd1e8f89232607241aef6ca9f23882`. Its source
 tree is only read. Needs Linux, GCC, CMake, make, zlib and Python 3; the Blood side needs
-Blood 0.0.22.
+Blood 0.0.23.
 
 ```sh
 cmake -S tools/render2d-vectors -B .work/r2dvec -DMELONDS_SRC=$PWD/melonDS

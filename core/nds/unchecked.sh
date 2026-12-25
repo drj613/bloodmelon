@@ -15,4 +15,4 @@ done
 sed -i 's/^pub const CHECKED: bool = true$/pub const CHECKED: bool = false/' "$copy/nds/checked.blood"
 grep -qx 'pub const CHECKED: bool = false' "$copy/nds/checked.blood"
 cd "$copy/nds"
-BLOOD_QUERY_V2_COLD=1 blood build --release --lto thin -o "$out" .
+blood build --release --lto thin -o "$out" .

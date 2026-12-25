@@ -7,7 +7,6 @@ checker are copied side by side under the work directory.
 """
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
@@ -20,8 +19,7 @@ MEMBERS = (("geometry", CORE / "geometry"), ("render3d", CORE / "render3d"),
 
 
 def blood_build(directory: Path, arguments: list[str]) -> None:
-    env = dict(os.environ, BLOOD_QUERY_V2_COLD="1")
-    subprocess.run(["blood", "build", "--release", *arguments], cwd=directory, env=env,
+    subprocess.run(["blood", "build", "--release", *arguments], cwd=directory,
                    stdin=subprocess.DEVNULL, check=True)
 
 

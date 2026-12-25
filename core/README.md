@@ -19,12 +19,12 @@ Without a stream such a call stops the run with an error that names the device.
 
 ### Build
 
-Needs Blood 0.0.22 on Linux x86-64.
+Needs Blood 0.0.23 on Linux x86-64.
 
 ```sh
 cd core/nds
-BLOOD_QUERY_V2_COLD=1 blood build --release --lto thin -o nds .
-BLOOD_QUERY_V2_COLD=1 blood test
+blood build --release --lto thin -o nds .
+blood test
 ```
 
 Two files are written by `gen.py` from the instruction table of melonDS and are never edited:
