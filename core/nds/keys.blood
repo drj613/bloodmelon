@@ -27,6 +27,27 @@ pub fn set_key_mask(mut sys: Sys, mut ar: Arena, mask: u32) {
     check_key_irq(mut sys, mut ar, ARM7, old, sys.guest.keys.input)
 }
 
+/// The pen is at (x, y) of the lower screen, in pixels (`NDS::TouchScreen`).
+pub fn touch_screen(mut sys: Sys, x: u16, y: u16) {
+    let down: bool = spi_set_touch(mut sys, x, y)
+    set_pen(mut sys, down)
+}
+
+/// The pen leaves the screen (`NDS::ReleaseScreen`).
+pub fn release_screen(mut sys: Sys) {
+    let down: bool = spi_release_touch(mut sys)
+    set_pen(mut sys, down)
+}
+
+/// EXTKEYIN bit 6.
+fn set_pen(mut sys: Sys, down: bool) {
+    if down {
+        sys.guest.keys.input &= ~0x0040_0000u32
+    } else {
+        sys.guest.keys.input |= 0x0040_0000u32
+    }
+}
+
 /// Opening the lid raises an interrupt on the ARM7 every time, also when it was open.
 pub fn set_lid_closed(mut sys: Sys, mut ar: Arena, closed: bool) {
     if closed {

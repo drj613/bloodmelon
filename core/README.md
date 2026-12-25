@@ -8,10 +8,12 @@ are parts of the video hardware.
 Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM, BIOS), the
 video memory (VRAM banks A to I with `VRAMCNT`, the palettes and OAM), CP15 with the
 protection unit, the access timing tables, the main loop with its event list, interrupts,
-halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the keys, the
-system control registers, the timing of the LCD, the sound unit with its mixer, the cartridge
-slot with a retail cartridge and its save memory, and slot 2 with nothing in it. The behaviour
-is that of melonDS 94f9bf5, its bugs included.
+halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the keys and
+the pen, the system control registers, the timing of the LCD, the sound unit with its mixer,
+the cartridge slot with a retail cartridge and its save memory, slot 2 with nothing in it, the
+SPI bus with power management, the firmware flash, the touch screen controller and the
+microphone, and the real-time clock. The behaviour is that of melonDS 94f9bf5, its bugs
+included.
 
 The other devices are not in the loop yet. A run reads the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
@@ -49,7 +51,7 @@ first call into a missing device, so it is for reading the generated code, not f
 |---|---|
 | `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, and the registers and buffers of every device |
 | `Sys.derived` | Translation cache, TCM placement, ARM7 code times |
-| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output, the ROM and the save ranges to write |
+| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output, the ROM, and the save and firmware ranges to write |
 | `Cpu` (one per CPU) | Registers, banks, pipeline, fetch state and working copies of its lines |
 | `Arena` | One array with every RAM and per-page table, mapped by the host |
 
@@ -91,6 +93,11 @@ refcore run --rom ROM --state S --frames 600 --stream /dev/fd/3 3>&1 >/dev/null 
 the reading of the stream. `follow` makes the calls of a stream that no main loop produced,
 as `refcore quirks` writes them.
 
+The programs start the console as refcore does: with the firmware melonDS generates, its
+default user settings, and the clock at 2000-01-01 00:00:00. They read no firmware file. A
+savestate does not hold the firmware image; a snapshot does. After a write of the guest or a
+snapshot restore, `firmware_take_dirty` gives the range of the image to write back.
+
 A run that uses the cartridge needs its ROM, named by `--rom`. The file is mapped read only.
 Without it a savestate still loads, and the first access of the cartridge in the state stops
 the run. With it, a savestate of another cartridge, or of none, is refused. `--save` names
@@ -119,6 +126,15 @@ options.
 ends), or an error. It keeps its place in `Guest.conductor`, so a stop may come anywhere,
 inside a CPU's turn included, and the next call goes on as if there had been none.
 
+`touch_screen` and `release_screen` move the pen. A state load lifts it and puts it at (0, 0).
+melonDS keeps the position over a load, and has an uninitialized one in a new process.
+
+A guest that turns the power off stops the console: the sound output is cleared, the
+microphone closes, the slice finishes and the frame ends. `powered_off` is true from then on,
+and every `run` returns a frame of 263 lines at once, with no time passed, as `RunFrame` does.
+A host that runs to `host.until` checks `powered_off`, since that time never comes. A state load
+or an earlier snapshot turns the console on.
+
 A device is added by naming its tag in `WRITTEN` (`stream.blood`) and taking over its stubs
 there: its calls then run instead of being answered.
 
@@ -146,8 +162,9 @@ runs a loop that looks none of them up.
 | `nds follow` on the streams of `refcore cases` | DMA and timer cases match, call for call |
 | [tools/cart-vectors](../tools/cart-vectors/README.md) | The cartridge slot matches the reference's, call for call, with the save memory and the state |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
-| `blood test` | Stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit and the cartridge slots in the console |
+| `blood test` | Stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit, the cartridge slots and the chips on the serial ports in the console |
 | [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
+| [tools/spi-rtc-vectors](../tools/spi-rtc-vectors/README.md) | The SPI bus, its chips, the microphone and the clock match the reference's |
 | `../../tools/io-vectors/gate.sh WORK REF` | [IPC, the divider and root, the keys and the I/O registers](../tools/io-vectors/README.md) match on constructed accesses |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
@@ -166,13 +183,15 @@ runs a loop that looks none of them up.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- 3D, SPI, the clock chip, Wi-Fi and the 2D engines are not in the loop: a run stops at its
-  first call into one without a stream. The LCD keeps time but draws nothing, and the display
-  FIFO's pixels are not kept. Their state loads and saves.
+- 3D, Wi-Fi and the 2D engines are not in the loop: a run stops at its first call into one
+  without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels are not
+  kept. Their state loads and saves.
 - Display capture writes VRAM from inside the 2D engine. With a stream the captured lines
   come from its `Capture` records; without one the first captured line stops the run.
 - The sound unit has no interpolation, no 10-bit output and no output rate but 48000 Hz (see
   [its other limits](../tools/spu-vectors/README.md#known-limits)). The microphone hears silence.
+- The SPI bus and the clock are those of the DS, not the DSi (see
+  [their other limits](../tools/spi-rtc-vectors/README.md#known-limits)).
 - A request for GBA mode ends the run with an error.
 - Only a retail cartridge goes in slot 1. A ROM that needs a homebrew, R4, NAND save, infrared
   or Bluetooth cartridge is refused, as is a DSi-enhanced one. A savestate of a homebrew

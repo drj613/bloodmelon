@@ -147,12 +147,22 @@ fn unmap(move m: std.ReadMap) {
     }
 }
 
+/// A console as tools/refcore starts one (`Machine::Setup`): generated firmware with the
+/// default user settings of melonDS, the chips reset, the clock at 2000-01-01 00:00:00.
+fn start_as_recorder(mut sys: Sys, mut ar: Arena) {
+    firmware_generate(mut sys, mut ar)
+    firmware_apply(sys, mut ar, UserSettings { language: 1u8, colour: 0u8, birth_month: 1u8, birth_day: 1u8 })
+    chips_reset(mut sys, mut ar)
+    rtc_set_date_time(mut sys, 2000i32, 1i32, 1i32, 0i32, 0i32, 0i32)
+}
+
 /// Fills the console from the files and opens the stream. Nothing, with a message printed,
 /// when a file is not what it should be.
 /// `rom` and `save` are the files of `--rom` and `--save`.
 fn setup(o: Options, rom: [u8], save: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<Feed> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return Option.None }
     if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return Option.None }
+    start_as_recorder(mut sys, mut ar)
     // the cartridge goes in before the state, as in a new console that loads it
     if o.rom != "" {
         if cart_insert(mut sys, mut ar, rom, save) is .Some(e) {
@@ -265,7 +275,7 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
             status = 4u8
             break
         }
-        out.push_str("$frame\t${sys.guest.lcd.total_scanlines}\t${sys.guest.lines[0u64].ts}\t${sys.guest.lines[1u64].ts}\t${sys.guest.events.now}")
+        out.push_str("$frame\t${frame_lines(sys)}\t${sys.guest.lines[0u64].ts}\t${sys.guest.lines[1u64].ts}\t${sys.guest.events.now}")
         push_cpu(mut out, c9)
         push_cpu(mut out, c7)
         push_ram(mut out, ar)

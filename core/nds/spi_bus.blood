@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPI.h, SPI.cpp). Copyright 2016-2026 melonDS team.
+
+/// The SPI bus: SPICNT and SPIDATA on the ARM7, and the three chips behind
+/// them: power management, the firmware flash and the touch screen controller.
+///
+/// The console that holds the bus defines what the units call:
+///   spi_schedule(sys, delay)      the transfer event, `delay` cycles from now
+///   spi_raise_irq(sys, ar)        the SPI interrupt of the ARM7
+///   spi_power_off(sys)            the guest turned the console off
+///   ram_write9(sys, ar, addr, size, value)   for direct boot
+/// and calls `spi_transfer_done` when the event fires. The flash's contents are
+/// in the arena at FIRMWARE.
+namespace nds;
+
+@derive(Copy)
+pub struct Spi {
+    cnt: u16 = 0,                 // SPICNT
+    power: PowerMan = PowerMan {},
+    flash: Flash = Flash {},
+    touch: Touch = Touch {},
+}
+
+// SPICNT
+const SPI_BUSY: u16 = 0x0080
+const SPI_HOLD: u16 = 0x0800
+const SPI_IRQ: u16 = 0x4000
+const SPI_ENABLE: u16 = 0x8000
+const SPI_WRITABLE: u16 = 0xCF03
+
+const DEVICE_POWER: u16 = 0
+const DEVICE_FLASH: u16 = 1
+const DEVICE_TOUCH: u16 = 2
+
+pub fn spi_reset(mut sys: Sys, mut ar: Arena) {
+    sys.guest.spi.cnt = 0
+    flash_reset(mut sys, mut ar)
+    power_reset(mut sys)
+    touch_reset(mut sys)
+}
+
+fn spi_selected(cnt: u16) -> u16 { (cnt >> 8u16) & 3u16 }
+
+fn spi_release(mut sys: Sys, device: u16) {
+    if device == DEVICE_POWER { power_release(mut sys) }
+    else if device == DEVICE_FLASH { flash_release(mut sys) }
+    else if device == DEVICE_TOUCH { touch_release(mut sys) }
+}
+
+pub fn spi_read_cnt(sys: Sys) -> u16 { sys.guest.spi.cnt }
+
+pub fn spi_write_cnt(mut sys: Sys, val: u16) {
+    let cnt: u16 = sys.guest.spi.cnt
+    // turning the bus off drops chip select (SPIHost::WriteCnt)
+    if (cnt & SPI_ENABLE) != 0u16 && (val & SPI_ENABLE) == 0u16 { spi_release(mut sys, spi_selected(cnt)) }
+    sys.guest.spi.cnt = (cnt & SPI_BUSY) | (val & SPI_WRITABLE)
+}
+
+pub fn spi_read_data(sys: Sys) -> u8 {
+    let cnt: u16 = sys.guest.spi.cnt
+    if (cnt & SPI_ENABLE) == 0u16 || (cnt & SPI_BUSY) != 0u16 { return 0u8 }
+    let device: u16 = spi_selected(cnt)
+    if device == DEVICE_POWER { sys.guest.spi.power.data }
+    else if device == DEVICE_FLASH { sys.guest.spi.flash.data }
+    else if device == DEVICE_TOUCH { sys.guest.spi.touch.data }
+    else { 0u8 }
+}
+
+pub fn spi_write_data(mut sys: Sys, mut ar: Arena, val: u8) {
+    let cnt: u16 = sys.guest.spi.cnt
+    if (cnt & SPI_ENABLE) == 0u16 || (cnt & SPI_BUSY) != 0u16 { return }
+    sys.guest.spi.cnt = cnt | SPI_BUSY
+
+    let device: u16 = spi_selected(cnt)
+    if device == DEVICE_POWER { power_write(mut sys, val) }
+    else if device == DEVICE_FLASH { flash_write(mut sys, mut ar, val) }
+    else if device == DEVICE_TOUCH { touch_write(mut sys, val) }
+    if (cnt & SPI_HOLD) == 0u16 { spi_release(mut sys, device) }
+
+    // 8 bits, one bit every 8 to 64 cycles
+    spi_schedule(mut sys, 64u32 << (cnt & 3u16).to_u32())
+}
+
+/// The transfer event.
+pub fn spi_transfer_done(mut sys: Sys, mut ar: Arena) {
+    sys.guest.spi.cnt &= ~SPI_BUSY
+    if (sys.guest.spi.cnt & SPI_IRQ) != 0u16 { spi_raise_irq(mut sys, mut ar) }
+}
+
+/// An ARM7 read of `width` bits at 0x040001C0..0x040001C3.
+pub fn spi_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    if width == 8u32 {
+        if addr == 0x0400_01C2u32 { spi_read_data(sys).to_u32() } else { 0u32 }
+    } else if addr == 0x0400_01C2u32 {
+        if width == 16u32 { spi_read_data(sys).to_u32() } else { 0u32 }
+    } else if addr == 0x0400_01C0u32 {
+        if width == 16u32 { spi_read_cnt(sys).to_u32() }
+        else { spi_read_cnt(sys).to_u32() | (spi_read_data(sys).to_u32() << 16u32) }
+    } else {
+        0u32
+    }
+}
+
+/// An ARM7 write of `width` bits at 0x040001C0..0x040001C3.
+pub fn spi_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    if width == 8u32 {
+        if addr == 0x0400_01C2u32 { spi_write_data(mut sys, mut ar, val.to_u8()) }
+    } else if width == 16u32 {
+        if addr == 0x0400_01C0u32 { spi_write_cnt(mut sys, val.to_u16()) }
+        else if addr == 0x0400_01C2u32 { spi_write_data(mut sys, mut ar, val.to_u8()) }
+    } else if addr == 0x0400_01C0u32 {
+        spi_write_cnt(mut sys, val.to_u16())
+        spi_write_data(mut sys, mut ar, (val >> 16u32).to_u8())
+    }
+}

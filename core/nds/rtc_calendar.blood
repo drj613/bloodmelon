@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (RTC.cpp). Copyright 2016-2026 melonDS team.
+
+/// What the clock counts: the 32768 Hz tick, the date and time in BCD, and the
+/// two interrupt units with their alarms.
+namespace nds;
+
+// status 1
+const STATUS_24_HOUR: u8 = 0x02
+const HOUR_PM: u8 = 0x40
+
+// interrupt flags; the last two are also bits of status 1
+const FLAG_MINUTE: u8 = 0x01      // a minute just passed
+const FLAG_INT1: u8 = 0x10
+const FLAG_INT2: u8 = 0x20
+
+// why the interrupt units are looked at
+const IRQ_ON_MINUTE: u32 = 0
+const IRQ_ON_TICK: u32 = 1
+const IRQ_ON_WRITE: u32 = 2       // of status 2
+
+/// The next tick: 33513982 / 32768 cycles on average, the remainder carried.
+@overflow(wrap)
+fn rtc_schedule_tick(mut sys: Sys, first: bool) {
+    if first { sys.guest.rtc.timer_error = 0i32 }
+    let cycles: i32 = 33_513_982i32 + sys.guest.rtc.timer_error
+    sys.guest.rtc.timer_error = cycles & 0x7FFFi32
+    rtc_schedule(mut sys, !first, cycles >> 15i32)
+}
+
+/// The tick event, 32768 times a second.
+pub fn rtc_tick(mut sys: Sys, mut ar: Arena) {
+    sys.guest.rtc.clock_count = sys.guest.rtc.clock_count.wrapping_add(1u32)
+    let part: u32 = sys.guest.rtc.clock_count & 0x7FFFu32
+    if part == 0u32 { rtc_count_second(mut sys, mut ar) }
+    else if part == 4u32 { sys.guest.rtc.irq_flag &= ~FLAG_MINUTE }
+    // the other modes do nothing on a tick
+    let mode: u8 = sys.guest.rtc.status_reg2 & 0x0Fu8
+    if (mode & 9u8) != 0u8 { rtc_process_irq(mut sys, mut ar, IRQ_ON_TICK) }
+    rtc_schedule_tick(mut sys, false)
+}
+
+@overflow(wrap)
+fn bcd(val: u8) -> u8 { (val % 10u8) | ((val / 10u8) << 4u8) }
+
+@overflow(wrap)
+fn from_bcd(val: u8) -> u8 { (val & 0x0Fu8) + (val >> 4u8) * 10u8 }
+
+@overflow(wrap)
+fn bcd_increment(val: u8) -> u8 {
+    let v: u8 = val + 1u8
+    if (v & 0x0Fu8) >= 0x0Au8 { v += 0x06u8 }
+    if (v & 0xF0u8) >= 0xA0u8 { v += 0x60u8 }
+    v
+}
+
+fn bcd_sanitize(val: u8, lowest: u8, highest: u8) -> u8 {
+    if val < lowest || val > highest || (val & 0x0Fu8) >= 0x0Au8 || (val & 0xF0u8) >= 0xA0u8 { lowest } else { val }
+}
+
+/// Sets the date and time, as the host does at start. Fields out of range fall
+/// back to their lowest value; the year counts from 2000, modulo 100.
+pub fn rtc_set_date_time(mut sys: Sys, year: i32, month: i32, day: i32, hour: i32, minute: i32, second: i32) {
+    let y: i32 = year % 100i32
+    if y < 0i32 { y = 0i32 }
+    let days: [i32; 13] = [0i32, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if (y & 3i32) == 0i32 { days[2] = 29i32 }
+    let m: i32 = if month < 1i32 || month > 12i32 { 1i32 } else { month }
+    let d: i32 = if day < 1i32 || day > days[m.to_u64()] { 1i32 } else { day }
+    let h: i32 = if hour < 0i32 || hour > 23i32 { 0i32 } else { hour }
+    let mi: i32 = if minute < 0i32 || minute > 59i32 { 0i32 } else { minute }
+    let s: i32 = if second < 0i32 || second > 59i32 { 0i32 } else { second }
+
+    // the weekday is a counter whose meaning software chooses; the firmware
+    // counts Sunday as 0, and 2000-01-01 was a Saturday
+    let before: i32 = y * 365i32 + (y + 3i32) / 4i32 + d - 1i32
+    for i in 1i32..m { before += days[i.to_u64()] }
+
+    let pm: u8 = if h >= 12i32 { HOUR_PM } else { 0u8 }
+    if (sys.guest.rtc.status_reg1 & STATUS_24_HOUR) == 0u8 && pm != 0u8 { h -= 12i32 }
+
+    sys.guest.rtc.date_time[0] = bcd(y.to_u8())
+    sys.guest.rtc.date_time[1] = bcd(m.to_u8())
+    sys.guest.rtc.date_time[2] = bcd(d.to_u8())
+    sys.guest.rtc.date_time[3] = ((6i32 + before) % 7i32).to_u8()
+    sys.guest.rtc.date_time[4] = bcd(h.to_u8()) | pm
+    sys.guest.rtc.date_time[5] = bcd(mi.to_u8())
+    sys.guest.rtc.date_time[6] = bcd(s.to_u8())
+    sys.guest.rtc.status_reg1 &= 0x7Fu8       // power was not lost
+}
+
+/// The guest writes field `num` of the date and time, counted from 1 (year).
+fn rtc_write_date_time(mut sys: Sys, num: u32, val: u8) {
+    if num == 1u32 { sys.guest.rtc.date_time[0] = bcd_sanitize(val, 0x00, 0x99) }
+    else if num == 2u32 { sys.guest.rtc.date_time[1] = bcd_sanitize(val & 0x1Fu8, 0x01, 0x12) }
+    else if num == 3u32 {
+        sys.guest.rtc.date_time[2] = bcd_sanitize(val & 0x3Fu8, 0x01, 0x31)
+        rtc_check_end_of_month(mut sys)
+    }
+    else if num == 4u32 { sys.guest.rtc.date_time[3] = bcd_sanitize(val & 0x07u8, 0x00, 0x06) }
+    else if num == 5u32 {
+        let hour: u8 = val & 0x3Fu8
+        let pm: u8 = val & HOUR_PM
+        if (sys.guest.rtc.status_reg1 & STATUS_24_HOUR) != 0u8 {
+            hour = bcd_sanitize(hour, 0x00, 0x23)
+            pm = if hour >= 0x12u8 { HOUR_PM } else { 0u8 }
+        } else {
+            hour = bcd_sanitize(hour, 0x00, 0x11)
+        }
+        sys.guest.rtc.date_time[4] = hour | pm
+    }
+    else if num == 6u32 { sys.guest.rtc.date_time[5] = bcd_sanitize(val & 0x7Fu8, 0x00, 0x59) }
+    else if num == 7u32 { sys.guest.rtc.date_time[6] = bcd_sanitize(val & 0x7Fu8, 0x00, 0x59) }
+}
+
+@overflow(wrap)
+fn rtc_write_status1(mut sys: Sys, val: u8) {
+    let old: u8 = sys.guest.rtc.status_reg1
+    if (val & 0x01u8) != 0u8 { rtc_reset_state(mut sys) }
+    sys.guest.rtc.status_reg1 = (sys.guest.rtc.status_reg1 & 0xF0u8) | (val & 0x0Eu8)
+    if ((sys.guest.rtc.status_reg1 ^ old) & STATUS_24_HOUR) == 0u8 { return }
+
+    // the hour changes between 12 and 24 hour form
+    let hour: u8 = sys.guest.rtc.date_time[4] & 0x3Fu8
+    let pm: u8 = sys.guest.rtc.date_time[4] & HOUR_PM
+    if (sys.guest.rtc.status_reg1 & STATUS_24_HOUR) != 0u8 {
+        if pm != 0u8 {
+            hour += 0x12u8
+            if (hour & 0x0Fu8) >= 0x0Au8 { hour += 0x06u8 }
+        }
+        hour = bcd_sanitize(hour, 0x00, 0x23)
+    } else {
+        if hour >= 0x12u8 {
+            pm = HOUR_PM
+            hour -= 0x12u8
+            if (hour & 0x0Fu8) >= 0x0Au8 { hour -= 0x06u8 }
+        } else {
+            pm = 0u8
+        }
+        hour = bcd_sanitize(hour, 0x00, 0x11)
+    }
+    sys.guest.rtc.date_time[4] = hour | pm
+}
+
+/// The reset bit of status 1.
+fn rtc_reset_state(mut sys: Sys) {
+    sys.guest.rtc.status_reg1 = 0
+    sys.guest.rtc.status_reg2 = 0
+    sys.guest.rtc.date_time = [0u8, 1, 1, 0, 0, 0, 0]
+    sys.guest.rtc.alarm1 = [0u8; 3]
+    sys.guest.rtc.alarm2 = [0u8; 3]
+    sys.guest.rtc.clock_adjust = 0
+    sys.guest.rtc.free_reg = 0
+    sys.guest.rtc.irq_flag = 0
+    sys.guest.rtc.padding = [0u8; 2]
+    sys.guest.rtc.minute_count = 0
+    sys.guest.rtc.fout1 = 0
+    sys.guest.rtc.fout2 = 0
+    sys.guest.rtc.alarm_date1 = [0u8; 3]
+    sys.guest.rtc.alarm_date2 = [0u8; 3]
+}
+
+/// The last day of the month in BCD, 0 for a month that is none.
+fn rtc_days_in_month(sys: Sys) -> u8 {
+    let month: u8 = sys.guest.rtc.date_time[1]
+    if month == 0x02u8 {
+        if (from_bcd(sys.guest.rtc.date_time[0]) & 3u8) == 0u8 { 0x29u8 } else { 0x28u8 }
+    } else if month == 0x04u8 || month == 0x06u8 || month == 0x09u8 || month == 0x11u8 {
+        0x30u8
+    } else if month == 0x01u8 || month == 0x03u8 || month == 0x05u8 || month == 0x07u8
+            || month == 0x08u8 || month == 0x10u8 || month == 0x12u8 {
+        0x31u8
+    } else {
+        0u8
+    }
+}
+
+fn rtc_check_end_of_month(mut sys: Sys) {
+    if sys.guest.rtc.date_time[2] > rtc_days_in_month(sys) {
+        sys.guest.rtc.date_time[2] = 1
+        sys.guest.rtc.date_time[1] = bcd_increment(sys.guest.rtc.date_time[1])
+        if sys.guest.rtc.date_time[1] > 0x12u8 {
+            sys.guest.rtc.date_time[1] = 1
+            sys.guest.rtc.date_time[0] = bcd_increment(sys.guest.rtc.date_time[0])
+        }
+    }
+}
+
+@overflow(wrap)
+fn rtc_count_day(mut sys: Sys) {
+    let weekday: u8 = sys.guest.rtc.date_time[3] + 1u8
+    sys.guest.rtc.date_time[3] = if weekday >= 7u8 { 0u8 } else { weekday }
+    sys.guest.rtc.date_time[2] = bcd_increment(sys.guest.rtc.date_time[2])
+    rtc_check_end_of_month(mut sys)
+}
+
+fn rtc_count_hour(mut sys: Sys) {
+    let hour: u8 = bcd_increment(sys.guest.rtc.date_time[4] & 0x3Fu8)
+    let pm: u8 = sys.guest.rtc.date_time[4] & HOUR_PM
+    if (sys.guest.rtc.status_reg1 & STATUS_24_HOUR) != 0u8 {
+        if hour >= 0x24u8 {
+            hour = 0u8
+            rtc_count_day(mut sys)
+        }
+        pm = if hour >= 0x12u8 { HOUR_PM } else { 0u8 }
+    } else if hour >= 0x12u8 {
+        hour = 0u8
+        if pm != 0u8 { rtc_count_day(mut sys) }
+        pm ^= HOUR_PM
+    }
+    sys.guest.rtc.date_time[4] = hour | pm
+}
+
+fn rtc_count_minute(mut sys: Sys, mut ar: Arena) {
+    sys.guest.rtc.minute_count = sys.guest.rtc.minute_count.wrapping_add(1u32)
+    sys.guest.rtc.date_time[5] = bcd_increment(sys.guest.rtc.date_time[5])
+    if sys.guest.rtc.date_time[5] >= 0x60u8 {
+        sys.guest.rtc.date_time[5] = 0
+        rtc_count_hour(mut sys)
+    }
+    sys.guest.rtc.irq_flag |= FLAG_MINUTE
+    rtc_process_irq(mut sys, mut ar, IRQ_ON_MINUTE)
+}
+
+fn rtc_count_second(mut sys: Sys, mut ar: Arena) {
+    sys.guest.rtc.date_time[6] = bcd_increment(sys.guest.rtc.date_time[6])
+    if sys.guest.rtc.date_time[6] >= 0x60u8 {
+        sys.guest.rtc.date_time[6] = 0
+        rtc_count_minute(mut sys, mut ar)
+    }
+}
+
+// The interrupt goes out when the first of the two flags rises.
+fn rtc_set_flag(mut sys: Sys, mut ar: Arena, flag: u8) {
+    let old: u8 = sys.guest.rtc.irq_flag
+    sys.guest.rtc.irq_flag |= flag
+    sys.guest.rtc.status_reg1 |= flag
+    if (old & (FLAG_INT1 | FLAG_INT2)) == 0u8 && (rtc_rcnt(sys) & 0xC100u32) == 0x8100u32 {
+        rtc_raise_irq(mut sys, mut ar)
+    }
+}
+
+fn rtc_clear_flag(mut sys: Sys, flag: u8) { sys.guest.rtc.irq_flag &= ~flag }
+
+fn rtc_flag_if(mut sys: Sys, mut ar: Arena, flag: u8, on: bool) {
+    if on { rtc_set_flag(mut sys, mut ar, flag) } else { rtc_clear_flag(mut sys, flag) }
+}
+
+/// An alarm's weekday, hour and minute; each counts only with its bit 7 set.
+fn rtc_alarm_matches(sys: Sys, alarm: [u8; 3]) -> bool {
+    ((alarm[0] & 0x80u8) == 0u8 || (alarm[0] & 0x07u8) == sys.guest.rtc.date_time[3])
+        && ((alarm[1] & 0x80u8) == 0u8 || (alarm[1] & 0x7Fu8) == sys.guest.rtc.date_time[4])
+        && ((alarm[2] & 0x80u8) == 0u8 || (alarm[2] & 0x7Fu8) == sys.guest.rtc.date_time[5])
+}
+
+fn rtc_process_irq(mut sys: Sys, mut ar: Arena, why: u32) {
+    let status2: u8 = sys.guest.rtc.status_reg2
+    let mode: u8 = status2 & 0x0Fu8
+    let part: u32 = sys.guest.rtc.clock_count & 0x7FFFu32
+    // at a minute, or when the mode is chosen within the minute's first ticks
+    let minute_edge: bool = why == IRQ_ON_MINUTE
+        || (why == IRQ_ON_WRITE && (sys.guest.rtc.irq_flag & FLAG_MINUTE) != 0u8)
+
+    // interrupt 1
+    if mode == 0u8 {
+        if why == IRQ_ON_WRITE { rtc_clear_flag(mut sys, FLAG_INT1) }
+    } else if mode == 1u8 || mode == 5u8 {
+        // selected frequency: low while any chosen divider output is low
+        if (why == IRQ_ON_TICK && (sys.guest.rtc.clock_count & 0x3FFu32) == 0u32) || why == IRQ_ON_WRITE {
+            let select: u8 = sys.guest.rtc.alarm1[2]
+            let mask: u32 = 0u32
+            for i in 0u32..5u32 {
+                if (select & (1u32 << i).to_u8()) != 0u8 { mask |= 0x4000u32 >> i }
+            }
+            rtc_flag_if(mut sys, mut ar, FLAG_INT1, mask != 0u32 && (sys.guest.rtc.clock_count & mask) != mask)
+        }
+    } else if mode == 2u8 || mode == 6u8 {
+        // per minute, edge
+        if minute_edge { rtc_set_flag(mut sys, mut ar, FLAG_INT1) }
+    } else if mode == 3u8 {
+        // per minute, for 30 seconds
+        if minute_edge { rtc_set_flag(mut sys, mut ar, FLAG_INT1) }
+        else if why == IRQ_ON_TICK && sys.guest.rtc.date_time[6] == 0x30u8 && part == 0u32 {
+            rtc_clear_flag(mut sys, FLAG_INT1)
+        }
+    } else if mode == 7u8 {
+        // per minute, for 256 ticks
+        if minute_edge { rtc_set_flag(mut sys, mut ar, FLAG_INT1) }
+        else if why == IRQ_ON_TICK && sys.guest.rtc.date_time[6] == 0x00u8 && part == 256u32 {
+            rtc_clear_flag(mut sys, FLAG_INT1)
+        }
+    } else if mode == 4u8 {
+        if why == IRQ_ON_MINUTE { rtc_flag_if(mut sys, mut ar, FLAG_INT1, rtc_alarm_matches(sys, sys.guest.rtc.alarm1)) }
+    } else if why == IRQ_ON_TICK {
+        // 32 kHz output: a pulse each tick
+        rtc_set_flag(mut sys, mut ar, FLAG_INT1)
+        rtc_clear_flag(mut sys, FLAG_INT1)
+    }
+
+    // interrupt 2
+    if (status2 & 0x40u8) != 0u8 {
+        if why == IRQ_ON_MINUTE { rtc_flag_if(mut sys, mut ar, FLAG_INT2, rtc_alarm_matches(sys, sys.guest.rtc.alarm2)) }
+    } else if why == IRQ_ON_WRITE {
+        rtc_clear_flag(mut sys, FLAG_INT2)
+    }
+}

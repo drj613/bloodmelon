@@ -29,6 +29,8 @@ The exit status is 0 when every column of every program agrees with the referenc
 | `sleep` | sleep mode with events pending, ended by the real time clock |
 | `gxfifo` | a full geometry FIFO under CPU and DMA writes |
 | `dma_unaligned` | DMA to and from I/O registers at unaligned addresses |
+| `spi_rtc` | power management, the firmware flash, the touch screen controller and the clock chip through their registers, their interrupts and the clock's ticks |
+| `power_off` | the ARM7 turns the power off while both CPUs count; the run ends with that frame |
 
 `cases/mainloop.h` has the macros the programs share, on top of
 [`../remap/common.h`](../remap/common.h).
@@ -96,6 +98,27 @@ error.
 | `wake-starts-frame` | waking starts a new frame | `sleep` |
 | `stall-no-advance` | a stalled ARM9 jumps to the target | `gxfifo` |
 | `dma-ignores-stall` | DMA goes on while the FIFO is full | `gxfifo` |
+| `spi-read8` | the ARM7 has no 8-bit read of `SPIDATA` | `spi_rtc` |
+| `spi-read16` | the ARM7 has no 16-bit read of the SPI registers | `power_off`, `spi_rtc` |
+| `spi-read32` | the ARM7 has no 32-bit read of the SPI registers | `spi_rtc` |
+| `spi-write8` | the ARM7 has no 8-bit write of `SPIDATA` | `spi_rtc` |
+| `spi-write16` | the ARM7 has no 16-bit write of the SPI registers | `power_off`, `spi_rtc` |
+| `spi-write32` | the ARM7 has no 32-bit write of the SPI registers | `spi_rtc` |
+| `rtc-read8` | the ARM7 has no 8-bit read of the clock register | `spi_rtc` |
+| `rtc-read16` | the ARM7 has no 16-bit read of the clock register | `spi_rtc` |
+| `rtc-read32` | the ARM7 has no 32-bit read of the clock register | `spi_rtc` |
+| `rtc-write8` | the ARM7 has no 8-bit write of the clock register | `spi_rtc` |
+| `rtc-write16` | the ARM7 has no 16-bit write of the clock register | `sleep`, `spi_rtc` |
+| `rtc-write32` | the ARM7 has no 32-bit write of the clock register | `spi_rtc` |
+| `spi-no-irq` | a transfer ends without its interrupt | `spi_rtc` |
+| `rtc-no-irq` | the clock raises no interrupt | `sleep`, `spi_rtc` |
+| `rcnt-ignored` | the clock does not look at `RCNT` | `spi_rtc` |
+| `spi-periodic` | a transfer is timed from the last one's end | `power_off`, `spi_rtc` |
+| `rtc-one-shot` | the clock is timed from the CPU, not from its last tick | `bios_write`, `dma_unaligned`, `gxfifo`, `halt`, `irq_regs`, `lcd_fifo`, `lcd_lines`, `lcd_registers`, `memctl`, `sleep`, `spi_rtc` |
+| `no-firmware` | the recorder's console starts with no firmware | `spi_rtc` |
+| `power-stays-on` | the power bit does not stop the console | `power_off` |
+| `power-off-cuts-slice` | the slice ends at the write that stops the console | `power_off` |
+| `power-off-frame-goes-on` | the frame goes on after the console stops | `power_off` |
 
 ## Limits
 

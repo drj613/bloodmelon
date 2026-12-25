@@ -164,6 +164,14 @@ pub fn sound_end_frame(mut sys: Sys) {
     if sys.host.audio.on { sound_buffer_audio(mut sys) }
 }
 
+/// `SPU::Stop`: the samples waiting for the host and the resampler are cleared.
+pub fn sound_stop(mut sys: Sys) {
+    sys.host.audio.clear()
+    sys.guest.sound.blip_timer = 0
+    // `blip_clear`
+    sys.guest.sound.blip = Blip { offset: BLIP_FACTOR >> 1u64 }
+}
+
 /// Moves up to `out.len() / 2` stereo frames into `out`. Returns how many.
 pub fn sound_read_output(mut audio: AudioOut, mut out: [i16]) -> u64 {
     let frames: u64 = 0

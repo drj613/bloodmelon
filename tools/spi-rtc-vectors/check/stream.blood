@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Recorded boundary streams (tools/refcore/STREAM.md): every call into the SPI
+/// bus and the clock is made into the units here, and every call they make is
+/// compared with the one the reference's made.
+namespace nds;
+
+const TAG_SPI: u8 = 9
+const TAG_RTC: u8 = 10
+const RECORD: u64 = 40
+
+/// The record kinds this checker reads, by their index in the file's name list.
+struct Kinds {
+    frame: u8 = 0,
+    read: u8 = 0,
+    write: u8 = 0,
+    fire: u8 = 0,
+    schedule: u8 = 0,
+    set_irq: u8 = 0,
+    touch: u8 = 0,
+}
+
+struct Seen {
+    frames: u64 = 0,
+    reads: u64 = 0,
+    arm9_reads: u64 = 0,
+    pen_reads: u64 = 0,
+    writes: u64 = 0,
+    fires: u64 = 0,
+    touches: u64 = 0,
+    matched: u64 = 0,            // calls the units made
+    failures: u64 = 0,
+}
+
+/// One driven call, kept for counting instructions.
+@derive(Copy)
+pub struct Step {
+    op: u8,                      // 'R', 'W', 'F' or 'T'
+    width: u32,
+    addr: u32,
+    value: u32,
+}
+
+fn mine(addr: u32) -> bool {
+    (addr >= CLOCK && addr < CLOCK + 4) || (addr >= SPICNT && addr < SPICNT + 4)
+}
+
+fn report(mut s: Seen, at: u64, what: str, ours: u64, reference: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    s.failures += 1
+    if s.failures <= PRINTED {
+        std.sys.Stdio.write_out("  record $at, frame ${s.frames}: $what is $ours, reference $reference\n")?
+    }
+}
+
+fn kind_named(names: [u8], want: str) -> u8 {
+    let index: u8 = 0
+    let from: u64 = 0
+    for i in 0u64..names.len() {
+        if names[i] == ' ' || names[i] == '\n' {
+            if i - from == want.len() {
+                let same: bool = true
+                for j in 0u64..want.len() { if names[from + j] != want.byte(j) { same = false } }
+                if same { return index }
+            }
+            if names[i] == '\n' { break }
+            index += 1
+            from = i + 1
+        }
+    }
+    255
+}
+
+/// Reads the stream's header. None when it is not a stream of 40-byte records.
+fn open_stream(mut r: Reader) -> Option<Kinds> {
+    if !r.have(24) { return .None }
+    let head: [u8] = r.data.view_of()[r.pos..r.pos + 24]
+    if std.bytes.load_u64_le(head, 0) != 0x3130_4D52_5453_4352 { return .None }    // RCSTRM01
+    if std.bytes.load_u32_le(head, 8) != 40 { return .None }
+    let length: u64 = std.bytes.load_u32_le(head, 12).to_u64()
+    r.skip(24)
+    if !r.have(length) { return .None }
+    let names: [u8] = r.data.view_of()[r.pos..r.pos + length]
+    let kinds: Kinds = Kinds {
+        frame: kind_named(names, "Frame"), read: kind_named(names, "Read"), write: kind_named(names, "Write"),
+        fire: kind_named(names, "Fire"), schedule: kind_named(names, "Schedule"),
+        set_irq: kind_named(names, "SetIRQ"), touch: kind_named(names, "Touch"),
+    }
+    r.skip(length)
+    .Some(kinds)
+}
+
+/// The body of savestate section `magic`, or nothing.
+fn section(state: Vec<u8>, magic: str, length: u64) -> Option<u64> {
+    let at: u64 = 16
+    while at + 16 <= state.len() {
+        let size: u64 = std.bytes.load_u32_le(state, at + 4).to_u64()
+        if state[at] == magic.byte(0) && state[at + 1] == magic.byte(1) && state[at + 2] == magic.byte(2)
+                && state[at + 3] == magic.byte(3) {
+            if size == length + 16 || length == 0 { return .Some(at + 16) }
+            return .None
+        }
+        if size < 16 { return .None }
+        at += size
+    }
+    .None
+}
+
+const RCNT_IN_NDSG: u64 = 0x101_8338
+
+/// Puts the units of a reset console into the savestate's state, with the
+/// firmware tools/refcore runs with.
+fn load_stream_start(mut sys: Sys, mut ar: Arena, state: Vec<u8>) -> bool {
+    sys = Sys {}
+    firmware_generate(mut sys, mut ar)
+    let user: UserSettings = UserSettings { language: 1, colour: 0, birth_month: 1, birth_day: 1 }
+    firmware_apply(sys, mut ar, user)
+    console_reset(mut sys, mut ar)
+
+    let block: [u8; 139] = [0u8; 139]
+    let to: u64 = 0
+    for i in 0u64..6 {
+        let length: u64 = SPI_STATE_LENGTHS[i]
+        match section(state, SPI_STATE_SECTIONS[i], length) {
+            .Some(at) => for j in 0u64..length { block[to + j] = state[at + j] },
+            .None => return false,
+        }
+        to += length
+    }
+    walk_spi_state(mut sys, mut block, true)
+    match section(state, "NDSG", 0) {
+        .Some(at) => sys.host.calls.rcnt = std.bytes.load_u16_le(state, at + RCNT_IN_NDSG),
+        .None => return false,
+    }
+    sys.host.calls.spi_pending = (sys.guest.spi.cnt & 0x80) != 0
+    true
+}
+
+/// The calls the units made since the last driving record have all been met.
+fn drained(mut sys: Sys, mut s: Seen, mut next: u64, at: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if next < sys.host.calls.made.len() {
+        let call: Call = sys.host.calls.made[next]
+        report(mut s, at, "a call the reference does not make, of kind", call.kind.to_u64(), 0)?
+    }
+    sys.host.calls.made.clear()
+    next = 0
+}
+
+fn run_stream(mut r: Reader, mut sys: Sys, mut ar: Arena, k: Kinds, mut s: Seen, mut steps: Vec<Step>, keep: bool)
+        needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let at: u64 = 0
+    let next: u64 = 0                // of sys.host.calls.made
+    sys.host.calls.note = true
+    while r.have(RECORD) {
+        let p: [u8] = r.data.view_of()[r.pos..r.pos + RECORD]
+        r.skip(RECORD)
+        let kind: u8 = p[0]
+        let from: u8 = p[1]
+        let cpu_bus: u32 = std.bytes.load_u32_le(p, 32)
+        let a: u32 = std.bytes.load_u32_le(p, 24)
+        let b: u32 = std.bytes.load_u32_le(p, 28)
+        let d: u32 = std.bytes.load_u32_le(p, 36)
+        at += 1
+
+        if from == TAG_SPI || from == TAG_RTC {
+            if next >= sys.host.calls.made.len() {
+                report(mut s, at, "a call of the reference's that the units do not make, of kind", 0, kind.to_u64())?
+                continue
+            }
+            let call: Call = sys.host.calls.made[next]
+            next += 1
+            s.matched += 1
+            if kind == k.schedule && call.kind == CALL_SCHEDULE {
+                if (a & 0x1_FFFF) != call.a { report(mut s, at, "the scheduled event", call.a.to_u64(), (a & 0x1_FFFF).to_u64())? }
+                if b != call.b { report(mut s, at, "the event's parameter", call.b.to_u64(), b.to_u64())? }
+                if cpu_bus != call.c { report(mut s, at, "the event's delay", call.c.to_u64(), cpu_bus.to_u64())? }
+            } else if kind == k.set_irq && call.kind == CALL_SET_IRQ {
+                if a != call.a { report(mut s, at, "the interrupted CPU", call.a.to_u64(), a.to_u64())? }
+                if b != call.b { report(mut s, at, "the interrupt", call.b.to_u64(), b.to_u64())? }
+            } else {
+                report(mut s, at, "the kind of a call", call.kind.to_u64(), kind.to_u64())?
+            }
+            continue
+        }
+
+        if kind == k.frame {
+            drained(mut sys, mut s, mut next, at)?
+            s.frames += 1
+        } else if kind == k.read && cpu_bus == 1 && mine(a) {
+            drained(mut sys, mut s, mut next, at)?
+            let v: u32 = io_read7(mut sys, mut ar, b, a)
+            s.reads += 1
+            if v != d { report(mut s, at, "the ${b}-bit read at $a", v.to_u64(), d.to_u64())? }
+            if keep { steps.push(Step { op: 'R', width: b, addr: a, value: 0 }) }
+        } else if kind == k.read && cpu_bus == 0 && mine(a) {
+            s.arm9_reads += 1
+            if d != 0 { report(mut s, at, "an ARM9 read of an ARM7 register", 0, d.to_u64())? }
+        } else if kind == k.read && cpu_bus == 1 && a == 0x0400_0136 {
+            // EXTKEYIN bit 6 is the pen, from the touch screen's host input
+            s.pen_reads += 1
+            let ours: u32 = if sys.host.calls.pen_down { 0u32 } else { 1u32 }
+            if ((d >> 6) & 1) != ours { report(mut s, at, "the pen bit of EXTKEYIN", ours.to_u64(), ((d >> 6) & 1).to_u64())? }
+        } else if kind == k.write && cpu_bus == 1 && (mine(a) || (a >= RCNT && a < RCNT + 2)) {
+            drained(mut sys, mut s, mut next, at)?
+            io_write7(mut sys, mut ar, b, a, d)
+            s.writes += 1
+            if keep { steps.push(Step { op: 'W', width: b, addr: a, value: d }) }
+        } else if kind == k.fire && (a == EVENT_RTC || a == EVENT_SPI) {
+            drained(mut sys, mut s, mut next, at)?
+            s.fires += 1
+            if a == EVENT_RTC { rtc_tick(mut sys, mut ar) }
+            else {
+                sys.host.calls.spi_pending = false
+                spi_transfer_done(mut sys, mut ar)
+            }
+            if keep { steps.push(Step { op: 'F', width: 0, addr: a, value: 0 }) }
+        } else if kind == k.touch {
+            drained(mut sys, mut s, mut next, at)?
+            s.touches += 1
+            sys.host.calls.pen_down = if cpu_bus != 0 { spi_set_touch(mut sys, a.to_u16(), b.to_u16()) }
+                else { spi_release_touch(mut sys) }
+            if keep { steps.push(Step { op: 'T', width: cpu_bus, addr: a, value: b }) }
+        }
+    }
+    drained(mut sys, mut s, mut next, at)?
+    sys.host.calls.note = false
+}

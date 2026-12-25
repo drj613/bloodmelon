@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPI.cpp, PowerMan). Copyright 2016-2026 melonDS team.
+
+/// The power management chip: an index byte, then reads or writes of one of
+/// eight registers.
+namespace nds;
+
+@derive(Copy)
+pub struct PowerMan {
+    hold: bool = false,
+    data_pos: u32 = 0,
+    data: u8 = 0,
+    index: u8 = 0,
+    registers: [u8; 8] = [0u8; 8],
+    reg_masks: [u8; 8] = [0u8; 8],      // the bits the guest can write; saved by the reference
+}
+
+/// The `SPPW` section.
+fn walk_sppw(mut c: Codec, mut p: PowerMan) {
+    c.b32(mut p.hold)
+    c.u32(mut p.data_pos)
+    c.u8(mut p.index)
+    c.u8(mut p.data)
+    c.u8s(mut p.registers)
+    c.u8s(mut p.reg_masks)
+}
+
+fn power_reset(mut sys: Sys) {
+    sys.guest.spi.power.hold = false
+    sys.guest.spi.power.index = 0
+    sys.guest.spi.power.data = 0
+    sys.guest.spi.power.registers = [0u8, 0, 0, 0, 0x40, 0, 0, 0]    // 4: backlight
+    sys.guest.spi.power.reg_masks = [0x7Fu8, 0x00, 0x01, 0x03, 0x0F, 0, 0, 0]
+}
+
+fn power_release(mut sys: Sys) {
+    sys.guest.spi.power.hold = false
+    sys.guest.spi.power.data_pos = 0
+}
+
+fn power_write(mut sys: Sys, val: u8) {
+    if !sys.guest.spi.power.hold {
+        sys.guest.spi.power.index = val
+        sys.guest.spi.power.hold = true
+        sys.guest.spi.power.data = 0
+        sys.guest.spi.power.data_pos = 1
+        return
+    }
+    // the position stays at 1, so every byte of a held selection is an access
+    if sys.guest.spi.power.data_pos != 1u32 {
+        sys.guest.spi.power.data = 0
+        return
+    }
+    let index: u8 = sys.guest.spi.power.index
+    let reg: u64 = (index & 7u8).to_u64()
+    if (index & 0x80u8) != 0u8 {
+        sys.guest.spi.power.data = sys.guest.spi.power.registers[reg]
+        return
+    }
+    let mask: u8 = sys.guest.spi.power.reg_masks[reg]
+    sys.guest.spi.power.registers[reg] = (sys.guest.spi.power.registers[reg] & ~mask) | (val & mask)
+    if reg == 0u64 && (val & 0x40u8) != 0u8 { spi_power_off(mut sys) }
+}
+
+/// The host's battery: register 1 says whether it is low.
+pub fn spi_set_battery_ok(mut sys: Sys, ok: bool) {
+    sys.guest.spi.power.registers[1] = if ok { 0u8 } else { 1u8 }
+}

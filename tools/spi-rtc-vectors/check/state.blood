@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The bodies of the SPIG, SPPW, SPFW, SPTS, MIC. and RTC. sections as one block, by the
+/// core's own walks.
+namespace nds;
+
+pub const SPI_STATE_LEN: u64 = 139
+/// The sections of the block in its order, and the length of each body.
+pub const SPI_STATE_SECTIONS: [str; 6] = ["SPIG", "SPPW", "SPFW", "SPTS", "MIC.", "RTC."]
+pub const SPI_STATE_LENGTHS: [u64; 6] = [2, 26, 15, 8, 20, 68]
+
+pub fn walk_spi_state(mut sys: Sys, mut b: [u8], load: bool) {
+    let src: Vec<u8> = Vec.new()
+    if load { for i in 0u64..SPI_STATE_LEN { src.push(b[i]) } }
+    let c: Codec = Codec { mode: if load { Mode.Load } else { Mode.Save }, src: src, out: std.bytes.Bytes.new() }
+    c.u16(mut sys.guest.spi.cnt)
+    walk_sppw(mut c, mut sys.guest.spi.power)
+    walk_spfw(mut c, mut sys.guest.spi.flash)
+    walk_spts(mut c, mut sys.guest.spi.touch)
+    walk_mic(mut c, mut sys.guest.mic)
+    walk_rtc(mut c, mut sys.guest.rtc)
+    if !load { let _ = std.slice.copy_bytes(mut b[0u64..SPI_STATE_LEN], c.out.view_of()) }
+}

@@ -94,7 +94,7 @@ pub const TAG_OTHER: u32 = 21
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
     | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
     | (1u32 << TAG_IPC) | (1u32 << TAG_MATH) | (1u32 << TAG_KEYS) | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
-    | (1u32 << TAG_VRAM)
+    | (1u32 << TAG_VRAM) | (1u32 << TAG_SPI) | (1u32 << TAG_RTC)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -635,13 +635,6 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
 fn environment(mut sys: Sys, r: Rec) {
     match r.kind {
         K_WRITE => if r.c == ARM9 && r.a >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, r.b, aligned(r.b, r.a), r.d) },
-        // the pen bit of EXTKEYIN (`TSC::SetTouchCoords`); the rest of a touch is the SPI
-        // unit's
-        K_TOUCH => if r.c != 0u32 && r.b != 0xFFFu32 {
-            sys.guest.keys.input &= ~0x0040_0000u32
-        } else {
-            sys.guest.keys.input |= 0x0040_0000u32
-        },
         // the main loop makes this record itself; without it, the time the passes reached
         // must still be the frame's
         K_FRAME => if sys.host.stream.harness && sys.guest.events.now != (r.c.to_u64() | (r.d.to_u64() << 32u64)) {
@@ -684,6 +677,11 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_KEYS => {
             enter_call(mut sys, K_KEYS, TAG_KEYS, r.a, 0u32)
             set_key_mask(mut sys, mut ar, r.a)
+            close_call(mut sys)
+        },
+        K_TOUCH => {
+            let _: u32 = open_call(mut sys, K_TOUCH, TAG_SPI, r.a, r.b, r.c, 0u32, 0u32)
+            if r.c != 0u32 { touch_screen(mut sys, r.a.to_u16(), r.b.to_u16()) } else { release_screen(mut sys) }
             close_call(mut sys)
         },
         K_START_FRAME => start_frame(mut sys, mut ar),

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// A file read in order.
+namespace nds;
+
+struct Reader {
+    data: Vec<u8>,
+    pos: u64 = 0,                     // of the next unread byte
+}
+
+/// Whether `count` unread bytes are left.
+fn Reader.have(r: Reader, count: u64) -> bool { count <= r.data.len() - r.pos }
+
+fn Reader.skip(mut r: Reader, count: u64) { r.pos += count }

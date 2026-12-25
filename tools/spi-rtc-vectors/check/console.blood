@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The console around the SPI bus and the clock, as the checker provides it:
+/// their state, the memory they reach, and the calls they make, which are
+/// noted here and compared with the reference's after each step.
+namespace nds;
+
+pub const MAIN_RAM: u64 = 0x0
+pub const MAIN_RAM_LEN: u64 = 0x40_0000
+pub const FIRMWARE: u64 = 0x40_0000
+pub const FIRMWARE_LEN: u64 = 0x8_0000
+
+/// The length is `FIRMWARE + FIRMWARE_LEN`: an array length must be a literal.
+@repr(C)
+pub struct Arena { b: [u8; 4718592] }
+
+pub struct Guest {
+    spi: Spi = Spi {},
+    mic: Mic = Mic {},
+    rtc: Rtc = Rtc {},
+}
+pub struct Host {
+    firmware_dirty: Dirty = Dirty {},
+    calls: Calls = Calls {},
+}
+pub struct Sys {
+    guest: Guest = Guest {},
+    host: Host = Host {},
+}
+
+/// What the units asked of the console.
+pub struct Calls {
+    spi_pending: bool = false,
+    spi_delay: u32 = 0,
+    rtc_time: u64 = 0,
+    spi_irq: bool = false,      // raised since the last look
+    rtc_irq: bool = false,
+    power_off: bool = false,
+    rcnt: u16 = 0,
+    pen_down: bool = false,
+    /// Stream mode: the calls made inside the call being driven, in order, to
+    /// meet the stream's records.
+    note: bool = false,
+    made: Vec<Call> = Vec.new(),
+}
+
+/// A call: its stream record kind and the fields the record holds.
+@derive(Copy)
+pub struct Call {
+    kind: u32,
+    a: u32,
+    b: u32,
+    c: u32,
+}
+
+const CALL_SCHEDULE: u32 = 8
+const CALL_SET_IRQ: u32 = 10
+
+const EVENT_RTC: u32 = 3
+const EVENT_SPI: u32 = 9
+const IRQ_RTC: u32 = 7
+const IRQ_SPI: u32 = 23
+
+fn Calls.add(mut c: Calls, kind: u32, a: u32, b: u32, delay: u32) {
+    if c.note { c.made.push(Call { kind: kind, a: a, b: b, c: delay }) }
+}
+
+// The console keeps one pending SPI event; a second request while one is
+// pending is dropped, as the reference's scheduler does.
+fn spi_schedule(mut sys: Sys, delay: u32) {
+    sys.host.calls.add(CALL_SCHEDULE, EVENT_SPI, 0, delay)
+    if sys.host.calls.spi_pending { return }
+    sys.host.calls.spi_pending = true
+    sys.host.calls.spi_delay = delay
+}
+
+fn spi_raise_irq(mut sys: Sys, mut ar: Arena) {
+    sys.host.calls.spi_irq = true
+    sys.host.calls.add(CALL_SET_IRQ, 1, IRQ_SPI, 0)
+}
+
+fn spi_power_off(mut sys: Sys) {
+    sys.host.calls.power_off = true
+    mic_stop_all(mut sys)
+}
+
+fn rtc_schedule(mut sys: Sys, periodic: bool, delay: i32) {
+    let event: u32 = if periodic { EVENT_RTC | 0x1_0000u32 } else { EVENT_RTC }
+    sys.host.calls.add(CALL_SCHEDULE, event, 0, delay.to_u32())
+    // every case starts from a reset console, at time 0; the delay is signed, as
+    // in the reference's scheduler
+    let d: u64 = delay.to_i64().to_u64()
+    sys.host.calls.rtc_time = if periodic { sys.host.calls.rtc_time.wrapping_add(d) } else { d }
+}
+
+fn rtc_raise_irq(mut sys: Sys, mut ar: Arena) {
+    sys.host.calls.rtc_irq = true
+    sys.host.calls.add(CALL_SET_IRQ, 1, IRQ_RTC, 0)
+}
+
+fn rtc_rcnt(sys: Sys) -> u32 { sys.host.calls.rcnt.to_u32() }
+
+/// Main RAM only: direct boot is the one writer.
+@overflow(wrap)
+fn ram_write9(sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) -> bool {
+    if (addr >> 24u32) != 2u32 { return false }
+    let at: u64 = MAIN_RAM + (addr & 0x3F_FFFFu32).to_u64()
+    for i in 0u64..size.to_u64() { ar.b[at + i] = (val >> (i.to_u32() * 8u32)).to_u8() }
+    true
+}
+
+const RCNT: u32 = 0x0400_0134
+const CLOCK: u32 = 0x0400_0138
+const SPICNT: u32 = 0x0400_01C0
+
+/// The console's dispatch of an ARM7 IO access, as far as these units go.
+fn io_read7(mut sys: Sys, mut ar: Arena, width: u32, addr: u32) -> u32 {
+    if addr >= RCNT && addr < RCNT + 2 {
+        let v: u32 = sys.host.calls.rcnt.to_u32()
+        return if width == 8 { (v >> ((addr - RCNT) * 8)) & 0xFF } else { v }
+    }
+    if addr >= CLOCK && addr < CLOCK + 4 { return rtc_read(sys, width, addr) }
+    spi_read(sys, width, addr)
+}
+
+fn io_write7(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    if addr >= RCNT && addr < RCNT + 2 {
+        let old: u32 = sys.host.calls.rcnt.to_u32()
+        let new: u32 = if width != 8 { val & 0xFFFF }
+            else if addr == RCNT { (old & 0xFF00) | (val & 0xFF) }
+            else { (old & 0x00FF) | ((val & 0xFF) << 8) }
+        sys.host.calls.rcnt = new.to_u16()
+        return
+    }
+    if addr >= CLOCK && addr < CLOCK + 4 { rtc_write(mut sys, mut ar, width, addr, val) }
+    else { spi_write(mut sys, mut ar, width, addr, val) }
+}
+
+/// The console's reset, as far as these units go.
+fn console_reset(mut sys: Sys, mut ar: Arena) {
+    sys.host.calls.spi_pending = false
+    sys.host.calls.rcnt = 0
+    sys.host.calls.pen_down = false
+    mic_reset(mut sys)
+    spi_reset(mut sys, mut ar)
+    rtc_reset(mut sys)
+}

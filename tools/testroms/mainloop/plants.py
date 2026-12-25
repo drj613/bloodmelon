@@ -33,6 +33,11 @@ def more_cases(width, way, case):
     return Edit("io7.blood", head, "        " + case + "\n" + head)
 
 
+def register(arm):
+    """Takes a register away from the ARM7 at one width."""
+    return one("io7.blood", "        %s\n" % arm)
+
+
 def line_test(line, extra=""):
     """The work of a line is skipped while a `VCOUNT` write is pending."""
     return one("lcd.blood", "if v == %du32 {" % line, "if v == %du32 && !sys.guest.lcd.vcount_written%s {" % (line, extra))
@@ -127,6 +132,31 @@ PLANTS = {
     "dma-ignores-stall": one("conductor.blood",
                              "if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) == 0u32 { dma_run(mut sys, mut ar, channel) }",
                              "dma_run(mut sys, mut ar, channel)"),
+    # the SPI bus and the clock chip
+    "spi-read8": register("0x0400_01C2u32 => spi_read(sys, 8u32, addr),"),
+    "spi-read16": register("0x0400_01C0u32 | 0x0400_01C2u32 => spi_read(sys, 16u32, addr),"),
+    "spi-read32": register("0x0400_01C0u32 => spi_read(sys, 32u32, addr),"),
+    "spi-write8": register("0x0400_01C2u32 => spi_write(mut sys, mut ar, 8u32, addr, v),"),
+    "spi-write16": register("0x0400_01C0u32 | 0x0400_01C2u32 => spi_write(mut sys, mut ar, 16u32, addr, v),"),
+    "spi-write32": register("0x0400_01C0u32 => spi_write(mut sys, mut ar, 32u32, addr, val),"),
+    "rtc-read8": register("0x0400_0138u32 => rtc_read(sys, 8u32, addr),"),
+    "rtc-read16": register("0x0400_0138u32 => rtc_read(sys, 16u32, addr),"),
+    "rtc-read32": register("0x0400_0138u32 => rtc_read(sys, 32u32, addr),"),
+    "rtc-write8": register("0x0400_0138u32 => rtc_write(mut sys, mut ar, 8u32, addr, v),"),
+    "rtc-write16": register("0x0400_0138u32 => rtc_write(mut sys, mut ar, 16u32, addr, v),"),
+    "rtc-write32": register("0x0400_0138u32 => rtc_write(mut sys, mut ar, 32u32, addr, val),"),
+    "spi-no-irq": one("chips.blood", "{ set_irq(mut sys, mut ar, ARM7, IRQ_SPI) }", "{ }"),
+    "rtc-no-irq": one("chips.blood", "{ set_irq(mut sys, mut ar, ARM7, IRQ_RTC) }", "{ }"),
+    "rcnt-ignored": one("chips.blood", "{ sys.guest.io7.rcnt }", "{ 0x8100u32 }"),
+    "spi-periodic": one("chips.blood", "EVENT_SPI, false,", "EVENT_SPI, true,"),
+    "rtc-one-shot": one("chips.blood", "EVENT_RTC, periodic,", "EVENT_RTC, false,"),
+    "no-firmware": one("runner.blood", "    firmware_generate(mut sys, mut ar)\n"),
+    # power off
+    "power-stays-on": one("chips.blood", "    sys.guest.conductor.off = true\n"),
+    "power-off-cuts-slice": one("conductor.blood", "ts < sys.guest.conductor.slice_end {",
+                                "ts < sys.guest.conductor.slice_end && !sys.guest.conductor.off {"),
+    "power-off-frame-goes-on": one("conductor.blood", " || sys.guest.conductor.off { return end_frame(mut sys) }",
+                                   " { return end_frame(mut sys) }"),
 }
 
 if __name__ == "__main__":

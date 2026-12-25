@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The SPI bus, the microphone and the clock chip in the console: the pen, power off, and
+/// what of them a snapshot and a savestate give back. Their registers, events and interrupts
+/// run in tools/testroms/mainloop.
+namespace nds;
+
+extern service ChipsEntry {
+    @c_symbol("core_chips_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+const SPICNT: u32 = 0x0400_01C0
+const SPIDATA: u32 = 0x0400_01C2
+const RTC_REG: u32 = 0x0400_0138
+const EXTKEYIN: u32 = 0x0400_0136
+
+/// SPICNT with the bus on and the touch screen controller held.
+const TSC: u32 = 0x8A00
+
+/// Sends one byte with `cnt` in SPICNT and lets the transfer end.
+fn send(mut sys: Sys, mut ar: Arena, cnt: u32, val: u32) {
+    io_write(mut sys, mut ar, ARM7, 32u32, SPICNT, cnt | (val << 16u32))
+    spi_transfer_done(mut sys, mut ar)
+}
+
+fn received(mut sys: Sys, mut ar: Arena) -> u32 { io_read(mut sys, mut ar, ARM7, 8u32, SPIDATA) }
+
+/// The pen clears EXTKEYIN bit 6 and the controller reads where it is.
+fn pen_reaches_both_readers(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    touch_screen(mut sys, 100u16, 50u16)
+    assert (io_read(mut sys, mut ar, ARM7, 16u32, EXTKEYIN) & 0x40u32) == 0u32
+    // X is 100 pixels, 1600 in the 12 bits, which come 7 and then 5
+    send(mut sys, mut ar, TSC, 0xD0u32)
+    send(mut sys, mut ar, TSC, 0u32)
+    assert received(mut sys, mut ar) == 50u32
+    release_screen(mut sys)
+    assert (io_read(mut sys, mut ar, ARM7, 16u32, EXTKEYIN) & 0x40u32) == 0x40u32
+    send(mut sys, mut ar, TSC, 0x90u32)
+    send(mut sys, mut ar, TSC, 0u32)
+    assert received(mut sys, mut ar) == 0x7Fu32
+}
+
+/// Bit 6 of the power chip's register 0 stops the console: the sound goes, the microphone
+/// closes, and every `run` from then on is a frame of 263 lines in which nothing moves.
+fn power_off_stops_the_console(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let s: Vec<Snapshot> = one_snapshot()
+    take_snapshot(mut s[0u64], c9, c7, sys, ar)
+    let on: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    sys.guest.mic.open_mask = 1u8
+    sys.guest.sound.blip_timer = 5000u32
+    sound_end_frame(mut sys)                 // samples for the host
+    sys.guest.sound.blip_timer = 100u32
+    send(mut sys, mut ar, 0x8800u32, 0u32)
+    assert !powered_off(sys)
+    send(mut sys, mut ar, 0x8000u32, 0x4Fu32)
+    assert powered_off(sys)
+    assert sys.guest.mic.open_mask == 0u8
+    assert sys.guest.sound.blip_timer == 0u32
+    assert sys.guest.sound.blip.offset == BLIP_FACTOR >> 1u64
+    let out: [i16; 64] = [0i16; 64]
+    assert sound_read_output(mut sys.host.audio, mut out) == 0u64
+
+    for n in 1u32..3u32 {
+        match run(mut c9, mut c7, mut sys, mut ar) {
+            Stopped.Frame { lines } => assert lines == 263u32,
+            _ => assert false,
+        }
+        assert sys.guest.conductor.frames == n
+        assert sys.guest.frame_counters.num_lag_frames == n
+        assert sys.guest.events.now == 0u64
+    }
+    restore_snapshot(s[0u64], mut c9, mut c7, mut sys, mut ar)
+    assert !powered_off(sys)
+    send(mut sys, mut ar, 0x8800u32, 0u32)
+    send(mut sys, mut ar, 0x8000u32, 0x4Fu32)
+    assert load_state(on, mut c9, mut c7, mut sys, mut ar).is_none()
+    assert !powered_off(sys)
+}
+
+/// The host's console starts with the firmware and the clock of tools/refcore, and a
+/// snapshot gives back what the guest has written to the flash since.
+fn firmware_and_clock_as_the_recorder(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    start_as_recorder(mut sys, mut ar)
+    // `refcore dumpstate --at 0`, firmware_now_xxh64
+    assert xxh64(ar.b[FIRMWARE..FIRMWARE + 0x2_0000u64]) == 0x21ec_cd44_7409_7e11u64
+    // Saturday 2000-01-01 00:00:00, and the clock runs
+    assert sys.guest.rtc.date_time == [0u8, 1, 1, 6, 0, 0, 0]
+    assert (sys.guest.events.mask & (1u32 << EVENT_RTC)) != 0u32
+
+    let s: Vec<Snapshot> = one_snapshot()
+    take_snapshot(mut s[0u64], c9, c7, sys, ar)
+    let byte: u8 = ar.b[FIRMWARE + 100u64]
+    ar.b[FIRMWARE + 100u64] = byte ^ 0xFFu8
+    restore_snapshot(s[0u64], mut c9, mut c7, mut sys, mut ar)
+    assert ar.b[FIRMWARE + 100u64] == byte
+    assert sys.host.firmware_dirty.start == 0u32
+    assert sys.host.firmware_dirty.end == 0x2_0000u32
+}
+
+/// A state may hold any value in the sections of these chips. Every operation goes on.
+fn any_saved_value_is_usable(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    for tag in ["SPIG", "SPFW", "SPPW", "SPTS", "MIC.", "RTC."] {
+        let at: u64 = section_at(file.view_of(), tag)
+        let len: u64 = std.bytes.load_u32_le(file.view_of(), at + 4u64).to_u64()
+        for i in at + 16u64..at + len { file[i] = 0xFFu8 }
+    }
+    let command: u64 = section_at(file.view_of(), "SPFW") + 20u64
+    let timer_error: u64 = section_at(file.view_of(), "RTC.") + 76u64
+    file[timer_error + 3u64] = 0x7Fu8                    // the highest i32
+    // the flash is in the middle of a read, a write, the ID and an unknown command
+    for held in [0x03u8, 0x0Au8, 0x9Fu8, 0xFFu8] {
+        file[command] = held
+        assert load_state(file.clone(), mut c9, mut c7, mut sys, mut ar).is_none()
+        spi_transfer_done(mut sys, mut ar)               // the saved bus is busy
+        for device in 0u32..4u32 {
+            for val in [0x00u32, 0x9Fu32, 0x03u32, 0xFFu32] {
+                send(mut sys, mut ar, 0x8800u32 | (device << 8u32), val)
+                let _: u32 = received(mut sys, mut ar)
+            }
+        }
+        for _ in 0u32..20u32 {
+            io_write(mut sys, mut ar, ARM7, 16u32, RTC_REG, 0x0004u32)       // a bit out
+            io_write(mut sys, mut ar, ARM7, 16u32, RTC_REG, 0x0015u32)       // a bit in
+            rtc_tick(mut sys, mut ar)
+        }
+        mic_advance(mut sys, 0xFFFF_FFFFu32)
+    }
+}
+
+@c_fn("core_chips_test")
+fn chips_test(mut ar: Arena) -> u32 {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    pen_reaches_both_readers(mut ar)
+    power_off_stops_the_console(mut c9, mut c7, mut ar)
+    firmware_and_clock_as_the_recorder(mut c9, mut c7, mut ar)
+    any_saved_value_is_usable(mut c9, mut c7, mut ar)
+    1u32
+}
+
+test "the SPI and clock chips in the console" {
+    // a dev build builds `Sys` through temporaries that pass the default 8 MiB stack
+    provide { std.os.Libc } { std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64) }
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, ChipsEntry, Call } {
+            let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+            assert at > 0i64
+            assert Call.enter(std.ffi.CFn.raw(ChipsEntry.enter()), at.to_u64()) == 1u32
+        }
+    }
+}

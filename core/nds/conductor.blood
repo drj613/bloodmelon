@@ -27,6 +27,8 @@ pub const ERROR_NO_CART: u32 = 4
 pub const ERROR_UNWRITTEN: u32 = 0x100
 
 const FRAME_CLOCKS: u64 = 560190
+/// The lines `RunFrame` reports for a console that is off.
+const LINES_OFF: u32 = 263
 
 // where the loop goes on
 const PHASE_FRAME: u32 = 0       // a frame begins
@@ -50,6 +52,7 @@ pub struct Conductor {
     pass_id: u32 = 0,
     frames: u32 = 0,             // `NumFrames`
     error: u32 = 0,              // ERROR_*: the console cannot go on
+    off: bool = false,           // the guest turned the power off. Not in a savestate
 }
 
 /// Why `run` returned.
@@ -81,6 +84,8 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
             sys.guest.frame_counters.frame_start_timestamp = sys.guest.events.now
             sys.guest.lcd.total_scanlines = 0u32
             sys.guest.keys.lag_frame = true
+            // no time passes in a console that is off
+            if sys.guest.conductor.off { return end_frame(mut sys) }
             sys.guest.conductor.phase = PHASE_OUTER
         }
         if sys.guest.conductor.phase == PHASE_OUTER {
@@ -144,7 +149,7 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
         }
         if sys.guest.conductor.phase == PHASE_PASS {
             if !pass_step(mut sys, mut ar) {
-                if sys.guest.lcd.total_scanlines != 0u32 { return end_frame(mut sys) }
+                if sys.guest.lcd.total_scanlines != 0u32 || sys.guest.conductor.off { return end_frame(mut sys) }
                 let asleep: bool = (sys.guest.conductor.cpu_stop & STOP_SLEEP) != 0u32
                 sys.guest.conductor.phase = if asleep { PHASE_OUTER } else { PHASE_SLICE }
             }
@@ -247,8 +252,17 @@ fn end_frame(mut sys: Sys) -> Stopped {
         sys.guest.frame_counters.num_lag_frames = sys.guest.frame_counters.num_lag_frames.wrapping_add(1u32)
     }
     if failed(sys) { return attend(sys) }
-    Stopped.Frame { lines: sys.guest.lcd.total_scanlines }
+    Stopped.Frame { lines: frame_lines(sys) }
 }
+
+/// What `RunFrame` returns for the frame just ended.
+pub fn frame_lines(sys: Sys) -> u32 {
+    if sys.guest.conductor.off { LINES_OFF } else { sys.guest.lcd.total_scanlines }
+}
+
+/// True once the guest has turned the power off. `run` then ends a frame at once, every
+/// time, and nothing in the console moves. A state load or an earlier snapshot turns it on.
+pub fn powered_off(sys: Sys) -> bool { sys.guest.conductor.off }
 
 /// A hook, or `pause_in` running out, inside a turn.
 fn stopped_in_turn(mut sys: Sys, num: u32) -> Stopped {

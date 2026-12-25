@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `spirtc vectors FILE...` runs constructed cases from the vector generator.
+/// `spirtc stream STATE STREAM` drives the units with a recorded run, from the
+/// savestate the recording starts at.
+/// `spirtc bench STATE STREAM` counts the instructions of those calls.
+namespace nds;
+
+shareable extern service Os {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service Addr {
+    @c_symbol("core_enter") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service Indirect {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+/// The arena is too large for a stack, so it is mapped and passed in here by address.
+@c_fn("core_enter")
+fn core_enter(mut ar: Arena) -> u32 {
+    provide { std.sys.Host } {
+        dispatch(mut ar).to_u32()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, Addr, Indirect } {
+            start()
+        }
+    }
+}
+
+fn start() -> u8 needs { std.sys.Host, Os, Addr, Indirect, std.Unsafe } {
+    // private anonymous memory, zeroed, read and write
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+    if at <= 0i64 {
+        std.sys.Stdio.eprintln("spirtc: cannot map the arena")
+        return 2u8
+    }
+    Indirect.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
+}
+
+const USAGE: str = "usage: spirtc vectors FILE...
+       spirtc stream STATE STREAM
+       spirtc bench STATE STREAM"
+
+fn reader(path: str) -> Reader needs { std.sys.Fs } fails { std.sys.IoError } {
+    Reader { data: std.sys.Fs.read(path)? }
+}
+
+fn check_vectors(args: Vec<str>, mut ar: Arena) -> u8
+        needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let t: Tally = Tally {}
+    for i in 1u64..args.len() {
+        let r: Reader = reader(args[i])?
+        if !r.have(8) || std.bytes.load_u64_le(r.data.view_of(), 0) != 0x3156_4354_5249_5053 {
+            std.sys.Stdio.write_out("${args[i]}: not a vector file of spirtcvec\n")?
+            return 2
+        }
+        r.skip(8)
+        run_vectors(mut r, mut ar, mut t)?
+    }
+    std.sys.Stdio.write_out(
+        "${t.cases} cases, ${t.ops} steps, ${t.images} firmware images, ${t.refused} refused images: ${t.failures} differ\n")?
+    if t.failures == 0 && t.ops != 0 { 0 } else { 1 }
+}
+
+fn start_of(path: str, mut sys: Sys, mut ar: Arena) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok { value } => load_stream_start(mut sys, mut ar, value),
+        .Err { error: _ } => false,
+    }
+}
+
+fn check_stream(state: str, stream: str, mut ar: Arena, bench: bool) -> u8
+        needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let sys: Sys = Sys {}
+    if !start_of(state, mut sys, mut ar) {
+        std.sys.Stdio.write_out("$state: not an uncompressed savestate of this format\n")?
+        return 2
+    }
+    let r: Reader = reader(stream)?
+    let kinds: Kinds = match open_stream(mut r) {
+        .Some(k) => k,
+        .None => {
+            std.sys.Stdio.write_out("$stream: not a boundary stream\n")?
+            return 2
+        }
+    }
+    let s: Seen = Seen {}
+    let steps: Vec<Step> = Vec.new()
+    run_stream(mut r, mut sys, mut ar, kinds, mut s, mut steps, bench)?
+    if bench {
+        count(state, steps, s.frames, mut ar)?
+        return if s.failures == 0 { 0 } else { 1 }
+    }
+    std.sys.Stdio.write_out(
+        "${s.frames} frames, ${s.reads} reads, ${s.writes} writes, ${s.fires} events, ${s.touches} touches, ${s.pen_reads} pen reads, ${s.arm9_reads} ARM9 reads, ${s.matched} calls from the units: ${s.failures} differ\n")?
+    if s.failures == 0 && s.fires != 0 { 0 } else { 1 }
+}
+
+fn dispatch(mut ar: Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    let outcome: u8 = match try run(args, mut ar) {
+        .Ok { value } => value,
+        .Err { error: _ } => 2u8,
+    }
+    outcome
+}
+
+fn run(args: Vec<str>, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() >= 2 && args[0] == "vectors" { return check_vectors(args, mut ar)? }
+    if args.len() == 3 && args[0] == "stream" { return check_stream(args[1], args[2], mut ar, false)? }
+    if args.len() == 3 && args[0] == "bench" { return check_stream(args[1], args[2], mut ar, true)? }
+    std.sys.Stdio.write_out("$USAGE\n")?
+    2
+}

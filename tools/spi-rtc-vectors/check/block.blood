@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Where each field of the state block (state.blood) ends, and its name.
+namespace nds;
+
+const ENDS: [u64; 46] = [2, 6, 10, 11, 12, 20, 28, 32, 33, 37, 38, 39, 43, 47, 48, 49, 51, 52, 56, 58,
+    59, 71, 73, 74, 78, 82, 90, 94, 98, 99, 100, 101, 108, 111, 114, 115, 116, 117, 119, 123, 124, 125, 128,
+    131, 135, 139]
+const NAMES: [str; 46] = ["SPICNT", "power hold", "power position", "power index", "power data",
+    "power registers", "power masks", "flash hold", "flash command", "flash position", "flash data",
+    "flash status", "flash address", "touch position", "touch control", "touch data", "touch result",
+    "mic open", "mic cycles", "mic sample", "mic stop", "mic stop counts", "clock IO", "clock input",
+    "clock input bit", "clock input position", "clock output", "clock output bit", "clock output position",
+    "clock command", "status 1", "status 2", "date and time", "alarm 1", "alarm 2", "clock adjust",
+    "free register", "interrupt flags", "padding", "minute count", "FOUT1", "FOUT2", "DSi alarm date 1",
+    "DSi alarm date 2", "timer error", "clock count"]
+
+/// The name of the field at `at`, for a difference.
+fn field_at(at: u64) -> str {
+    for i in 0u64..46 {
+        if at < ENDS[i] { return NAMES[i] }
+    }
+    "past the block"
+}

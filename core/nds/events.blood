@@ -104,7 +104,7 @@ fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
     sys.guest.events.mask &= ~(1u32 << id)
     let e: Event = sys.guest.events.list[id.to_u64()]
     let tag: u32 = EVENT_TAGS[id.to_u64()]
-    if tag != TAG_LCD && tag != TAG_SPU && tag != TAG_MATH && tag != TAG_CART {
+    if tag == TAG_WIFI {
         fire_unwritten(mut sys, mut ar, tag, id, e.func, e.param)
         return
     }
@@ -115,6 +115,10 @@ fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
         sound_mix(mut sys, mut ar, e.param)
     } else if tag == TAG_CART {
         cart_event(mut sys, mut ar, id, e.func)
+    } else if tag == TAG_SPI {
+        spi_transfer_done(mut sys, mut ar)
+    } else if tag == TAG_RTC {
+        rtc_tick(mut sys, mut ar)
     } else if id == EVENT_DIV {
         div_done(mut sys)
     } else {

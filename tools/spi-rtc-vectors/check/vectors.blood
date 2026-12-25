@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Vector files (src/rig.cpp): constructed cases with what the reference showed
+/// after every step.
+namespace nds;
+
+const PRINTED: u64 = 12
+
+struct Tally {
+    cases: u64 = 0,
+    ops: u64 = 0,
+    images: u64 = 0,
+    refused: u64 = 0,
+    failures: u64 = 0,
+    printed: u64 = 0,
+}
+
+/// The reference's side of one case, as far as the file has given it.
+struct Case {
+    name: str,
+    shadow: Vec<u8> = Vec.new(),      // the firmware image
+    block: [u8; 139] = [0u8; 139],
+    op: u64 = 0,
+    spi_irqs: u32 = 0,
+    rtc_irqs: u32 = 0,
+    rtc_hash: u32 = 0,
+    power_offs: u32 = 0,
+    ticks: u32 = 0,
+    written: Dirty = Dirty {},        // the guest's firmware writes not yet taken
+    writes: u32 = 0,
+    failed: bool = false,
+}
+
+/// The unit's dirty range is taken after this many writes, so it has to grow.
+const WRITES_A_TAKE: u32 = 5
+
+/// The guest writes the image's byte at `at`.
+fn note_write(mut c: Case, at: u32) {
+    if c.written.start == c.written.end {
+        c.written = Dirty { start: at, end: at + 1 }
+    } else {
+        if at < c.written.start { c.written.start = at }
+        if at >= c.written.end { c.written.end = at + 1 }
+    }
+    c.writes += 1
+}
+
+fn check_dirty(mut sys: Sys, mut t: Tally, mut c: Case) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let dirty: Dirty = firmware_take_dirty(mut sys)
+    check(mut t, mut c, "the start of the dirty range", dirty.start.to_u64(), c.written.start.to_u64())?
+    check(mut t, mut c, "the end of the dirty range", dirty.end.to_u64(), c.written.end.to_u64())?
+    c.written = Dirty {}
+    c.writes = 0
+}
+
+fn differs(mut t: Tally, mut c: Case, what: str, ours: u64, reference: u64)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.failures += 1
+    // the first few of a case: later ones usually follow from it
+    if !c.failed && t.printed < PRINTED {
+        t.printed += 1
+        std.sys.Stdio.write_out("  ${c.name}, step ${c.op}: $what is $ours, reference $reference\n")?
+    }
+    c.failed = true
+}
+
+fn check(mut t: Tally, mut c: Case, what: str, ours: u64, reference: u64)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ours != reference { differs(mut t, mut c, what, ours, reference)? }
+}
+
+fn check_image(mut t: Tally, mut c: Case, sys: Sys, ar: Arena) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let len: u64 = sys.guest.spi.flash.image_len.to_u64()
+    check(mut t, mut c, "the firmware's length", len, c.shadow.len())?
+    if len != c.shadow.len() { return }
+    for i in 0u64..len {
+        if ar.b[FIRMWARE + i] != c.shadow[i] {
+            differs(mut t, mut c, "the firmware byte at $i", ar.b[FIRMWARE + i].to_u64(), c.shadow[i].to_u64())?
+            return
+        }
+    }
+    t.images += 1
+}
+
+fn name_of(b: [u8]) -> str {
+    let v: Vec<u8> = Vec.new()
+    for i in 0u64..b.len() { v.push(b[i]) }
+    std.text.from_utf8_lossy(v.view_of())
+}
+
+fn drain_flags(mut sys: Sys, mut c: Case, tick: bool) {
+    if sys.host.calls.rtc_irq {
+        sys.host.calls.rtc_irq = false
+        c.rtc_irqs += 1
+        if tick { c.rtc_hash = c.rtc_hash.wrapping_mul(31).wrapping_add(c.ticks) }
+    }
+    if sys.host.calls.spi_irq {
+        sys.host.calls.spi_irq = false
+        c.spi_irqs += 1
+    }
+    if sys.host.calls.power_off {
+        sys.host.calls.power_off = false
+        c.power_offs += 1
+    }
+}
+
+fn run_op(mut sys: Sys, mut ar: Arena, mut t: Tally, mut c: Case, p: [u8])
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let op: u8 = p[0]
+    let a: u32 = std.bytes.load_u32_le(p, 1)
+    let b: u32 = std.bytes.load_u32_le(p, 5)
+    let cc: u32 = std.bytes.load_u32_le(p, 9)
+    let d: u32 = std.bytes.load_u32_le(p, 13)
+    let e: u32 = std.bytes.load_u32_le(p, 17)
+    let f: u32 = std.bytes.load_u32_le(p, 21)
+    let result: u32 = std.bytes.load_u32_le(p, 25)
+    c.op += 1
+    t.ops += 1
+    if op == 1 {
+        console_reset(mut sys, mut ar)
+    } else if op == 2 {
+        io_write7(mut sys, mut ar, a, b, cc)
+    } else if op == 3 {
+        let v: u32 = io_read7(mut sys, mut ar, a, b)
+        if v != result { differs(mut t, mut c, "the ${a}-bit read at $b", v.to_u64(), result.to_u64())? }
+    } else if op == 4 {
+        check(mut t, mut c, "a pending SPI transfer", if sys.host.calls.spi_pending { 1u64 } else { 0u64 }, 1)?
+        sys.host.calls.spi_pending = false
+        spi_transfer_done(mut sys, mut ar)
+    } else if op == 5 {
+        sys.host.calls.pen_down = spi_set_touch(mut sys, a.to_u16(), b.to_u16())
+    } else if op == 6 {
+        sys.host.calls.pen_down = spi_release_touch(mut sys)
+    } else if op == 7 {
+        spi_set_battery_ok(mut sys, a != 0)
+    } else if op == 8 {
+        for _ in 0u32..a {
+            c.ticks += 1
+            rtc_tick(mut sys, mut ar)
+            drain_flags(mut sys, mut c, true)
+        }
+    } else if op == 9 {
+        rtc_set_date_time(mut sys, a.to_i32(), b.to_i32(), cc.to_i32(), d.to_i32(), e.to_i32(), f.to_i32())
+    } else if op == 10 {
+        mic_advance(mut sys, a)
+    } else if op == 11 {
+        for i in 0x3F_F800u64..0x3F_FE00u64 { ar.b[MAIN_RAM + i] = 0xA5 }
+        spi_direct_boot(sys, mut ar)
+    } else {
+        differs(mut t, mut c, "an operation the checker does not know,", op.to_u64(), 0)?
+        return
+    }
+    drain_flags(mut sys, mut c, false)
+
+    let spi_delay: u32 = if sys.host.calls.spi_pending { sys.host.calls.spi_delay } else { 0xFFFF_FFFFu32 }
+    check(mut t, mut c, "the pending SPI delay", spi_delay.to_u64(), std.bytes.load_u32_le(p, 29).to_u64())?
+    check(mut t, mut c, "the clock event's time", sys.host.calls.rtc_time, std.bytes.load_u64_le(p, 33))?
+    check(mut t, mut c, "the count of SPI interrupts", c.spi_irqs.to_u64(), std.bytes.load_u32_le(p, 41).to_u64())?
+    check(mut t, mut c, "the count of clock interrupts", c.rtc_irqs.to_u64(), std.bytes.load_u32_le(p, 45).to_u64())?
+    check(mut t, mut c, "the ticks of the clock interrupts", c.rtc_hash.to_u64(), std.bytes.load_u32_le(p, 49).to_u64())?
+    check(mut t, mut c, "the count of power offs", c.power_offs.to_u64(), std.bytes.load_u32_le(p, 53).to_u64())?
+    check(mut t, mut c, "the pen", if sys.host.calls.pen_down { 1u64 } else { 0u64 }, p[57].to_u64())?
+    if p[58] != 0 {
+        for i in 0u64..SPI_STATE_LEN { c.block[i] = p[59 + i] }
+    }
+    let ours: [u8; 139] = [0u8; 139]
+    walk_spi_state(mut sys, mut ours, false)
+    for i in 0u64..SPI_STATE_LEN {
+        if ours[i] != c.block[i] {
+            let name: str = field_at(i)
+            differs(mut t, mut c, "$name (block byte $i)", ours[i].to_u64(), c.block[i].to_u64())?
+            break
+        }
+    }
+}
+
+fn read_settings(p: [u8]) -> UserSettings {
+    let s: UserSettings = UserSettings {}
+    let at: u64 = 1
+    s.nickname_len = p[0].to_u32()
+    for i in 0u32..s.nickname_len {
+        if i < 10 { s.nickname[i.to_u64()] = std.bytes.load_u16_le(p, at) }
+        at += 2
+    }
+    s.language = p[at]
+    s.colour = p[at + 1]
+    s.birth_month = p[at + 2]
+    s.birth_day = p[at + 3]
+    s.message_len = p[at + 4].to_u32()
+    at += 5
+    for i in 0u32..s.message_len {
+        if i < 26 { s.message[i.to_u64()] = std.bytes.load_u16_le(p, at) }
+        at += 2
+    }
+    for i in 0u64..6 { s.mac[i] = p[at + i] }
+    s
+}
+
+/// Ends a case: the whole image once more, so a write the reference did not make shows.
+fn end_case(mut sys: Sys, ar: Arena, mut t: Tally, mut c: Case) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if t.cases != 0 {
+        check_image(mut t, mut c, sys, ar)?
+        check_dirty(mut sys, mut t, mut c)?
+    }
+}
+
+fn run_vectors(mut r: Reader, mut ar: Arena, mut t: Tally)
+        needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let sys: Sys = Sys {}
+    let c: Case = Case { name: "before the first case" }
+    while r.have(5) {
+        let tag: u8 = r.data[r.pos]
+        let length: u64 = std.bytes.load_u32_le(r.data.view_of(), r.pos + 1).to_u64()
+        r.skip(5)
+        if !r.have(length) {
+            differs(mut t, mut c, "a file cut short, at record tag", tag.to_u64(), 0)?
+            return
+        }
+        let p: [u8] = r.data.view_of()[r.pos..r.pos + length]
+        if tag == 'O' {
+            run_op(mut sys, mut ar, mut t, mut c, p)?
+            if c.writes >= WRITES_A_TAKE { check_dirty(mut sys, mut t, mut c)? }
+        } else if tag == 'W' {
+            // comes before the step that makes the write
+            note_write(mut c, std.bytes.load_u32_le(p, 0))
+        } else if tag == 'C' {
+            end_case(mut sys, ar, mut t, mut c)?
+            t.cases += 1
+            sys = Sys {}
+            c = Case { name: name_of(p) }
+        } else if tag == 'F' {
+            if p[0] == 0 {
+                firmware_generate(mut sys, mut ar)
+            } else {
+                match firmware_load(mut sys, mut ar, p[1..p.len()]) {
+                    .Ok(_) => {}
+                    .Err(e) => {
+                        std.sys.Stdio.write_out("  ${c.name}: ${e.message()}\n")?
+                        differs(mut t, mut c, "a refused image", 1, 0)?
+                    }
+                }
+            }
+        } else if tag == 'S' {
+            firmware_apply(sys, mut ar, read_settings(p))
+        } else if tag == 'I' {
+            c.shadow = Vec.filled(length, 0u8)
+            for i in 0u64..length { c.shadow[i] = p[i] }
+            check_image(mut t, mut c, sys, ar)?
+        } else if tag == 'D' {
+            // bytes of the image that changed: by a write or by the reset patch
+            let at: u64 = 0
+            while at < length {
+                let i: u32 = std.bytes.load_u32_le(p, at)
+                let v: u8 = p[at + 4]
+                at += 5
+                c.shadow[i.to_u64()] = v
+                check(mut t, mut c, "the firmware byte written at $i", ar.b[FIRMWARE + i.to_u64()].to_u64(), v.to_u64())?
+            }
+        } else if tag == 'L' {
+            for i in 0u64..SPI_STATE_LEN { c.block[i] = p[i] }
+            walk_spi_state(mut sys, mut c.block, true)
+            for i in 0u64..SPI_STATE_LEN { c.block[i] = p[SPI_STATE_LEN + i] }
+            sys.host.calls.rcnt = std.bytes.load_u16_le(p, 2 * SPI_STATE_LEN)
+        } else if tag == 'B' {
+            for i in 0u64..length {
+                let at: u64 = MAIN_RAM + 0x3F_F800 + i
+                if ar.b[at] != p[i] {
+                    differs(mut t, mut c, "main RAM after direct boot at 0x3FF800 + $i", ar.b[at].to_u64(), p[i].to_u64())?
+                    break
+                }
+            }
+        } else if tag == 'R' {
+            let n: u64 = std.bytes.load_u32_le(p, 0).to_u64()
+            let why: str = name_of(p[4u64..4 + n])
+            let scratch: Sys = Sys {}
+            match firmware_load(mut scratch, mut ar, p[4 + n..p.len()]) {
+                .Ok(_) => differs(mut t, mut c, "an image that has to be refused ($why): accepted", 1, 0)?,
+                .Err(e) => {
+                    let m: str = e.message()
+                    if !m.contains(why) { differs(mut t, mut c, "the refusal \"$m\" without \"$why\"", 1, 0)? }
+                    check(mut t, mut c, "the image length after a refusal", scratch.guest.spi.flash.image_len.to_u64(), 0x2_0000)?
+                    t.refused += 1
+                }
+            }
+        } else {
+            differs(mut t, mut c, "a record the checker does not know, tag", tag.to_u64(), 0)?
+            return
+        }
+        r.skip(length)
+    }
+    end_case(mut sys, ar, mut t, mut c)?
+}

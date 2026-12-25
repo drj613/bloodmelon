@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPI.cpp, FirmwareMem). Copyright 2016-2026 melonDS team.
+
+/// The firmware flash chip. Its contents are the image in the arena
+/// (firmware.blood); writes by the guest are collected as a dirty range for the
+/// host to save.
+namespace nds;
+
+@derive(Copy)
+pub struct Flash {
+    hold: bool = false,
+    data_pos: u32 = 0,
+    data: u8 = 0,
+    cur_cmd: u8 = 0,
+    status_reg: u8 = 0,
+    addr: u32 = 0,
+    /// Bytes of the image in use: 128, 256 or 512 KB. Not in a savestate.
+    image_len: u32 = 0x2_0000,
+}
+
+/// The bytes the guest wrote since the host last took them: `start..end` of the
+/// image, empty when they are equal.
+@derive(Copy)
+pub struct Dirty {
+    start: u32 = 0,
+    end: u32 = 0,
+}
+
+const FLASH_WRITE_ENABLED: u8 = 0x02
+
+/// The image went back with a snapshot, so the host's file is behind it.
+fn firmware_restored(mut sys: Sys) {
+    sys.host.firmware_dirty = Dirty { start: 0u32, end: sys.guest.spi.flash.image_len }
+}
+
+/// Gives the host the range to save and starts a new one.
+pub fn firmware_take_dirty(mut sys: Sys) -> Dirty {
+    let dirty: Dirty = sys.host.firmware_dirty
+    sys.host.firmware_dirty = Dirty {}
+    dirty
+}
+
+/// The `SPFW` section.
+fn walk_spfw(mut c: Codec, mut f: Flash) {
+    c.b32(mut f.hold)
+    c.u8(mut f.cur_cmd)
+    c.u32(mut f.data_pos)
+    c.u8(mut f.data)
+    c.u8(mut f.status_reg)
+    c.u32(mut f.addr)
+}
+
+fn flash_reset(mut sys: Sys, mut ar: Arena) {
+    firmware_reset_patch(sys, mut ar)
+    sys.guest.spi.flash.hold = false
+    sys.guest.spi.flash.cur_cmd = 0
+    sys.guest.spi.flash.data = 0
+    sys.guest.spi.flash.status_reg = 0
+}
+
+fn flash_release(mut sys: Sys) {
+    sys.guest.spi.flash.hold = false
+    sys.guest.spi.flash.data_pos = 0
+    sys.guest.spi.flash.cur_cmd = 0
+}
+
+fn flash_offset(sys: Sys) -> u64 {
+    (sys.guest.spi.flash.addr & (sys.guest.spi.flash.image_len - 1u32)).to_u64()
+}
+
+/// A byte of the address, high first.
+@overflow(wrap)
+fn flash_address(mut sys: Sys, val: u8) {
+    sys.guest.spi.flash.addr = (sys.guest.spi.flash.addr << 8u32) | val.to_u32()
+    sys.guest.spi.flash.data = 0
+}
+
+@overflow(wrap)
+fn flash_write(mut sys: Sys, mut ar: Arena, val: u8) {
+    if !sys.guest.spi.flash.hold {
+        sys.guest.spi.flash.cur_cmd = val
+        sys.guest.spi.flash.hold = true
+        sys.guest.spi.flash.data = 0
+        sys.guest.spi.flash.data_pos = 1
+        sys.guest.spi.flash.addr = 0
+        if val == 0x04u8 { sys.guest.spi.flash.status_reg &= ~FLASH_WRITE_ENABLED }
+        else if val == 0x06u8 { sys.guest.spi.flash.status_reg |= FLASH_WRITE_ENABLED }
+        return
+    }
+    let cmd: u8 = sys.guest.spi.flash.cur_cmd
+    let pos: u32 = sys.guest.spi.flash.data_pos
+    if cmd == 0x03u8 {                 // read
+        if pos < 4u32 {
+            flash_address(mut sys, val)
+        } else {
+            sys.guest.spi.flash.data = ar.b[FIRMWARE + flash_offset(sys)]
+            sys.guest.spi.flash.addr += 1u32
+        }
+    } else if cmd == 0x0Au8 {          // write; the reference writes without write enable too
+        if pos < 4u32 {
+            flash_address(mut sys, val)
+        } else {
+            let at: u64 = flash_offset(sys)
+            ar.b[FIRMWARE + at] = val
+            firmware_mark(mut sys, at.to_u32())
+            sys.guest.spi.flash.data = val
+            sys.guest.spi.flash.addr += 1u32
+        }
+    } else if cmd == 0x05u8 {          // read status
+        sys.guest.spi.flash.data = sys.guest.spi.flash.status_reg
+        return
+    } else if cmd == 0x9Fu8 {          // JEDEC ID
+        sys.guest.spi.flash.data = if pos == 1u32 { 0x20u8 } else if pos == 2u32 { 0x40u8 }
+            else if pos == 3u32 { 0x12u8 } else { 0u8 }
+    } else {                           // unknown, and bytes after 0x04 and 0x06
+        sys.guest.spi.flash.data = 0xFF
+        return
+    }
+    sys.guest.spi.flash.data_pos = pos + 1u32
+}
+
+fn firmware_mark(mut sys: Sys, at: u32) {
+    let dirty: Dirty = sys.host.firmware_dirty
+    if dirty.start == dirty.end {
+        sys.host.firmware_dirty = Dirty { start: at, end: at + 1u32 }
+    } else {
+        if at < dirty.start { sys.host.firmware_dirty.start = at }
+        if at >= dirty.end { sys.host.firmware_dirty.end = at + 1u32 }
+    }
+}

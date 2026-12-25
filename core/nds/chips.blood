@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, SPI.cpp, RTC.cpp). Copyright 2016-2026 melonDS team.
+
+/// The chips on the ARM7's serial ports (the SPI bus with the microphone behind it, and the
+/// real-time clock): their reset, and what they call in the rest of the console.
+namespace nds;
+
+const IRQ_RTC: u32 = 7
+const IRQ_SPI: u32 = 23
+
+/// The chips' part of `NDS::Reset`, in its order. The firmware image is in the arena before
+/// this: the SPI bus's reset patches it.
+pub fn chips_reset(mut sys: Sys, mut ar: Arena) {
+    mic_reset(mut sys)
+    spi_reset(mut sys, mut ar)
+    rtc_reset(mut sys)
+}
+
+fn spi_schedule(mut sys: Sys, delay: u32) { schedule_event(mut sys, EVENT_SPI, false, delay, 0u32, 0u32) }
+
+fn spi_raise_irq(mut sys: Sys, mut ar: Arena) { set_irq(mut sys, mut ar, ARM7, IRQ_SPI) }
+
+/// `NDS::Stop`, from bit 6 of the power management chip's control register. The slice that
+/// runs still finishes, then the frame ends.
+fn spi_power_off(mut sys: Sys) {
+    sys.guest.conductor.off = true
+    sound_stop(mut sys)
+    mic_stop_all(mut sys)
+}
+
+fn rtc_schedule(mut sys: Sys, periodic: bool, delay: i32) {
+    schedule_event(mut sys, EVENT_RTC, periodic, delay.to_u32(), 0u32, 0u32)
+}
+
+fn rtc_raise_irq(mut sys: Sys, mut ar: Arena) { set_irq(mut sys, mut ar, ARM7, IRQ_RTC) }
+
+fn rtc_rcnt(sys: Sys) -> u32 { sys.guest.io7.rcnt }

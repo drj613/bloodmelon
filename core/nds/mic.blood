@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (Mic.h, Mic.cpp). Copyright 2016-2026 melonDS team.
 
-/// The microphone's state, its clock and the `MIC.` section.
+/// The microphone as the DS reads it, with no input connected: its samples are zero. The
+/// guest turns it on by sampling and it turns off by itself when the guest stops. The sound
+/// unit calls `mic_advance` with the cycles of each mix.
 namespace nds;
 
 @derive(Copy)
@@ -21,11 +23,29 @@ fn walk_mic(mut c: Codec, mut m: Mic) {
     c.u32s(mut m.stop_count)
 }
 
+/// The DS's bit in the masks. The others are the DSi's.
+const MIC_NDS: u8 = 1
 /// 47.6 kHz.
 const CYCLES_PER_SAMPLE: u32 = 704
 
 /// Two video frames without a sample turn a source off.
 const MIC_TIMEOUT: u32 = 1120380
+
+pub fn mic_reset(mut sys: Sys) { sys.guest.mic = Mic {} }
+
+/// `Mic::StopAll`.
+pub fn mic_stop_all(mut sys: Sys) {
+    if sys.guest.mic.open_mask == 0u8 { return }
+    sys.guest.mic.open_mask = 0
+    sys.guest.mic.stop_mask = 0
+    sys.guest.mic.stop_count = [0u32; 3]
+}
+
+fn mic_start(mut sys: Sys) {
+    sys.guest.mic.stop_mask |= MIC_NDS
+    sys.guest.mic.stop_count[0] = 0
+    sys.guest.mic.open_mask |= MIC_NDS
+}
 
 /// `Mic::Advance`, which the sound mix calls. The input is silence, so every sample that
 /// comes in is 0.

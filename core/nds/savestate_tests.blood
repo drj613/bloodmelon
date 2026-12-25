@@ -197,6 +197,12 @@ fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) 
     sys.guest.irq.ime[1u64] = 2u32
     assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": IME = 2 is out of range (limit 1)")
     sys.guest.irq.ime[1u64] = 0u32
+    sys.guest.events.list[EVENT_SPI.to_u64()].func = 1u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": FuncID = 1 is out of range (limit 0)")
+    sys.guest.events.list[EVENT_SPI.to_u64()].func = 0u32
+    sys.guest.events.list[EVENT_RTC.to_u64()].func = 1u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": FuncID = 1 is out of range (limit 0)")
+    sys.guest.events.list[EVENT_RTC.to_u64()].func = 0u32
     sys.guest.powcnt2 = 4u32
     assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": POWCNT2 = 4 is out of range (limit 3)")
     sys.guest.powcnt2 = 0u32

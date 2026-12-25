@@ -26,6 +26,8 @@ sys.path.insert(0, str(HERE))
 import gen  # noqa: E402
 
 FRAMES = 4
+# `Platform::StopReason::PowerOff` of the reference.
+POWER_OFF = 4
 SEEDS = range(1, 41)
 # The fewest programs that catch every plant of plants.py, which checks that they still do.
 EVERYDAY = ["dtcm", "itcm", "modes", "pu_exec", "wifi_waits", "gen-15", "gen-18"]
@@ -135,20 +137,24 @@ def record(name, ref, out, suite=HERE):
     """Builds the program and runs it on the reference: start state, stream, per-frame hashes."""
     out.mkdir(parents=True, exist_ok=True)
     rom = build(name, out, suite)
-    checked([ref, "run", "--rom", str(rom), "--frames", str(FRAMES), "--hash", "all,insns",
-             "--out", str(out / "ref.tsv"), "--stream", str(out / "stream.bin"),
-             "--stream-start", str(out / "start.state")])
+    argv = [ref, "run", "--rom", str(rom), "--frames", str(FRAMES), "--hash", "all,insns",
+            "--out", str(out / "ref.tsv"), "--stream", str(out / "stream.bin"),
+            "--stream-start", str(out / "start.state")]
+    r = sh(argv)
+    # a program that turns the power off ends the run after that frame, with status 1
+    if r.returncode and "core requested stop, reason %d\n" % POWER_OFF not in r.stderr:
+        raise Failure("%s: %s" % (Path(ref).name, r.stderr.strip()))
     check_program(out / "stream.bin")
 
 
 def replay(core, out, bios):
     """None when the core agrees with the reference, else the first difference."""
-    r = sh([core, "replay", str(out / "start.state"), str(out / "stream.bin"), str(FRAMES), str(bios)],
+    head, want = table((out / "ref.tsv").read_text())
+    r = sh([core, "replay", str(out / "start.state"), str(out / "stream.bin"), str(len(want)), str(bios)],
            timeout=120)
     if r.returncode:
         lines = r.stderr.strip().splitlines()
         return lines[0] if lines else "exit status %d" % r.returncode
-    head, want = table((out / "ref.tsv").read_text())
     got_head, got = table(r.stdout)
     for a, b in zip(want, got):
         for column in got_head:

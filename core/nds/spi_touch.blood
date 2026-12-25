@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPI.cpp, TSC). Copyright 2016-2026 melonDS team.
+
+/// The touch screen controller. A control byte picks a channel; the next two
+/// bytes out are its 12-bit reading. The microphone is its auxiliary input.
+namespace nds;
+
+@derive(Copy)
+pub struct Touch {
+    data_pos: u32 = 0,
+    control_byte: u8 = 0,
+    data: u8 = 0,
+    conv_result: u16 = 0,
+    // the pen position as the host last set it, not in a savestate
+    x: u16 = 0,
+    y: u16 = 0,
+}
+
+/// The host's y position that means the pen is up.
+const PEN_UP: u16 = 0x0FFF
+
+/// The `SPTS` section.
+fn walk_spts(mut c: Codec, mut t: Touch) {
+    c.u32(mut t.data_pos)
+    c.u8(mut t.control_byte)
+    c.u8(mut t.data)
+    c.u16(mut t.conv_result)
+}
+
+fn touch_reset(mut sys: Sys) {
+    sys.guest.spi.touch.control_byte = 0
+    sys.guest.spi.touch.data = 0
+    sys.guest.spi.touch.conv_result = 0
+}
+
+fn touch_release(mut sys: Sys) { sys.guest.spi.touch.data_pos = 0 }
+
+/// The pen touches the lower screen at (`x`, `y`) in pixels. Returns whether it
+/// is down, which the console shows as EXTKEYIN bit 6 clear.
+fn spi_set_touch(mut sys: Sys, x: u16, y: u16) -> bool {
+    if y == PEN_UP {
+        sys.guest.spi.touch.x = x
+        sys.guest.spi.touch.y = y
+        return false
+    }
+    sys.guest.spi.touch.x = x << 4u16
+    sys.guest.spi.touch.y = y << 4u16
+    true
+}
+
+/// The pen leaves the screen.
+fn spi_release_touch(mut sys: Sys) -> bool { spi_set_touch(mut sys, 0u16, PEN_UP) }
+
+fn touch_write(mut sys: Sys, val: u8) {
+    let pos: u32 = sys.guest.spi.touch.data_pos
+    let result: u16 = sys.guest.spi.touch.conv_result
+    sys.guest.spi.touch.data = if pos == 1u32 { ((result >> 5u16) & 0x7Fu16).to_u8() }
+        else if pos == 2u32 { ((result << 3u16) & 0xFFu16).to_u8() }
+        else { 0u8 }
+
+    if (val & 0x80u8) == 0u8 {
+        sys.guest.spi.touch.data_pos = pos.wrapping_add(1u32)
+        return
+    }
+    sys.guest.spi.touch.control_byte = val
+    sys.guest.spi.touch.data_pos = 1
+    let channel: u8 = val & 0x70u8
+    let reading: u16 = 0x0FFF
+    if channel == 0x10u8 { reading = sys.guest.spi.touch.y }
+    else if channel == 0x50u8 { reading = sys.guest.spi.touch.x }
+    else if channel == 0x60u8 {
+        // sampling keeps the microphone on
+        mic_start(mut sys)
+        // unsigned 12 bits
+        reading = (sys.guest.mic.cur_sample.to_u16() ^ 0x8000u16) >> 4u16
+    }
+    if (val & 0x08u8) != 0u8 { reading &= 0x0FF0u16 }
+    sys.guest.spi.touch.conv_result = reading
+}

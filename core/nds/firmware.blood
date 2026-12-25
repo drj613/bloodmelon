@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPI_Firmware.h, SPI_Firmware.cpp, SPI.cpp, and the
+// firmware settings of frontend/qt_sdl/EmuInstance.cpp).
+// Copyright 2016-2026 melonDS team.
+
+/// The firmware image: the flash chip's contents, in the arena at FIRMWARE.
+/// The host either has one generated (`firmware_generate`) or gives the bytes
+/// of a file (`firmware_load`), then may apply its own user settings
+/// (`firmware_apply`), before the console resets. The core opens no file.
+namespace nds;
+
+/// What the host may set in the user settings. The defaults change nothing.
+pub struct UserSettings {
+    nickname: [u16; 10] = [0u16; 10],      // UTF-16
+    nickname_len: u32 = 0,                 // 0: keep
+    language: u8 = 7,                      // 0 Japanese .. 6 Chinese, 7: keep
+    colour: u8 = 0xFF,                     // 0xFF: keep
+    birth_month: u8 = 0,                   // 0: keep
+    birth_day: u8 = 0,                     // 0: keep
+    message: [u16; 26] = [0u16; 26],       // UTF-16
+    message_len: u32 = 0,                  // 0: keep
+    mac: [u8; 6] = [0u8; 6],               // all 0: keep
+}
+
+pub enum FirmwareError {
+    Empty,
+    /// The header puts the user settings outside the image.
+    SettingsOutside { offset: u32, length: u32 },
+}
+
+pub fn FirmwareError.message(e: FirmwareError) -> str {
+    match e {
+        .Empty => "firmware image is empty: give a firmware dump of 128, 256 or 512 KB",
+        .SettingsOutside { offset, length } =>
+            "firmware image puts its user settings at byte $offset of $length, outside the image: the header word at 0x20 is wrong, give an unmodified dump",
+    }
+}
+
+const DEFAULT_LENGTH: u32 = 0x2_0000
+
+// Header fields
+const H_GUI_WIFI_CHECKSUM: u32 = 0x04
+const H_CONSOLE_TYPE: u32 = 0x1D
+const H_USER_OFFSET: u32 = 0x20          // in units of 8 bytes
+const H_DATA_GFX_CHECKSUM: u32 = 0x26
+const H_WIFI_CHECKSUM: u32 = 0x2A
+const H_WIFI_LENGTH: u32 = 0x2C
+const H_MAC: u32 = 0x36
+const CONSOLE_DSI: u8 = 0x57
+
+// User settings, one of two copies
+const USER_BYTES: u32 = 0x100
+const U_COLOUR: u32 = 0x02
+const U_BIRTH_MONTH: u32 = 0x03
+const U_BIRTH_DAY: u32 = 0x04
+const U_NICKNAME: u32 = 0x06
+const U_NICKNAME_LEN: u32 = 0x1A
+const U_MESSAGE: u32 = 0x1C
+const U_MESSAGE_LEN: u32 = 0x50
+const U_TOUCH_CALIBRATION: u32 = 0x58
+const U_SETTINGS: u32 = 0x64
+const U_UPDATE_COUNTER: u32 = 0x70
+const U_CHECKSUM: u32 = 0x72
+const U_EXTENDED: u32 = 0x74             // 1 when the extended part is in use
+const U_EXTENDED_LANGUAGE: u32 = 0x75
+const U_LANGUAGE_MASK: u32 = 0x76
+const U_EXTENDED_CHECKSUM: u32 = 0xFE
+
+// Access points, below the user settings
+const AP_BYTES: u32 = 0x100
+const AP_CHECKSUM: u32 = 0xFE
+
+const BB_INIT: [u8; 105] = [
+    0x03u8, 0x17, 0x40, 0x00, 0x1B, 0x6C, 0x48, 0x80, 0x38, 0x00, 0x35, 0x07, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC7, 0xBB, 0x01, 0x24, 0x7F,
+    0x5A, 0x01, 0x3F, 0x01, 0x3F, 0x36, 0x1D, 0x00, 0x78, 0x35, 0x55, 0x12, 0x34, 0x1C, 0x00, 0x01,
+    0x0E, 0x38, 0x03, 0x70, 0xC5, 0x2A, 0x0A, 0x08, 0x04, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFE,
+    0xFE, 0xFE, 0xFE, 0xFC, 0xFC, 0xFA, 0xFA, 0xFA, 0xFA, 0xFA, 0xF8, 0xF8, 0xF6, 0x00, 0x12, 0x14,
+    0x12, 0x41, 0x23, 0x03, 0x04, 0x70, 0x35, 0x0E, 0x2C, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x12, 0x28, 0x1C,
+]
+
+const RF_INIT: [u8; 41] = [
+    0x31u8, 0x4C, 0x4F, 0x21, 0x00, 0x10, 0xB0, 0x08, 0xFA, 0x15, 0x26, 0xE6, 0xC1, 0x01, 0x0E, 0x50,
+    0x05, 0x00, 0x6D, 0x12, 0x00, 0x00, 0x01, 0xFF, 0x0E, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x06,
+    0x06, 0x00, 0x00, 0x00, 0x18, 0x00, 0x02, 0x00, 0x00,
+]
+
+const CHANNEL_DATA: [u8; 60] = [
+    0x1Eu8, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0E, 0x0E, 0x0E, 0x0E, 0x0E, 0x0E, 0x0E, 0x16,
+    0x26, 0x1C, 0x1C, 0x1C, 0x1D, 0x1D, 0x1D, 0x1E, 0x1E, 0x1E, 0x1E, 0x1F, 0x1E, 0x1F, 0x18,
+    0x01, 0x4B, 0x4B, 0x4B, 0x4B, 0x4C, 0x4C, 0x4C, 0x4C, 0x4C, 0x4C, 0x4C, 0x4D, 0x4D, 0x4D,
+    0x02, 0x6C, 0x71, 0x76, 0x5B, 0x40, 0x45, 0x4A, 0x2F, 0x34, 0x39, 0x3E, 0x03, 0x08, 0x14,
+]
+
+/// The 16-bit values of the header from 0x44: initial radio registers.
+const RADIO_INIT: [u16; 16] = [
+    0x0002u16, 0x0017, 0x0026, 0x1818, 0x0048, 0x4840, 0x0058, 0x0042,
+    0x0146, 0x8064, 0xE6E6, 0x2443, 0x000E, 0x0001, 0x0001, 0x0402,
+]
+
+// Offsets wrap at the image's size. The reference reads and writes past its
+// buffer when the guest moves the settings outside the image.
+fn image_at(sys: Sys, at: u32) -> u64 {
+    FIRMWARE + (at & (sys.guest.spi.flash.image_len - 1u32)).to_u64()
+}
+
+fn image8(sys: Sys, ar: Arena, at: u32) -> u8 { ar.b[image_at(sys, at)] }
+
+@overflow(wrap)
+fn image16(sys: Sys, ar: Arena, at: u32) -> u16 {
+    image8(sys, ar, at).to_u16() | (image8(sys, ar, at + 1u32).to_u16() << 8u16)
+}
+
+fn set8(sys: Sys, mut ar: Arena, at: u32, v: u8) { ar.b[image_at(sys, at)] = v }
+
+@overflow(wrap)
+fn set16(sys: Sys, mut ar: Arena, at: u32, v: u16) {
+    set8(sys, mut ar, at, v.to_u8())
+    set8(sys, mut ar, at + 1u32, (v >> 8u16).to_u8())
+}
+
+/// CRC-16 with polynomial 0xA001 over `len` bytes of the image, from `start`.
+@overflow(wrap)
+fn image_crc16(sys: Sys, ar: Arena, at: u32, len: u32, start: u16) -> u16 {
+    let crc: u16 = start
+    for i in 0u32..len {
+        crc ^= image8(sys, ar, at + i).to_u16()
+        for _ in 0u32..8u32 {
+            crc = if (crc & 1u16) != 0u16 { (crc >> 1u16) ^ 0xA001u16 } else { crc >> 1u16 }
+        }
+    }
+    crc
+}
+
+fn user_offset(sys: Sys, ar: Arena) -> u32 { image16(sys, ar, H_USER_OFFSET).to_u32() << 3u32 }
+
+/// The generated firmware, `Firmware(0)` of the reference: a DS Lite image with
+/// no code, default user settings and one open access point.
+pub fn firmware_generate(mut sys: Sys, mut ar: Arena) {
+    sys.guest.spi.flash.image_len = DEFAULT_LENGTH
+    for i in 0u32..DEFAULT_LENGTH { set8(sys, mut ar, i, 0xFF) }
+    for i in 0u32..0x200u32 { set8(sys, mut ar, i, 0) }
+
+    set8(sys, mut ar, H_CONSOLE_TYPE, 0x20)          // DS Lite
+    let identifier: [u8; 4] = ['M', 'E', 'L', 'N']
+    for i in 0u32..4u32 { set8(sys, mut ar, 0x08u32 + i, identifier[i.to_u64()]) }
+    set16(sys, mut ar, H_WIFI_LENGTH, 0x138)
+    set8(sys, mut ar, 0x2F, 6)                       // Wi-Fi version W006
+    for i in 0u32..5u32 { set8(sys, mut ar, 0x30u32 + i, 0xFF) }
+    let mac: [u8; 6] = [0x00u8, 0x09, 0xBF, 0x11, 0x22, 0x33]
+    for i in 0u32..6u32 { set8(sys, mut ar, H_MAC + i, mac[i.to_u64()]) }
+    set16(sys, mut ar, 0x3C, 0x3FFE)                 // channels
+    set16(sys, mut ar, 0x3E, 0xFFFF)
+    set8(sys, mut ar, 0x40, 3)                       // RF chip type 3
+    set8(sys, mut ar, 0x41, 0x94)
+    set8(sys, mut ar, 0x42, 0x29)
+    set8(sys, mut ar, 0x43, 2)
+    for i in 0u32..16u32 { set16(sys, mut ar, 0x44u32 + i * 2u32, RADIO_INIT[i.to_u64()]) }
+    for i in 0u32..105u32 { set8(sys, mut ar, 0x64u32 + i, BB_INIT[i.to_u64()]) }
+    for i in 0u32..41u32 { set8(sys, mut ar, 0xCEu32 + i, RF_INIT[i.to_u64()]) }
+    set8(sys, mut ar, 0xF7, 2)                       // baseband indices per channel
+    for i in 0u32..60u32 { set8(sys, mut ar, 0xF8u32 + i, CHANNEL_DATA[i.to_u64()]) }
+    for i in 0x134u32..0x162u32 { set8(sys, mut ar, i, 0xFF) }
+    set8(sys, mut ar, 0x2FF, 0x80)                   // boot0: stage 2 is on NAND
+
+    let user: u32 = (0x7FE00u32 & (DEFAULT_LENGTH - 1u32))
+    set16(sys, mut ar, H_USER_OFFSET, (user >> 3u32).to_u16())
+    let name: str = "melonDS"
+    for copy in 0u32..2u32 {
+        let at: u32 = user + copy * USER_BYTES
+        for i in 0u32..USER_BYTES { set8(sys, mut ar, at + i, 0) }
+        set16(sys, mut ar, at, 5)                    // version
+        set8(sys, mut ar, at + U_BIRTH_MONTH, 1)
+        set8(sys, mut ar, at + U_BIRTH_DAY, 1)
+        for i in 0u32..7u32 { set16(sys, mut ar, at + U_NICKNAME + i * 2u32, name.byte(i.to_u64()).to_u16()) }
+        set16(sys, mut ar, at + U_NICKNAME_LEN, 7)
+        set16(sys, mut ar, at + U_SETTINGS, 0x31)    // English, brightest backlight
+    }
+
+    let ssid: str = "melonAP"
+    for n in 0u32..3u32 {
+        let at: u32 = user - 0x400u32 + n * AP_BYTES
+        for i in 0u32..AP_BYTES { set8(sys, mut ar, at + i, 0) }
+        if n == 0u32 {
+            for i in 0u32..7u32 { set8(sys, mut ar, at + 0x40u32 + i, ssid.byte(i.to_u64())) }
+        } else {
+            set8(sys, mut ar, at + 0xE7u32, 0xFF)    // not configured
+        }
+        set8(sys, mut ar, at + 0xEFu32, 1)
+    }
+    firmware_update_checksums(sys, mut ar)
+}
+
+/// The length a file of `n` bytes is read into: 128, 256 or 512 KB.
+fn image_length(n: u64) -> u32 {
+    if n <= 0x2_0000u64 { 0x2_0000u32 }
+    else if n <= 0x4_0000u64 { 0x4_0000u32 }
+    else { 0x8_0000u32 }
+}
+
+/// The file's byte at `at`, zero past its end.
+fn file_byte(bytes: [u8], at: u64) -> u32 { if at < bytes.len() { bytes[at].to_u32() } else { 0u32 } }
+
+/// Takes the bytes of a firmware file. A short file is padded with zeros, a
+/// long one cut at 512 KB. Nothing changes when the image is refused.
+pub fn firmware_load(mut sys: Sys, mut ar: Arena, bytes: [u8]) -> Result<(), FirmwareError> {
+    let n: u64 = bytes.len()
+    if n == 0u64 { return .Err { error: FirmwareError.Empty } }
+    let length: u32 = image_length(n)
+    let at: u64 = H_USER_OFFSET.to_u64()
+    let user: u32 = (file_byte(bytes, at) | (file_byte(bytes, at + 1u64) << 8u32)) << 3u32
+    let below: u32 = if file_byte(bytes, H_CONSOLE_TYPE.to_u64()) == CONSOLE_DSI.to_u32() { 0xA00u32 } else { 0x400u32 }
+    if user < below || user + 2u32 * USER_BYTES > length {
+        return .Err { error: FirmwareError.SettingsOutside { offset: user, length: length } }
+    }
+    sys.guest.spi.flash.image_len = length
+    for i in 0u64..length.to_u64() { ar.b[FIRMWARE + i] = file_byte(bytes, i).to_u8() }
+    .Ok { value: () }
+}
+
+fn user_valid(sys: Sys, ar: Arena, at: u32) -> bool {
+    image16(sys, ar, at.wrapping_add(U_CHECKSUM)) == image_crc16(sys, ar, at, 0x70, 0xFFFF)
+        && (image8(sys, ar, at.wrapping_add(U_EXTENDED)) != 1u8
+            || image16(sys, ar, at.wrapping_add(U_EXTENDED_CHECKSUM))
+                == image_crc16(sys, ar, at.wrapping_add(U_EXTENDED), 0x8A, 0xFFFF))
+}
+
+/// The user settings copy in force: the valid one, or of two valid ones the one
+/// with the higher counter.
+@overflow(wrap)
+fn effective_user(sys: Sys, ar: Arena) -> u32 {
+    let user: u32 = user_offset(sys, ar)
+    let first: bool = user_valid(sys, ar, user)
+    let second: bool = user_valid(sys, ar, user + USER_BYTES)
+    if first && second {
+        let a: u16 = image16(sys, ar, user + U_UPDATE_COUNTER)
+        let b: u16 = image16(sys, ar, user + USER_BYTES + U_UPDATE_COUNTER)
+        if a >= b { user } else { user + USER_BYTES }
+    } else if second {
+        user + USER_BYTES
+    } else {
+        user
+    }
+}
+
+fn update_wifi_checksum(sys: Sys, mut ar: Arena) {
+    let length: u32 = image16(sys, ar, H_WIFI_LENGTH).to_u32()
+    set16(sys, mut ar, H_WIFI_CHECKSUM, image_crc16(sys, ar, H_WIFI_LENGTH, length, 0))
+}
+
+/// Recomputes the header's, the access points' and both user copies' checksums.
+@overflow(wrap)
+fn firmware_update_checksums(sys: Sys, mut ar: Arena) {
+    update_wifi_checksum(sys, mut ar)
+    for n in 0u32..3u32 {
+        let at: u32 = user_offset(sys, ar) - 0x400u32 + n * AP_BYTES
+        set16(sys, mut ar, at + AP_CHECKSUM, image_crc16(sys, ar, at, AP_CHECKSUM, 0))
+    }
+    if image8(sys, ar, H_CONSOLE_TYPE) == CONSOLE_DSI {
+        for n in 0u32..3u32 {
+            let at: u32 = user_offset(sys, ar) - 0xA00u32 + n * 0x200u32
+            set16(sys, mut ar, at + AP_CHECKSUM, image_crc16(sys, ar, at, AP_CHECKSUM, 0))
+            set16(sys, mut ar, at + 0x1FEu32, image_crc16(sys, ar, at + 0x100u32, 0xFE, 0))
+        }
+    }
+    for copy in 0u32..2u32 {
+        let at: u32 = user_offset(sys, ar) + copy * USER_BYTES
+        set16(sys, mut ar, at + U_CHECKSUM, image_crc16(sys, ar, at, 0x70, 0xFFFF))
+        if image8(sys, ar, at + U_EXTENDED) == 1u8 {
+            set16(sys, mut ar, at + U_EXTENDED_CHECKSUM, image_crc16(sys, ar, at + U_EXTENDED, 0x8A, 0xFFFF))
+        }
+    }
+}
+
+/// Writes the host's settings into the copy in force, as the reference's
+/// frontend does before the console starts.
+@overflow(wrap)
+pub fn firmware_apply(sys: Sys, mut ar: Arena, settings: UserSettings) {
+    let user: u32 = effective_user(sys, ar)
+    if settings.nickname_len != 0u32 {
+        let n: u32 = if settings.nickname_len < 10u32 { settings.nickname_len } else { 10u32 }
+        set16(sys, mut ar, user + U_NICKNAME_LEN, n.to_u16())
+        for i in 0u32..n { set16(sys, mut ar, user + U_NICKNAME + i * 2u32, settings.nickname[i.to_u64()]) }
+    }
+    let language: u8 = settings.language
+    if language != 7u8 {
+        // past Italian and Spanish a language goes into the extended part
+        let extended: bool = language >= 6u8
+        let chosen: u16 = if extended { 1u16 } else { language.to_u16() }
+        set16(sys, mut ar, user + U_SETTINGS, (image16(sys, ar, user + U_SETTINGS) & ~7u16) | chosen)
+        set8(sys, mut ar, user + U_EXTENDED_LANGUAGE, language)
+        let console: u8 = image8(sys, ar, H_CONSOLE_TYPE)
+        if extended && (console & 0x40u8) == 0u8 {
+            set8(sys, mut ar, H_CONSOLE_TYPE, console | 0x43u8)
+            set8(sys, mut ar, user + U_EXTENDED, 1)
+            set16(sys, mut ar, user + U_LANGUAGE_MASK, 0x7F)
+        }
+    }
+    if settings.colour != 0xFFu8 { set8(sys, mut ar, user + U_COLOUR, settings.colour) }
+    if settings.birth_month != 0u8 { set8(sys, mut ar, user + U_BIRTH_MONTH, settings.birth_month) }
+    if settings.birth_day != 0u8 { set8(sys, mut ar, user + U_BIRTH_DAY, settings.birth_day) }
+    if settings.message_len != 0u32 {
+        let n: u32 = if settings.message_len < 26u32 { settings.message_len } else { 26u32 }
+        set16(sys, mut ar, user + U_MESSAGE_LEN, n.to_u16())
+        for i in 0u32..n { set16(sys, mut ar, user + U_MESSAGE + i * 2u32, settings.message[i.to_u64()]) }
+    }
+    if settings.mac != [0u8; 6] {
+        set8(sys, mut ar, H_MAC, settings.mac[0] & 0xFCu8)     // not a group address
+        for i in 1u32..6u32 { set8(sys, mut ar, H_MAC + i, settings.mac[i.to_u64()]) }
+    }
+    firmware_update_checksums(sys, mut ar)
+}
+
+/// What a reset does to the image (FirmwareMem::Reset): the touch screen
+/// calibration of both copies maps readings to pixels one to one.
+@overflow(wrap)
+fn firmware_reset_patch(sys: Sys, mut ar: Arena) {
+    for copy in 0u32..2u32 {
+        let at: u32 = user_offset(sys, ar) + copy * USER_BYTES + U_TOUCH_CALIBRATION
+        set16(sys, mut ar, at, 0)                  // ADC 1
+        set16(sys, mut ar, at + 2u32, 0)
+        set16(sys, mut ar, at + 4u32, 0)           // pixel 1
+        set16(sys, mut ar, at + 6u32, 255u16 << 4u16)
+        set16(sys, mut ar, at + 8u32, 191u16 << 4u16)
+        set8(sys, mut ar, at + 10u32, 255)         // pixel 2
+        set8(sys, mut ar, at + 11u32, 191)
+    }
+    firmware_update_checksums(sys, mut ar)
+}
+
+/// What direct boot puts in main RAM from the firmware (FirmwareMem::SetupDirectBoot).
+@overflow(wrap)
+pub fn spi_direct_boot(sys: Sys, mut ar: Arena) {
+    let user: u32 = effective_user(sys, ar)
+    let _ = ram_write9(sys, mut ar, 0x027F_F864, 4, 0)
+    let _ = ram_write9(sys, mut ar, 0x027F_F868, 4, user_offset(sys, ar))
+    let _ = ram_write9(sys, mut ar, 0x027F_F874, 2, image16(sys, ar, H_DATA_GFX_CHECKSUM).to_u32())
+    let _ = ram_write9(sys, mut ar, 0x027F_F876, 2, image16(sys, ar, H_GUI_WIFI_CHECKSUM).to_u32())
+    for i in 0u32..28u32 {
+        let at: u32 = user + i * 4u32
+        let word: u32 = image16(sys, ar, at).to_u32() | (image16(sys, ar, at + 2u32).to_u32() << 16u32)
+        let _ = ram_write9(sys, mut ar, 0x027F_FC80u32 + i * 4u32, 4, word)
+    }
+}

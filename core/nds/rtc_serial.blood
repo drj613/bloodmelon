@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (RTC.h, RTC.cpp). Copyright 2016-2026 melonDS team.
+
+/// The real-time clock's serial port: a register on the ARM7 whose bits the
+/// guest toggles as the chip's select, clock and data pins.
+///
+/// The console that holds the clock defines what it calls:
+///   rtc_schedule(sys, periodic, delay: i32)  the tick event; `periodic`: `delay`
+///                                       cycles after the previous one
+///   rtc_raise_irq(sys, ar)              the clock interrupt of the ARM7
+///   rtc_rcnt(sys) -> u32                RCNT, which gates that interrupt
+/// and calls `rtc_tick` when the event fires.
+namespace nds;
+
+@derive(Copy)
+pub struct Rtc {
+    io: u16 = 0,
+    input: u8 = 0,
+    input_bit: u32 = 0,
+    input_pos: u32 = 0,
+    output: [u8; 8] = [0u8; 8],
+    output_bit: u32 = 0,
+    output_pos: u32 = 0,
+    cur_cmd: u8 = 0,
+    // melonDS `RTC::StateData`, saved as its bytes. At power on the date is
+    // 2000-01-01 and status 1 says power was lost, in 24 hour mode.
+    status_reg1: u8 = 0x82,
+    status_reg2: u8 = 0,
+    date_time: [u8; 7] = [0u8, 1, 1, 0, 0, 0, 0],   // BCD: y m d weekday h m s
+    alarm1: [u8; 3] = [0u8; 3],
+    alarm2: [u8; 3] = [0u8; 3],
+    clock_adjust: u8 = 0,
+    free_reg: u8 = 0,
+    irq_flag: u8 = 0,
+    padding: [u8; 2] = [0u8; 2],   // of the reference's struct
+    minute_count: u32 = 0,
+    fout1: u8 = 0,
+    fout2: u8 = 0,
+    alarm_date1: [u8; 3] = [0u8; 3],
+    alarm_date2: [u8; 3] = [0u8; 3],
+    timer_error: i32 = 0,
+    clock_count: u32 = 0,
+}
+
+// Pins of the register
+const PIN_DATA: u16 = 0x0001
+const PIN_CLOCK: u16 = 0x0002       // low while a bit moves
+const PIN_SELECT: u16 = 0x0004
+const PIN_WRITE: u16 = 0x0010       // the guest drives the data pin
+
+/// The `RTC.` section.
+fn walk_rtc(mut c: Codec, mut r: Rtc) {
+    c.u16(mut r.io)
+    c.u8(mut r.input)
+    c.u32(mut r.input_bit)
+    c.u32(mut r.input_pos)
+    c.u8s(mut r.output)
+    c.u32(mut r.output_bit)
+    c.u32(mut r.output_pos)
+    c.u8(mut r.cur_cmd)
+    c.u8(mut r.status_reg1)
+    c.u8(mut r.status_reg2)
+    c.u8s(mut r.date_time)
+    c.u8s(mut r.alarm1)
+    c.u8s(mut r.alarm2)
+    c.u8(mut r.clock_adjust)
+    c.u8(mut r.free_reg)
+    c.u8(mut r.irq_flag)
+    c.u8s(mut r.padding)
+    c.u32(mut r.minute_count)
+    c.u8(mut r.fout1)
+    c.u8(mut r.fout2)
+    c.u8s(mut r.alarm_date1)
+    c.u8s(mut r.alarm_date2)
+    c.i32(mut r.timer_error)
+    c.u32(mut r.clock_count)
+}
+
+pub fn rtc_reset(mut sys: Sys) {
+    sys.guest.rtc.input = 0
+    sys.guest.rtc.input_bit = 0
+    sys.guest.rtc.input_pos = 0
+    sys.guest.rtc.output = [0u8; 8]
+    sys.guest.rtc.output_pos = 0
+    sys.guest.rtc.cur_cmd = 0
+    sys.guest.rtc.clock_count = 0
+    rtc_schedule_tick(mut sys, true)
+}
+
+/// An ARM7 read of `width` bits at 0x04000138..0x0400013B. The register is at
+/// 0x04000138; the other three addresses read 0.
+pub fn rtc_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    if addr != 0x0400_0138u32 { return 0u32 }
+    let io: u32 = sys.guest.rtc.io.to_u32()
+    if width == 8u32 { io & 0xFFu32 } else { io }
+}
+
+/// An ARM7 write there. A byte write keeps the high byte; 16 and 32 bit writes
+/// take the low 16 bits.
+pub fn rtc_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    if addr != 0x0400_0138u32 { return }
+    let pins: u16 = if width == 8u32 { val.to_u8().to_u16() | (sys.guest.rtc.io & 0xFF00u16) } else { val.to_u16() }
+    rtc_write_pins(mut sys, mut ar, pins)
+}
+
+fn rtc_write_pins(mut sys: Sys, mut ar: Arena, val: u16) {
+    let io: u16 = sys.guest.rtc.io
+    if (val & PIN_SELECT) != 0u16 {
+        if (io & PIN_SELECT) == 0u16 {
+            sys.guest.rtc.input = 0
+            sys.guest.rtc.input_bit = 0
+            sys.guest.rtc.input_pos = 0
+            sys.guest.rtc.output = [0u8; 8]
+            sys.guest.rtc.output_bit = 0
+            sys.guest.rtc.output_pos = 0
+        } else if (val & PIN_CLOCK) == 0u16 {
+            if (val & PIN_WRITE) != 0u16 { rtc_bit_in(mut sys, mut ar, (val & PIN_DATA).to_u8()) }
+            else { rtc_bit_out(mut sys) }
+        }
+    }
+    // while the chip drives the data pin, its bit stays
+    sys.guest.rtc.io = if (val & PIN_WRITE) != 0u16 { val }
+        else { (sys.guest.rtc.io & PIN_DATA) | (val & ~PIN_DATA) }
+}
+
+// Bit and byte positions are masked: a loaded state may hold any value.
+fn rtc_bit_in(mut sys: Sys, mut ar: Arena, bit: u8) {
+    if bit != 0u8 {
+        sys.guest.rtc.input |= (1u32 << (sys.guest.rtc.input_bit & 31u32)).to_u8()
+    }
+    sys.guest.rtc.input_bit = sys.guest.rtc.input_bit.wrapping_add(1u32)
+    if sys.guest.rtc.input_bit >= 8u32 {
+        sys.guest.rtc.input_bit = 0
+        rtc_byte_in(mut sys, mut ar, sys.guest.rtc.input)
+        sys.guest.rtc.input = 0
+        sys.guest.rtc.input_pos = sys.guest.rtc.input_pos.wrapping_add(1u32)
+    }
+}
+
+fn rtc_bit_out(mut sys: Sys) {
+    let byte: u8 = sys.guest.rtc.output[(sys.guest.rtc.output_pos & 7u32).to_u64()]
+    let mask: u32 = 1u32 << (sys.guest.rtc.output_bit & 31u32)
+    if (byte.to_u32() & mask) != 0u32 { sys.guest.rtc.io |= PIN_DATA }
+    else { sys.guest.rtc.io &= ~PIN_DATA }
+
+    sys.guest.rtc.output_bit = sys.guest.rtc.output_bit.wrapping_add(1u32)
+    if sys.guest.rtc.output_bit >= 8u32 {
+        sys.guest.rtc.output_bit = 0
+        if sys.guest.rtc.output_pos < 7u32 { sys.guest.rtc.output_pos += 1u32 }
+    }
+}
+
+/// Command bytes 0x6x arrive in the other bit order.
+const REVERSED: [u8; 16] = [
+    0x06u8, 0x86, 0x46, 0xC6, 0x26, 0xA6, 0x66, 0xE6, 0x16, 0x96, 0x56, 0xD6, 0x36, 0xB6, 0x76, 0xF6,
+]
+
+// A command byte is 0110 in the low bits, the register in bits 4..6 and the
+// direction in bit 7. The other low nibbles are the DSi's.
+const CMD_READ: u8 = 0x80
+const CMD_STATUS1: u8 = 0x00
+const CMD_STATUS2: u8 = 0x40
+const CMD_DATE_TIME: u8 = 0x20
+const CMD_TIME: u8 = 0x60
+const CMD_ALARM1: u8 = 0x10
+const CMD_ALARM2: u8 = 0x50
+const CMD_ADJUST: u8 = 0x30
+const CMD_FREE: u8 = 0x70
+
+fn rtc_byte_in(mut sys: Sys, mut ar: Arena, val: u8) {
+    if sys.guest.rtc.input_pos != 0u32 {
+        rtc_command_write(mut sys, mut ar, val)
+        return
+    }
+    let cmd: u8 = if (val & 0xF0u8) == 0x60u8 { REVERSED[(val & 0x0Fu8).to_u64()] } else { val }
+    sys.guest.rtc.cur_cmd = cmd
+    if (cmd & CMD_READ) != 0u8 { rtc_command_read(mut sys, cmd) }
+}
+
+fn rtc_command_read(mut sys: Sys, cmd: u8) {
+    if (cmd & 0x0Fu8) != 0x06u8 { return }
+    let register: u8 = cmd & 0x70u8
+    if register == CMD_STATUS1 {
+        sys.guest.rtc.output[0] = sys.guest.rtc.status_reg1
+        sys.guest.rtc.status_reg1 &= 0x0Fu8      // bits 4..7 clear when read
+    } else if register == CMD_STATUS2 {
+        sys.guest.rtc.output[0] = sys.guest.rtc.status_reg2
+    } else if register == CMD_DATE_TIME {
+        for i in 0u64..7u64 { sys.guest.rtc.output[i] = sys.guest.rtc.date_time[i] }
+    } else if register == CMD_TIME {
+        for i in 0u64..3u64 { sys.guest.rtc.output[i] = sys.guest.rtc.date_time[i + 4u64] }
+    } else if register == CMD_ALARM1 {
+        if (sys.guest.rtc.status_reg2 & 0x04u8) != 0u8 {
+            for i in 0u64..3u64 { sys.guest.rtc.output[i] = sys.guest.rtc.alarm1[i] }
+        } else {
+            sys.guest.rtc.output[0] = sys.guest.rtc.alarm1[2]
+        }
+    } else if register == CMD_ALARM2 {
+        for i in 0u64..3u64 { sys.guest.rtc.output[i] = sys.guest.rtc.alarm2[i] }
+    } else if register == CMD_ADJUST {
+        sys.guest.rtc.output[0] = sys.guest.rtc.clock_adjust
+    } else {
+        sys.guest.rtc.output[0] = sys.guest.rtc.free_reg
+    }
+}
+
+/// A data byte of a write. `input_pos` is at least 1.
+fn rtc_command_write(mut sys: Sys, mut ar: Arena, val: u8) {
+    let cmd: u8 = sys.guest.rtc.cur_cmd
+    if (cmd & 0x0Fu8) != 0x06u8 { return }
+    let register: u8 = cmd & 0x70u8
+    let pos: u32 = sys.guest.rtc.input_pos
+    if register == CMD_STATUS1 {
+        if pos == 1u32 { rtc_write_status1(mut sys, val) }
+    } else if register == CMD_STATUS2 {
+        if pos == 1u32 {
+            sys.guest.rtc.status_reg2 = val
+            rtc_process_irq(mut sys, mut ar, IRQ_ON_WRITE)
+        }
+    } else if register == CMD_DATE_TIME {
+        if pos <= 7u32 { rtc_write_date_time(mut sys, pos, val) }
+    } else if register == CMD_TIME {
+        if pos <= 3u32 { rtc_write_date_time(mut sys, pos + 4u32, val) }
+    } else if register == CMD_ALARM1 {
+        if (sys.guest.rtc.status_reg2 & 0x04u8) != 0u8 {
+            if pos <= 3u32 { sys.guest.rtc.alarm1[(pos - 1u32).to_u64()] = val }
+        } else if pos == 1u32 {
+            sys.guest.rtc.alarm1[2] = val
+        }
+    } else if register == CMD_ALARM2 {
+        if pos <= 3u32 { sys.guest.rtc.alarm2[(pos - 1u32).to_u64()] = val }
+    } else if register == CMD_ADJUST {
+        if pos == 1u32 { sys.guest.rtc.clock_adjust = val }
+    } else if pos == 1u32 {
+        sys.guest.rtc.free_reg = val
+    }
+}

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Instructions of the units' calls in a recorded run.
+namespace nds;
+
+const ROUNDS: u64 = 5
+
+/// Makes the recorded calls. With `live` false it does everything but the calls,
+/// so the difference is the units'.
+@inline(never)
+fn replay(mut sys: Sys, mut ar: Arena, steps: Vec<Step>, live: bool) -> u32 {
+    let seen: u32 = 0
+    for i in 0u64..steps.len() {
+        let s: Step = steps[i]
+        if !live {
+            seen ^= s.addr
+            continue
+        }
+        if s.op == 'F' {
+            if s.addr == EVENT_RTC { rtc_tick(mut sys, mut ar) }
+            else {
+                sys.host.calls.spi_pending = false
+                spi_transfer_done(mut sys, mut ar)
+            }
+        } else if s.op == 'R' { seen ^= io_read7(mut sys, mut ar, s.width, s.addr) }
+        else if s.op == 'W' { io_write7(mut sys, mut ar, s.width, s.addr, s.value) }
+        else if s.op == 'T' {
+            sys.host.calls.pen_down = if s.width != 0 { spi_set_touch(mut sys, s.addr.to_u16(), s.value.to_u16()) }
+                else { spi_release_touch(mut sys) }
+        }
+    }
+    seen
+}
+
+fn count(state: str, steps: Vec<Step>, frames: u64, mut ar: Arena)
+        needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let counters: std.perf.HwCounters = std.perf.HwCounters.open()
+    defer counters.close()
+    let spent: u64 = 0
+    let seen: u32 = 0
+    for _ in 0u64..ROUNDS {
+        for live in [false, true] {
+            let sys: Sys = Sys {}
+            if !start_of(state, mut sys, mut ar) { return }
+            let before: std.perf.HwSample = counters.read()
+            seen ^= replay(mut sys, mut ar, steps, live)
+            let delta: std.perf.HwSample = std.perf.HwSample.diff(counters.read(), before)
+            let n: u64 = delta.instructions ?? 0u64
+            spent = if live { spent + n } else { spent.saturating_sub(n) }
+        }
+    }
+    if spent == 0 {
+        std.sys.Stdio.write_out("no hardware counters\n")?
+        return
+    }
+    let per: u64 = spent / ROUNDS / if frames == 0 { 1u64 } else { frames }
+    std.sys.Stdio.write_out("${steps.len()} calls, $frames frames: $per instructions a frame (values read fold to $seen)\n")?
+}
