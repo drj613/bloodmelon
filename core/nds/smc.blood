@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `smc FILE` runs a small program written by smc.py on both CPUs in slices of changing
+/// length, with device writes and changes between some slices, and prints the whole CPU
+/// state and the trace hash after every slice. `hooksmc` does the same with a hook on each
+/// of the first 128 halfwords of each program, resuming at every stop.
+///
+/// File: "SMC1", u32 slice count, u32 event bytes, u32 poke count, a vector profile (128
+/// bytes), the ARM9 and ARM7 states (180 bytes each, as in a vector; R15 is the entry
+/// address, bit 0 for Thumb), a u32 per slice (its first event's offset, or 0xFFFFFFFF),
+/// the pokes (u32 place, u32 value), then the events, each slice's list ended by one of
+/// kind 0xFF. An event: kind, CPU, argument and a zero as bytes, then u32 address, u64
+/// zero and u64 value.
+namespace nds;
+
+const SMC_PROFILE: u64 = 16
+const SMC_STATE9: u64 = 144
+const SMC_STATE7: u64 = 324
+const SMC_TABLE: u64 = 504
+const NO_EVENTS: u32 = 0xFFFF_FFFF
+
+const EVENT: u64 = 24
+const SET: u8 = 5         // a change of the state the CPUs read; the argument says which
+const RAM_WRITE: u8 = 6   // a device's write; the argument is its width
+const SET_IRQ_LINE: u8 = 1
+const SET_HALTED: u8 = 2
+const SET_SWRAM: u8 = 5
+
+/// Applies the events from `at` to the end of their list. False at one this build does not
+/// have.
+fn apply_events(d: Vec<u8>, at: u64, mut sys: Sys, mut ar: Arena) -> bool {
+    let i: u64 = at
+    while i + EVENT <= d.len() && (d[i] == SET || d[i] == RAM_WRITE) {
+        let num: u64 = d[i + 1u64].to_u64()
+        let arg: u8 = d[i + 2u64]
+        let addr: u32 = word(d, i + 4u64)
+        let val: u32 = word(d, i + 16u64)
+        if d[i] == RAM_WRITE {
+            // an address outside RAM is a device's own memory
+            let _: bool = if num == 0u64 {
+                ram_write9(sys, mut ar, addr, arg.to_u32() >> 3u32, val)
+            } else {
+                ram_write7(sys, mut ar, addr, arg.to_u32() >> 3u32, val)
+            }
+        } else if arg == SET_IRQ_LINE {
+            sys.guest.lines[num].irq = val & 0xFFu32
+        } else if arg == SET_HALTED {
+            sys.guest.lines[num].halted = val & 0xFFu32
+        } else if arg == SET_SWRAM {
+            map_swram(mut sys, val & 0xFFu32)
+        } else {
+            return false
+        }
+        i += EVENT
+    }
+    true
+}
+
+fn smc_line(mut out: std.bytes.Bytes, c: Cpu, t: TraceHash) {
+    for i in 0u64..16u64 { push_text_word(mut out, c.r[i]) }
+    push_text_word(mut out, c.cpsr)
+    out.push_str(" ts=${c.ts} h=${c.halted} next=")
+    push_hex(mut out, c.next0.to_u64(), 8u32, 65u8)
+    out.push_str(",")
+    push_hex(mut out, c.next1.to_u64(), 8u32, 65u8)
+    out.push_str(" n=${t.n} tr=")
+    push_hex(mut out, trace_hash(t), 16u32, 97u8)
+}
+
+fn push_text_word(mut out: std.bytes.Bytes, v: u32) {
+    out.push_str(" ")
+    push_hex(mut out, v.to_u64(), 8u32, 65u8)
+}
+
+fn smc_start(d: Vec<u8>, state: u64, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    load_cpu_state(d, state, mut c)
+    let entry: u32 = c.r[15u64]
+    c.r[15u64] = 0u32
+    set_map(mut c, (c.cpsr & 0x1Fu32) == 0x10u32)
+    jump_to(c.num, mut c, mut sys, mut ar, entry, false)
+    c.cycles = 0i32
+    trace_reset(mut sys.host.trace[c.num.to_u64()])
+}
+
+pub fn run_smc(path: str, hooked: bool, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let d: Vec<u8> = std.sys.Fs.read(path.clone())?
+    if d.len() < SMC_TABLE || word(d, 0u64) != 0x3143_4D53u32 {
+        std.sys.Stdio.eprintln("nds: $path is not a program file of smc.py")
+        return 1u8
+    }
+    let slices: u64 = word(d, 4u64).to_u64()
+    let ev_bytes: u64 = word(d, 8u64).to_u64()
+    let npokes: u64 = word(d, 12u64).to_u64()
+    let pokes: u64 = SMC_TABLE + slices * 4u64
+    let events: u64 = pokes + npokes * 8u64
+    if d.len() != events + ev_bytes {
+        std.sys.Stdio.eprintln("nds: $path does not have the size its header gives")
+        return 1u8
+    }
+
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    sys.host.log.open_bus = true
+    sys.host.tracing = true
+    fill_memories(mut ar)
+    init_timings(mut sys, mut ar)
+    set_gba_timings(mut sys, mut ar)
+    update_wifi_timings(mut sys, mut ar)
+    apply_profile(d, SMC_PROFILE, mut sys, mut ar)
+    for i in 0u64..npokes {
+        let at: u32 = word(d, pokes + i * 8u64)
+        poke(mut ar, at >> 24u32, (at & 0xFF_FFFFu32).to_u64(), word(d, pokes + i * 8u64 + 4u64))
+    }
+    c9.exc_base = word(d, SMC_PROFILE + 16u64 + 76u64)
+    smc_start(d, SMC_STATE9, mut c9, mut sys, mut ar)
+    smc_start(d, SMC_STATE7, mut c7, mut sys, mut ar)
+    sys.guest.lines[0u64] = Lines { ts: c9.ts }
+    sys.guest.lines[1u64] = Lines { ts: c7.ts }
+    if hooked {
+        hook_code(mut sys.host.hooks[0u64], word(d, SMC_STATE9 + 60u64))
+        hook_code(mut sys.host.hooks[1u64], word(d, SMC_STATE7 + 60u64))
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let hits: u64 = 0u64
+    for s in 0u64..slices {
+        let at: u32 = word(d, SMC_TABLE + s * 4u64)
+        if at != NO_EVENTS && !apply_events(d, events + at.to_u64(), mut sys, mut ar) {
+            std.sys.Stdio.eprintln("nds: $path slice $s: an event this build does not have")
+            return 1u8
+        }
+        // lengths from 1 to 61 system cycles, so slices end at every place in a loop
+        let len: u64 = 1u64 + ((s * 0x9E37_79B9u64) >> 13u64) % 61u64
+        sys.guest.lines[0u64].target = sys.guest.lines[0u64].ts + len * 2u64
+        drive(mut c9, mut sys, mut ar, mut hits)
+        sys.guest.lines[1u64].target = sys.guest.lines[1u64].ts + len
+        drive(mut c7, mut sys, mut ar, mut hits)
+        out.push_str("$s")
+        smc_line(mut out, c9, sys.host.trace[0u64])
+        smc_line(mut out, c7, sys.host.trace[1u64])
+        out.push_str("\n")
+    }
+    out.push_str("ram")
+    push_ram(mut out, ar)
+    out.push_str(" fail=0\n")
+    std.sys.Stdio.write_out(out.view_of())?
+    if hooked { std.sys.Stdio.eprintln("hits $hits") }
+    0u8
+}
+
+fn hook_code(mut h: Hooks, entry: u32) {
+    for k in 0u32..MAX_HOOKS { let _ = add_hook(mut h, (entry & ~1u32) + k * 2u32) }
+}
+
+/// A slice, resumed at every stop; every third time the hook is taken out and put back.
+fn drive(mut c: Cpu, mut sys: Sys, mut ar: Arena, mut hits: u64) {
+    let n: u64 = c.num.to_u64()
+    loop {
+        match run_cpu(mut c, mut sys, mut ar) {
+            Stop.Hook { pc, ran } => {
+                hits += 1u64
+                if hits % 3u64 == 0u64 {
+                    remove_hook(mut sys.host.hooks[n], pc)
+                    let _ = add_hook(mut sys.host.hooks[n], pc)
+                }
+            },
+            Stop.TurnEnd => break,
+        }
+    }
+}

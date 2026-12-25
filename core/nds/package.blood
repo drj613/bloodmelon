@@ -1,0 +1,6 @@
+Package {
+    name: "nds"
+    version: "0.1.0"
+    entry: "nds.main"
+    ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect"] }
+}

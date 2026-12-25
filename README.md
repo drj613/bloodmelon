@@ -3,11 +3,12 @@
 A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emulator core to
 [Blood](https://github.com/anomalyco/blood).
 
-There is no emulator here yet. The repository holds the tools and notes for writing the port.
-Next is a first scene running in lockstep with melonDS.
+It does not run a game yet. The CPUs, the 3D geometry engine and both renderers are written and
+match melonDS on recorded input. Next is the main loop, then the other devices.
 
 | Path | What it is |
 |---|---|
+| [core](core/README.md) | The emulator core |
 | [tools/refcore](tools/refcore/README.md) | The melonDS core as a headless program, the reference side |
 | [tools/judge](tools/judge/README.md) | Runs two emulators side by side and finds the first difference |
 | [tools/testroms](tools/testroms/README.md) | Runs hardware test ROMs and compares the results with melonDS |

@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_LoadStore.cpp). Copyright 2016-2026 melonDS team.
+
+/// ARM single loads and stores. `single` is every instruction of the group: gen_forms.blood
+/// calls it with a constant transfer and offset, and the compiler keeps the path they pick.
+namespace nds;
+
+@derive(Copy, Eq)
+pub enum Transfer { Ldr, Str, Ldrb, Strb, Ldrh, Strh, Ldrsb, Ldrsh, Ldrd, Strd }
+
+/// `Imm12` and the shifted registers belong to words and bytes, `Imm8` and `Reg` to
+/// halfwords, signed bytes and doublewords.
+@derive(Copy, Eq)
+pub enum Offset { Imm12, LslImm, LsrImm, AsrImm, RorImm, Imm8, Reg }
+
+/// The offset, negated when the U bit is clear.
+@overflow(wrap)
+@inline(always)
+fn offset_of(offset: Offset, c: Cpu) -> u32 {
+    let x: u32 = c.r[(c.cur & 15u32).to_u64()]
+    let s: u32 = (c.cur >> 7u32) & 31u32
+    let raw: u32 = match offset {
+        Offset.Imm12 => c.cur & 0xFFFu32,
+        Offset.LslImm => lsl_imm(x, s),
+        Offset.LsrImm => lsr_imm(x, s),
+        Offset.AsrImm => asr_imm(x, s),
+        Offset.RorImm => ror_imm(c.cpsr, x, s),
+        Offset.Imm8 => (c.cur & 0xFu32) | ((c.cur >> 4u32) & 0xF0u32),
+        Offset.Reg => x,
+    }
+    if (c.cur & 0x80_0000u32) != 0u32 { raw } else { 0u32 - raw }
+}
+
+@inline(always)
+pub fn sext8(mut c: Cpu, i: u32) {
+    let n: u64 = (i & 15u32).to_u64()
+    c.r[n] = c.r[n].to_u8().to_i8().to_i32().to_u32()
+}
+
+@inline(always)
+pub fn sext16(mut c: Cpu, i: u32) {
+    let n: u64 = (i & 15u32).to_u64()
+    c.r[n] = c.r[n].to_u16().to_i16().to_i32().to_u32()
+}
+
+/// Writes back the base: after the access it adds the offset to what Rn holds then, before
+/// it, `addr` goes to Rn if the W bit is set.
+@overflow(wrap)
+@inline(always)
+fn write_back(post: bool, mut c: Cpu, addr: u32, off: u32) {
+    let n: u64 = ((c.cur >> 16u32) & 15u32).to_u64()
+    if post {
+        c.r[n] = c.r[n] + off
+    } else if (c.cur & 0x20_0000u32) != 0u32 {
+        c.r[n] = addr
+    }
+}
+
+/// What `LDR` read: rotated by the low address bits, and a jump for PC.
+@inline(always)
+fn ldr_result(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, got: u64, addr: u32) {
+    if got >= ABORTED { return }
+    let v: u32 = got.to_u32().rotate_right((addr & 3u32) << 3u32)
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    if rd == 15u32 {
+        jump_to(num, mut c, mut sys, mut ar, if num == ARM7 { v & ~1u32 } else { v }, false)
+    } else {
+        c.r[rd.to_u64()] = v
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn single(num: u32, t: Transfer, offset: Offset, post: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let off: u32 = offset_of(offset, c)
+    // the ARM7 has no LDRD or STRD
+    match t {
+        Transfer.Ldrd | Transfer.Strd => if num != ARM9 { return },
+        _ => {},
+    }
+    let base: u32 = c.r[((c.cur >> 16u32) & 15u32).to_u64()]
+    let addr: u32 = if post { base } else { base + off }
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    match t {
+        Transfer.Str => {
+            // STR reads PC one word further on; the other stores do not
+            let held: u32 = c.r[rd.to_u64()]
+            write32(num, mut c, mut sys, mut ar, addr, if rd == 15u32 { held + 4u32 } else { held })
+            write_back(post, mut c, addr, off)
+            add_cd(num, mut c, sys)
+        },
+        Transfer.Strb => {
+            let v: u32 = c.r[rd.to_u64()]
+            write8(num, mut c, mut sys, mut ar, addr, v)
+            write_back(post, mut c, addr, off)
+            add_cd(num, mut c, sys)
+        },
+        Transfer.Strh => {
+            let v: u32 = c.r[rd.to_u64()]
+            write16(num, mut c, mut sys, mut ar, addr, v)
+            write_back(post, mut c, addr, off)
+            add_cd(num, mut c, sys)
+        },
+        Transfer.Ldr => {
+            let got: u64 = read32(num, mut c, mut sys, mut ar, addr)
+            write_back(post, mut c, addr, off)
+            add_cdi(num, mut c, sys)
+            ldr_result(num, mut c, mut sys, mut ar, got, addr)
+        },
+        Transfer.Ldrb => {
+            let got: u64 = read8(num, mut c, mut sys, mut ar, addr)
+            write_back(post, mut c, addr, off)
+            add_cdi(num, mut c, sys)
+            set_reg(mut c, rd, got)
+        },
+        // the remaining loads and the doubleword pair write the base back before the access
+        Transfer.Ldrh => {
+            write_back(post, mut c, addr, off)
+            let got: u64 = read16(num, mut c, mut sys, mut ar, addr)
+            set_reg(mut c, rd, got)
+            add_cdi(num, mut c, sys)
+        },
+        Transfer.Ldrsb => {
+            write_back(post, mut c, addr, off)
+            let got: u64 = read8(num, mut c, mut sys, mut ar, addr)
+            set_reg(mut c, rd, got)
+            sext8(mut c, rd)
+            add_cdi(num, mut c, sys)
+        },
+        Transfer.Ldrsh => {
+            write_back(post, mut c, addr, off)
+            let got: u64 = read16(num, mut c, mut sys, mut ar, addr)
+            set_reg(mut c, rd, got)
+            sext16(mut c, rd)
+            add_cdi(num, mut c, sys)
+        },
+        Transfer.Ldrd => {
+            write_back(post, mut c, addr, off)
+            // an odd Rd is rounded down
+            let r: u32 = rd & 14u32
+            let first: u64 = read32(num, mut c, mut sys, mut ar, addr)
+            set_reg(mut c, r, first)
+            let second: u32 = read32s(num, mut c, mut sys, mut ar, addr + 4u32)
+            c.r[(r + 1u32).to_u64()] = second
+            add_cdi(num, mut c, sys)
+        },
+        Transfer.Strd => {
+            write_back(post, mut c, addr, off)
+            let r: u64 = (rd & 14u32).to_u64()
+            let first: u32 = c.r[r]
+            write32(num, mut c, mut sys, mut ar, addr, first)
+            let second: u32 = c.r[r + 1u64]
+            write32s(num, mut c, mut sys, mut ar, addr + 4u32, second)
+            add_cd(num, mut c, sys)
+        },
+    }
+}

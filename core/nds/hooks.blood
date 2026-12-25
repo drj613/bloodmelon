@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Execute hooks: stop before the instruction at a hooked address runs.
+///
+/// A byte map over halfword addresses, modulo 8 KiB, tells the watched loop which
+/// instructions might be hooked; the sorted list settles it. A resume must pass the stop it
+/// came from: the address and the instruction count of the stop are kept, and the count
+/// moves as soon as the instruction runs. Setting the PC or loading a state forgets them.
+namespace nds;
+
+pub const MAX_HOOKS: u32 = 128
+const HOOK_SLOTS: u32 = 4096
+
+/// One CPU's hooks.
+@derive(Copy)
+pub struct Hooks {
+    len: u32 = 0,
+    at: [u32; 128] = [0u32; 128],      // sorted
+    map: [u8; 4096] = [0u8; 4096],     // built from `at`
+    stopped: bool = false,
+    stop_pc: u32 = 0,
+    stop_ran: bool = false,
+    skip_pc: u32 = 0,                  // the stop being resumed, and `insns` when it was made
+    skip_count: u64 = 0xFFFF_FFFF_FFFF_FFFF,
+}
+
+/// Hooks the instruction at `addr`. False when the list is full.
+pub fn add_hook(mut h: Hooks, addr: u32) -> bool {
+    let a: u32 = addr & ~1u32
+    let i: u32 = hook_from(h.at, h.len, a)
+    if i < h.len && h.at[i.to_u64()] == a { return true }
+    if h.len >= MAX_HOOKS { return false }
+    let j: u32 = h.len
+    while j > i {
+        h.at[j.to_u64()] = h.at[(j - 1u32).to_u64()]
+        j -= 1u32
+    }
+    h.at[i.to_u64()] = a
+    h.len += 1u32
+    map_hooks(mut h)
+    true
+}
+
+pub fn remove_hook(mut h: Hooks, addr: u32) {
+    let a: u32 = addr & ~1u32
+    let i: u32 = hook_from(h.at, h.len, a)
+    if i >= h.len || h.at[i.to_u64()] != a { return }
+    h.len -= 1u32
+    while i < h.len {
+        h.at[i.to_u64()] = h.at[(i + 1u32).to_u64()]
+        i += 1u32
+    }
+    map_hooks(mut h)
+}
+
+/// Builds the map from the list.
+pub fn map_hooks(mut h: Hooks) {
+    for k in 0u64..4096u64 { h.map[k] = 0u8 }
+    for i in 0u32..h.len {
+        let slot: u64 = hook_slot(h.at[i.to_u64()])
+        h.map[slot] = 1u8
+    }
+}
+
+/// The next run stops at a hook on the current instruction, whatever stop came before.
+pub fn forget_stop(mut h: Hooks) {
+    h.skip_count = 0xFFFF_FFFF_FFFF_FFFFu64
+}
+
+@inline(always)
+fn hook_slot(pc: u32) -> u64 { ((pc >> 1u32) & (HOOK_SLOTS - 1u32)).to_u64() }
+
+/// The index of the first hook at or after `addr`; `len` when there is none.
+@overflow(wrap)
+fn hook_from(at: [u32], len: u32, addr: u32) -> u32 {
+    let lo: u32 = 0u32
+    let hi: u32 = len
+    while lo < hi {
+        let mid: u32 = (lo + hi) >> 1u32
+        if at[mid.to_u64()] < addr { lo = mid + 1u32 } else { hi = mid }
+    }
+    lo
+}
+
+/// True to stop before the next instruction, at `pc`.
+@inline(always)
+pub fn stops_before(num: u32, pc: u32, c: Cpu, mut sys: Sys) -> bool {
+    sys.host.hooks[num.to_u64()].map[hook_slot(pc)] != 0u8 && hook_check(num, pc, c, mut sys)
+}
+
+@cold
+fn hook_check(num: u32, pc: u32, c: Cpu, mut sys: Sys) -> bool {
+    let n: u64 = num.to_u64()
+    let i: u32 = hook_from(sys.host.hooks[n].at, sys.host.hooks[n].len, pc)
+    if i >= sys.host.hooks[n].len || sys.host.hooks[n].at[i.to_u64()] != pc { return false }
+    let count: u64 = sys.host.insns[n]
+    if sys.host.hooks[n].skip_pc == pc && sys.host.hooks[n].skip_count == count { return false }
+    sys.host.hooks[n].skip_pc = pc
+    sys.host.hooks[n].skip_count = count
+    sys.host.hooks[n].stop_pc = pc
+    let cond: u32 = c.next0 >> 28u32
+    sys.host.hooks[n].stop_ran = (c.cpsr & FLAG_T) != 0u32 || cond == 14u32 || check_cond(c.cpsr, cond)
+        || (num == ARM9 && (c.next0 & 0xFE00_0000u32) == 0xFA00_0000u32)
+    sys.host.hooks[n].stopped = true
+    true
+}
+
+/// Moves execution to `addr` (bit 0 for Thumb), for a debugger between turns or at a stop.
+/// The two fetches of the jump take no time.
+pub fn set_pc(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) {
+    let held: i32 = c.cycles
+    jump_to(c.num, mut c, mut sys, mut ar, addr, false)
+    c.cycles = held
+    forget_stop(mut sys.host.hooks[c.num.to_u64()])
+}

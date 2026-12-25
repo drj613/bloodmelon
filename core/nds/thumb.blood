@@ -1,0 +1,585 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_*.cpp). Copyright 2016-2026 melonDS team.
+
+/// The Thumb handlers, except block transfers (block.blood). The instruction is the low 16
+/// bits of `c.cur`.
+namespace nds;
+
+fn rd0(c: Cpu) -> u64 { (c.cur & 7u32).to_u64() }
+
+fn rs3(c: Cpu) -> u32 { c.r[((c.cur >> 3u32) & 7u32).to_u64()] }
+
+fn rs6(c: Cpu) -> u32 { c.r[((c.cur >> 6u32) & 7u32).to_u64()] }
+
+fn rd8(c: Cpu) -> u64 { ((c.cur >> 8u32) & 7u32).to_u64() }
+
+fn hi_rd(c: Cpu) -> u64 { ((c.cur & 7u32) | ((c.cur >> 4u32) & 8u32)).to_u64() }
+
+fn hi_rs(c: Cpu) -> u64 { ((c.cur >> 3u32) & 15u32).to_u64() }
+
+fn nz(mut c: Cpu, res: u32) { set_nz(mut c, (res >> 31u32) != 0u32, res == 0u32) }
+
+@overflow(wrap)
+fn flags_add(mut c: Cpu, a: u32, b: u32, res: u32) {
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_add(a, b), ovf_add(a, b))
+}
+
+@overflow(wrap)
+fn flags_sub(mut c: Cpu, a: u32, b: u32, res: u32) {
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32, carry_sub(a, b), ovf_sub(a, b))
+}
+
+@inline(always)
+pub fn t_lsl_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let x: u32 = rs3(c)
+    let s: u32 = (c.cur >> 6u32) & 31u32
+    let res: u32 = lsl_imm_s(mut c, x, s)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_lsr_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let x: u32 = rs3(c)
+    let s: u32 = (c.cur >> 6u32) & 31u32
+    let res: u32 = lsr_imm_s(mut c, x, s)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_asr_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let x: u32 = rs3(c)
+    let s: u32 = (c.cur >> 6u32) & 31u32
+    let res: u32 = asr_imm_s(mut c, x, s)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_add_reg_(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = rs3(c)
+    let b: u32 = rs6(c)
+    let res: u32 = a + b
+    c.r[rd0(c)] = res
+    flags_add(mut c, a, b, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_sub_reg_(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = rs3(c)
+    let b: u32 = rs6(c)
+    let res: u32 = a - b
+    c.r[rd0(c)] = res
+    flags_sub(mut c, a, b, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_add_imm_(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = rs3(c)
+    let b: u32 = (c.cur >> 6u32) & 7u32
+    let res: u32 = a + b
+    c.r[rd0(c)] = res
+    flags_add(mut c, a, b, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_sub_imm_(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = rs3(c)
+    let b: u32 = (c.cur >> 6u32) & 7u32
+    let res: u32 = a - b
+    c.r[rd0(c)] = res
+    flags_sub(mut c, a, b, res)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_mov_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let b: u32 = c.cur & 0xFFu32
+    c.r[rd8(c)] = b
+    set_nz(mut c, false, b == 0u32)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_cmp_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd8(c)]
+    let b: u32 = c.cur & 0xFFu32
+    flags_sub(mut c, a, b, a - b)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_add_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd8(c)]
+    let b: u32 = c.cur & 0xFFu32
+    let res: u32 = a + b
+    c.r[rd8(c)] = res
+    flags_add(mut c, a, b, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_sub_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd8(c)]
+    let b: u32 = c.cur & 0xFFu32
+    let res: u32 = a - b
+    c.r[rd8(c)] = res
+    flags_sub(mut c, a, b, res)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_and_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let res: u32 = c.r[rd0(c)] & rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_eor_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let res: u32 = c.r[rd0(c)] ^ rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_lsl_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = lsl_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(num, mut c, sys, 1i32)
+}
+
+@inline(always)
+pub fn t_lsr_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = lsr_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(num, mut c, sys, 1i32)
+}
+
+@inline(always)
+pub fn t_asr_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = asr_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(num, mut c, sys, 1i32)
+}
+
+@inline(always)
+pub fn t_ror_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c) & 0xFFu32
+    let res: u32 = ror_reg_s(mut c, a, b)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_ci(num, mut c, sys, 1i32)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_adc_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    let tmp: u32 = a + b
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = tmp + carry
+    c.r[rd0(c)] = res
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32,
+        carry_add(a, b) || carry_add(tmp, carry), ovf_adc(a, b, carry))
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_sbc_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    let tmp: u32 = a - b
+    let carry: u32 = 1u32 - ((c.cpsr >> 29u32) & 1u32)
+    let res: u32 = tmp - carry
+    c.r[rd0(c)] = res
+    set_nzcv(mut c, (res >> 31u32) != 0u32, res == 0u32,
+        carry_sub(a, b) && carry_sub(tmp, carry), ovf_sbc(a, b, carry))
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_tst_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let res: u32 = c.r[rd0(c)] & rs3(c)
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_neg_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let b: u32 = rs3(c)
+    let res: u32 = 0u32 - b
+    c.r[rd0(c)] = res
+    flags_sub(mut c, 0u32, b, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_cmp_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    flags_sub(mut c, a, b, a - b)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_cmn_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let b: u32 = rs3(c)
+    flags_add(mut c, a, b, a + b)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_orr_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let res: u32 = c.r[rd0(c)] | rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_mul_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[rd0(c)]
+    let res: u32 = a * rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    let cycles: i32 = 3i32
+    if num != ARM9 {
+        set_c(mut c, false)
+        cycles = if (a & 0xFF00_0000u32) != 0u32 { 4i32 }
+            else if (a & 0x00FF_0000u32) != 0u32 { 3i32 }
+            else if (a & 0x0000_FF00u32) != 0u32 { 2i32 }
+            else { 1i32 }
+    }
+    add_ci(num, mut c, sys, cycles)
+}
+
+@inline(always)
+pub fn t_bic_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let res: u32 = c.r[rd0(c)] & ~rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_mvn_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let res: u32 = ~rs3(c)
+    c.r[rd0(c)] = res
+    nz(mut c, res)
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_add_hireg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let rd: u64 = hi_rd(c)
+    let a: u32 = c.r[rd]
+    let b: u32 = c.r[hi_rs(c)]
+    add_c(num, mut c, sys)
+    if rd == 15u64 {
+        jump_to(num, mut c, mut sys, mut ar, (a + b) | 1u32, false)
+    } else {
+        c.r[rd] = a + b
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_cmp_hireg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let a: u32 = c.r[hi_rd(c)]
+    let b: u32 = c.r[hi_rs(c)]
+    flags_sub(mut c, a, b, a - b)
+    add_c(num, mut c, sys)
+}
+
+@inline(always)
+pub fn t_mov_hireg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let rd: u64 = hi_rd(c)
+    let v: u32 = c.r[hi_rs(c)]
+    add_c(num, mut c, sys)
+    if rd == 15u64 {
+        jump_to(num, mut c, mut sys, mut ar, v | 1u32, false)
+    } else {
+        c.r[rd] = v
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_add_pcrel(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let v: u32 = (c.r[15u64] & ~2u32) + ((c.cur & 0xFFu32) << 2u32)
+    c.r[rd8(c)] = v
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_add_sprel(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let v: u32 = c.r[13u64] + ((c.cur & 0xFFu32) << 2u32)
+    c.r[rd8(c)] = v
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_add_sp(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let off: u32 = (c.cur & 0x7Fu32) << 2u32
+    let v: u32 = if (c.cur & 0x80u32) != 0u32 { c.r[13u64] - off } else { c.r[13u64] + off }
+    c.r[13u64] = v
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldr_pcrel(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = (c.r[15u64] & ~2u32) + ((c.cur & 0xFFu32) << 2u32)
+    let v: u64 = read32(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, (c.cur >> 8u32) & 7u32, v)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_str_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u32 = c.r[rd0(c)]
+    write32(num, mut c, mut sys, mut ar, addr, v)
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_strb_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u32 = c.r[rd0(c)]
+    write8(num, mut c, mut sys, mut ar, addr, v)
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_strh_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u32 = c.r[rd0(c)]
+    write16(num, mut c, mut sys, mut ar, addr, v)
+    add_cd(num, mut c, sys)
+}
+
+/// A word load whose value is rotated by the low address bits.
+@inline(always)
+fn load_rot(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) {
+    let v: u64 = read32(num, mut c, mut sys, mut ar, addr)
+    if v < ABORTED {
+        c.r[rd0(c)] = v.to_u32().rotate_right((addr & 3u32) << 3u32)
+    }
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldr_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    load_rot(num, mut c, mut sys, mut ar, addr)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldrb_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read8(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldrh_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read16(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldrsb_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read8(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    sext8(mut c, c.cur & 7u32)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldrsh_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = rs3(c) + rs6(c)
+    let v: u64 = read16(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    sext16(mut c, c.cur & 7u32)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_str_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur >> 4u32) & 0x7Cu32) + rs3(c)
+    let v: u32 = c.r[rd0(c)]
+    write32(num, mut c, mut sys, mut ar, addr, v)
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldr_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur >> 4u32) & 0x7Cu32) + rs3(c)
+    load_rot(num, mut c, mut sys, mut ar, addr)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_strb_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur >> 6u32) & 0x1Fu32) + rs3(c)
+    let v: u32 = c.r[rd0(c)]
+    write8(num, mut c, mut sys, mut ar, addr, v)
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldrb_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur >> 6u32) & 0x1Fu32) + rs3(c)
+    let v: u64 = read8(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_strh_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur >> 5u32) & 0x3Eu32) + rs3(c)
+    let v: u32 = c.r[rd0(c)]
+    write16(num, mut c, mut sys, mut ar, addr, v)
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldrh_imm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur >> 5u32) & 0x3Eu32) + rs3(c)
+    let v: u64 = read16(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, c.cur & 7u32, v)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_str_sprel(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur << 2u32) & 0x3FCu32) + c.r[13u64]
+    let v: u32 = c.r[rd8(c)]
+    write32(num, mut c, mut sys, mut ar, addr, v)
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldr_sprel(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let addr: u32 = ((c.cur << 2u32) & 0x3FCu32) + c.r[13u64]
+    let v: u64 = read32(num, mut c, mut sys, mut ar, addr)
+    set_reg(mut c, (c.cur >> 8u32) & 7u32, v)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_bcond(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    if check_cond(c.cpsr, (c.cur >> 8u32) & 0xFu32) {
+        let off: u32 = ((c.cur << 24u32).to_i32() >> 23i32).to_u32()
+        jump_to(num, mut c, mut sys, mut ar, c.r[15u64] + off + 1u32, false)
+    } else {
+        add_c(num, mut c, sys)
+    }
+}
+
+@inline(always)
+pub fn t_bx(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    jump_to(num, mut c, mut sys, mut ar, c.r[hi_rs(c)], false)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_blx_reg(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    if num == ARM7 { return }   // no cycles either, as in the reference
+    let lr: u32 = c.r[15u64] - 1u32
+    jump_to(num, mut c, mut sys, mut ar, c.r[hi_rs(c)], false)
+    c.r[14u64] = lr
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_b(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let off: u32 = (((c.cur & 0x7FFu32) << 21u32).to_i32() >> 20i32).to_u32()
+    jump_to(num, mut c, mut sys, mut ar, c.r[15u64] + off + 1u32, false)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_bl_long_1(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let off: u32 = (((c.cur & 0x7FFu32) << 21u32).to_i32() >> 9i32).to_u32()
+    c.r[14u64] = c.r[15u64] + off
+    add_c(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_bl_long_2(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let pc: u32 = c.r[14u64] + ((c.cur & 0x7FFu32) << 1u32)
+    if num == ARM7 || (c.cur & 0x1000u32) != 0u32 {
+        pc |= 1u32
+    } else {
+        if (c.cur & 1u32) != 0u32 { undefined(num, mut c, mut sys, mut ar, 2u32); return }
+        pc &= ~1u32
+    }
+    c.r[14u64] = (c.r[15u64] - 2u32) | 1u32
+    jump_to(num, mut c, mut sys, mut ar, pc, false)
+}
+
+@inline(always)
+pub fn t_svc(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) { software_interrupt(num, mut c, mut sys, mut ar, 2u32) }
+
+@inline(always)
+pub fn t_unk(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) { undefined(num, mut c, mut sys, mut ar, 2u32) }

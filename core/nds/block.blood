@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_LoadStore.cpp). Copyright 2016-2026 melonDS team.
+
+/// Block transfers that check their range once. When every word is in one page the cache
+/// holds, the words move in a loop over the set bits of the list and the time is added in
+/// one step. Otherwise the word by word handler runs (`*_slow`), which also fills the cache.
+namespace nds;
+
+/// The arena index of the first of `count` words from `start`, with the data time and
+/// region set as the word by word transfer would leave them. `NO_PAGE`, and nothing set,
+/// when the block is not one cached page. The ARM9 checks permission on the first word
+/// only, and a cached page is permitted.
+@overflow(wrap)
+@inline(always)
+fn block_window(num: u32, mut c: Cpu, sys: Sys, start: u32, count: u32, write: bool) -> u32 {
+    if count == 0u32 { return NO_PAGE }
+    let first: u32 = start & ~3u32
+    if ((first ^ (first + ((count - 1u32) << 2u32))) & 0xFFFF_F000u32) != 0u32 { return NO_PAGE }
+    let s: u64 = tlb_slot(first)
+    let base: u32 = 0u32
+    let times: u32 = 0u32
+    if num == ARM9 {
+        let key: u32 = tlb_key9(c, first)
+        if write {
+            if sys.derived.tlb9w[s] != key { return NO_PAGE }
+            base = sys.derived.tlb9w[s + 1u64]
+            times = sys.derived.tlb9w[s + 2u64]
+        } else {
+            if sys.derived.tlb9r[s] != key { return NO_PAGE }
+            base = sys.derived.tlb9r[s + 1u64]
+            times = sys.derived.tlb9r[s + 2u64]
+        }
+        c.data_region = start
+    } else {
+        let key: u32 = tlb_key7(first)
+        if write {
+            if sys.derived.tlb7w[s] != key { return NO_PAGE }
+            base = sys.derived.tlb7w[s + 1u64]
+            times = sys.derived.tlb7w[s + 2u64]
+        } else {
+            if sys.derived.tlb7r[s] != key { return NO_PAGE }
+            base = sys.derived.tlb7r[s + 1u64]
+            times = sys.derived.tlb7r[s + 2u64]
+        }
+        c.data_region = first
+    }
+    c.data_cycles = (((times >> 8u32) & 0xFFu32) + (count - 1u32) * (times >> 16u32)).to_i32()
+    base + (first & 0xFFFu32)
+}
+
+/// Loads the registers of `list`, lowest first, from `at`; returns where the next word is.
+@overflow(wrap)
+@inline(always)
+fn block_load(mut c: Cpu, ar: Arena, at: u32, list: u32) -> u32 {
+    let left: u32 = list
+    let p: u32 = at
+    while left != 0u32 {
+        let i: u32 = left.trailing_zeros()
+        left &= left - 1u32
+        c.r[(i & 15u32).to_u64()] = std.bytes.load_u32_le(ar.b[0u64..RAM_END], p.to_u64())
+        p += 4u32
+    }
+    p
+}
+
+@overflow(wrap)
+@inline(always)
+fn block_store(c: Cpu, mut ar: Arena, at: u32, list: u32) -> u32 {
+    let left: u32 = list
+    let p: u32 = at
+    while left != 0u32 {
+        let i: u32 = left.trailing_zeros()
+        left &= left - 1u32
+        std.bytes.store_u32_le_slice(mut ar.b[0u64..RAM_END], p.to_u64(), c.r[(i & 15u32).to_u64()])
+        p += 4u32
+    }
+    p
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn a_ldm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let base: u32 = c.r[baseid.to_u64()]
+    let count: u32 = (insn & 0xFFFFu32).popcount()
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let low: u32 = if up { base } else { base - 4u32 * count }
+    let at: u32 = block_window(num, mut c, sys, if preinc == up { low + 4u32 } else { low }, count, false)
+    if at == NO_PAGE {
+        a_ldm_slow(num, mut c, mut sys, mut ar)
+        return
+    }
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    let has_pc: bool = (insn & 0x8000u32) != 0u32
+    if s && !has_pc { update_mode(mut c, c.cpsr, as_user(c.cpsr), true) }
+    let next: u32 = block_load(mut c, ar, at, insn & 0x7FFFu32)
+    let pc: u32 = 0u32
+    if has_pc {
+        pc = std.bytes.load_u32_le(ar.b[0u64..RAM_END], next.to_u64())
+        if num == ARM7 { pc &= ~1u32 }
+    }
+    if (insn & 0x20_0000u32) != 0u32 {
+        ldm_write_back(num, mut c, insn, if up { low + 4u32 * count } else { low })
+    }
+    if s && !has_pc { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if has_pc { jump_to(num, mut c, mut sys, mut ar, pc, s) }
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn a_stm(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let oldbase: u32 = c.r[baseid.to_u64()]
+    let count: u32 = (insn & 0xFFFFu32).popcount()
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let low: u32 = if up { oldbase } else { oldbase - 4u32 * count }
+    let start: u32 = if preinc == up { low + 4u32 } else { low }
+    let at: u32 = block_window(num, mut c, sys, start, count, true)
+    if at == NO_PAGE {
+        a_stm_slow(num, mut c, mut sys, mut ar)
+        return
+    }
+    let writeback: bool = (insn & 0x20_0000u32) != 0u32
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    if !up && writeback { c.r[baseid.to_u64()] = low }
+    let banked: bool = s && is_banked(c.cpsr & 0x1Fu32, baseid)
+    if s { update_mode(mut c, c.cpsr, as_user(c.cpsr), true) }
+    let list: u32 = insn & 0xFFFFu32
+    if (list & (1u32 << baseid)) == 0u32 || banked {
+        let _ = block_store(c, mut ar, at, list)
+    } else {
+        // the base is in the list: the words before it, then it, then the rest
+        let below: u32 = list & ((1u32 << baseid) - 1u32)
+        let p: u32 = block_store(c, mut ar, at, below)
+        let v: u32 = if num == ARM9 || below == 0u32 { oldbase } else { start + 4u32 * below.popcount() }
+        std.bytes.store_u32_le_slice(mut ar.b[0u64..RAM_END], p.to_u64(), v)
+        let _ = block_store(c, mut ar, p + 4u32, list & ~((2u32 << baseid) - 1u32))
+    }
+    if s { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if up && writeback { c.r[baseid.to_u64()] = oldbase + 4u32 * count }
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_push(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur & 0x1FFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[13u64] - (count << 2u32)
+    let at: u32 = block_window(num, mut c, sys, base, count, true)
+    if at == NO_PAGE {
+        t_push_slow(num, mut c, mut sys, mut ar)
+        return
+    }
+    c.r[13u64] = base
+    let p: u32 = block_store(c, mut ar, at, list & 0xFFu32)
+    if (list & 0x100u32) != 0u32 { std.bytes.store_u32_le_slice(mut ar.b[0u64..RAM_END], p.to_u64(), c.r[14u64]) }
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_pop(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur & 0x1FFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[13u64]
+    let at: u32 = block_window(num, mut c, sys, base, count, false)
+    if at == NO_PAGE {
+        t_pop_slow(num, mut c, mut sys, mut ar)
+        return
+    }
+    let p: u32 = block_load(mut c, ar, at, list & 0xFFu32)
+    if (list & 0x100u32) != 0u32 {
+        let pc: u32 = std.bytes.load_u32_le(ar.b[0u64..RAM_END], p.to_u64())
+        if num == ARM7 { pc |= 1u32 }
+        jump_to(num, mut c, mut sys, mut ar, pc, false)
+    }
+    c.r[13u64] = base + (count << 2u32)
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_stmia(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur & 0xFFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[rd8(c)]
+    let at: u32 = block_window(num, mut c, sys, base, count, true)
+    if at == NO_PAGE {
+        t_stmia_slow(num, mut c, mut sys, mut ar)
+        return
+    }
+    let _ = block_store(c, mut ar, at, list)
+    c.r[rd8(c)] = base + (count << 2u32)
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn t_ldmia(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur & 0xFFu32
+    let count: u32 = list.popcount()
+    let base: u32 = c.r[rd8(c)]
+    let at: u32 = block_window(num, mut c, sys, base, count, false)
+    if at == NO_PAGE {
+        t_ldmia_slow(num, mut c, mut sys, mut ar)
+        return
+    }
+    let _ = block_load(mut c, ar, at, list)
+    if (c.cur & (1u32 << ((c.cur >> 8u32) & 7u32))) == 0u32 {
+        c.r[rd8(c)] = base + (count << 2u32)
+    }
+    add_cdi(num, mut c, sys)
+}
+
+/// The mode `LDM` and `STM` with the S bit use for their registers.
+fn as_user(cpsr: u32) -> u32 { (cpsr & ~0x1Fu32) | 0x10u32 }
+
+/// Whether register `reg` of `mode` is not the user mode's, as `STM` with the S bit counts
+/// it: r8 to r14 in FIQ, r13 and r14 in the other exception modes.
+fn is_banked(mode: u32, reg: u32) -> bool {
+    if mode == 0x11u32 { return reg >= 8u32 && reg < 15u32 }
+    mode != 0x10u32 && mode != 0x1Fu32 && reg >= 13u32 && reg < 15u32
+}
+
+/// `LDM` writeback. With the base in the list the ARM9 writes back when it is the only
+/// register or not the last; the ARM7 does not.
+@overflow(wrap)
+@inline(always)
+fn ldm_write_back(num: u32, mut c: Cpu, insn: u32, wbbase: u32) {
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let list: u32 = insn & 0xFFFFu32
+    if (list & (1u32 << baseid)) == 0u32
+        || (num == ARM9 && ((list & ~(1u32 << baseid)) == 0u32 || (list & ~((2u32 << baseid) - 1u32)) != 0u32)) {
+        c.r[baseid.to_u64()] = wbbase
+    }
+}
+
+/// One word of a block transfer: the first access of the block, or a following one.
+@inline(always)
+fn block_read(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, first: bool) -> u64 {
+    if first { read32(num, mut c, mut sys, mut ar, addr) } else { read32s(num, mut c, mut sys, mut ar, addr).to_u64() }
+}
+
+@inline(always)
+fn block_write(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, v: u32, first: bool) {
+    if first { write32(num, mut c, mut sys, mut ar, addr, v) } else { write32s(num, mut c, mut sys, mut ar, addr, v) }
+}
+
+
+@overflow(wrap)
+@cold
+fn a_ldm_slow(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let base: u32 = c.r[baseid.to_u64()]
+    let wbbase: u32 = 0u32
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let writeback: bool = (insn & 0x20_0000u32) != 0u32
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    let has_pc: bool = (insn & 0x8000u32) != 0u32
+    let first: bool = true
+
+    if !up {
+        base -= 4u32 * (insn & 0xFFFFu32).popcount()
+        if writeback { wbbase = base }
+        preinc = !preinc
+    }
+    if s && !has_pc { update_mode(mut c, c.cpsr, as_user(c.cpsr), true) }
+
+    for i in 0u32..15u32 {
+        if (insn & (1u32 << i)) != 0u32 {
+            if preinc { base += 4u32 }
+            let v: u64 = block_read(num, mut c, mut sys, mut ar, base, first)
+            set_reg(mut c, i, v)
+            first = false
+            if !preinc { base += 4u32 }
+        }
+    }
+
+    let pc: u32 = 0u32
+    if has_pc {
+        if preinc { base += 4u32 }
+        let v: u64 = block_read(num, mut c, mut sys, mut ar, base, first)
+        if v < ABORTED { pc = v.to_u32() }
+        if !preinc { base += 4u32 }
+        if num == ARM7 { pc &= ~1u32 }
+    }
+
+    if writeback {
+        if up { wbbase = base }
+        ldm_write_back(num, mut c, insn, wbbase)
+    }
+
+    if s && !has_pc { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if has_pc { jump_to(num, mut c, mut sys, mut ar, pc, s) }
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@cold
+fn a_stm_slow(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let insn: u32 = c.cur
+    let baseid: u32 = (insn >> 16u32) & 0xFu32
+    let base: u32 = c.r[baseid.to_u64()]
+    let oldbase: u32 = base
+    let preinc: bool = (insn & 0x100_0000u32) != 0u32
+    let up: bool = (insn & 0x80_0000u32) != 0u32
+    let writeback: bool = (insn & 0x20_0000u32) != 0u32
+    let s: bool = (insn & 0x40_0000u32) != 0u32
+    let first: bool = true
+
+    if !up {
+        base -= 4u32 * (insn & 0xFFFFu32).popcount()
+        if writeback { c.r[baseid.to_u64()] = base }
+        preinc = !preinc
+    }
+
+    let banked: bool = s && is_banked(c.cpsr & 0x1Fu32, baseid)
+    if s { update_mode(mut c, c.cpsr, as_user(c.cpsr), true) }
+
+    for i in 0u32..16u32 {
+        if (insn & (1u32 << i)) != 0u32 {
+            if preinc { base += 4u32 }
+            let v: u32 = if i == baseid && !banked {
+                if num == ARM9 || (insn & ((1u32 << i) - 1u32)) == 0u32 { oldbase } else { base }
+            } else {
+                c.r[i.to_u64()]
+            }
+            block_write(num, mut c, mut sys, mut ar, base, v, first)
+            first = false
+            if !preinc { base += 4u32 }
+        }
+    }
+
+    if s { update_mode(mut c, as_user(c.cpsr), c.cpsr, true) }
+    if up && writeback { c.r[baseid.to_u64()] = base }
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@cold
+fn t_push_slow(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[13u64] - ((list & 0x1FFu32).popcount() << 2u32)
+    c.r[13u64] = base
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u32 = c.r[i.to_u64()]
+            block_write(num, mut c, mut sys, mut ar, base, v, first)
+            first = false
+            base += 4u32
+        }
+    }
+    if (list & 0x100u32) != 0u32 {
+        let v: u32 = c.r[14u64]
+        block_write(num, mut c, mut sys, mut ar, base, v, first)
+    }
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@cold
+fn t_pop_slow(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[13u64]
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u64 = block_read(num, mut c, mut sys, mut ar, base, first)
+            set_reg(mut c, i, v)
+            first = false
+            base += 4u32
+        }
+    }
+    if (list & 0x100u32) != 0u32 {
+        let v: u64 = block_read(num, mut c, mut sys, mut ar, base, first)
+        let pc: u32 = if v < ABORTED { v.to_u32() } else { 0u32 }
+        if num == ARM7 { pc |= 1u32 }
+        jump_to(num, mut c, mut sys, mut ar, pc, false)
+        base += 4u32
+    }
+    c.r[13u64] = base
+    add_cdi(num, mut c, sys)
+}
+
+@overflow(wrap)
+@cold
+fn t_stmia_slow(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[rd8(c)]
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u32 = c.r[i.to_u64()]
+            block_write(num, mut c, mut sys, mut ar, base, v, first)
+            first = false
+            base += 4u32
+        }
+    }
+    c.r[rd8(c)] = base
+    add_cd(num, mut c, sys)
+}
+
+@overflow(wrap)
+@cold
+fn t_ldmia_slow(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let list: u32 = c.cur
+    let base: u32 = c.r[rd8(c)]
+    let first: bool = true
+    for i in 0u32..8u32 {
+        if (list & (1u32 << i)) != 0u32 {
+            let v: u64 = block_read(num, mut c, mut sys, mut ar, base, first)
+            set_reg(mut c, i, v)
+            first = false
+            base += 4u32
+        }
+    }
+    if (list & (1u32 << ((list >> 8u32) & 7u32))) == 0u32 {
+        c.r[rd8(c)] = base
+    }
+    add_cdi(num, mut c, sys)
+}

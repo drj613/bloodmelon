@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The slow paths it stands in for are ported from melonDS (CP15.cpp, NDS.cpp).
+// Copyright 2016-2026 melonDS team.
+
+/// A direct-mapped translation cache for data accesses: one lookup gives where a 4 KiB page
+/// of RAM is and what an access to it costs. Four tables, reads and writes for each CPU. An
+/// entry is [key, base, times, unused]; the key holds the page, a valid bit and, for the
+/// ARM9, the protection mode, so a mode change needs no flush. Anything else that changes a
+/// mapping, a permission or a time drops every entry.
+///
+/// A page is left out, and takes the slow path every time, when it is not RAM for that CPU
+/// and direction, when the protection unit refuses, or (ARM7) below 0x4000, where what is
+/// read depends on PC. A page whose writes must be watched has to be left out the same way,
+/// in `tlb_fill9` and `tlb_fill7`.
+namespace nds;
+
+const SLOT_MASK: u32 = 0x3FC
+const NO_PAGE: u32 = 0xFFFF_FFFF
+
+/// Drops every entry. A zero key never matches: a real key has bit 0 set.
+@overflow(wrap)
+@inline(never)
+pub fn tlb_flush(mut sys: Sys) {
+    sys.derived.exec_ok = 0u32
+    for i in 0u64..256u64 {
+        let s: u64 = i * 4u64
+        sys.derived.tlb9r[s] = 0u32
+        sys.derived.tlb9w[s] = 0u32
+        sys.derived.tlb7r[s] = 0u32
+        sys.derived.tlb7w[s] = 0u32
+    }
+}
+
+@inline(always)
+fn tlb_slot(addr: u32) -> u64 { ((addr >> 10u32) & SLOT_MASK).to_u64() }
+
+@inline(always)
+fn tlb_key9(c: Cpu, addr: u32) -> u32 { (addr & 0xFFFF_F000u32) | c.tag }
+
+@inline(always)
+fn tlb_key7(addr: u32) -> u32 { (addr & 0xFFFF_F000u32) | 1u32 }
+
+/// The arena offset of the page as the ARM9 sees it, or `NO_PAGE`.
+@overflow(wrap)
+fn page_base9(sys: Sys, page: u32) -> u32 {
+    if page < sys.derived.itcm_size {
+        // an ITCM smaller than a page ends inside page 0
+        if sys.derived.itcm_size - page < 0x1000u32 { return NO_PAGE }
+        return ITCM.to_u32() | (page & 0x7000u32)
+    }
+    if (page & sys.derived.dtcm_mask) == sys.derived.dtcm_base { return DTCM.to_u32() | (page & 0x3000u32) }
+    let top: u32 = page >> 24u32
+    if top == 2u32 { return page & 0x3F_F000u32 }
+    if top == 3u32 && sys.guest.swram9.mapped {
+        return SWRAM.to_u32() | (sys.guest.swram9.base.to_u32() + (page & sys.guest.swram9.mask & 0xFFFF_F000u32))
+    }
+    NO_PAGE
+}
+
+@overflow(wrap)
+fn page_base7(sys: Sys, page: u32) -> u32 {
+    if page < 0x4000u32 { return NO_PAGE }
+    let top: u32 = page >> 24u32
+    if top == 2u32 { return page & 0x3F_F000u32 }
+    if top == 3u32 {
+        if (page & 0x0080_0000u32) == 0u32 && sys.guest.swram7.mapped {
+            return SWRAM.to_u32() | (sys.guest.swram7.base.to_u32() + (page & sys.guest.swram7.mask & 0xFFFF_F000u32))
+        }
+        return WRAM7.to_u32() | (page & 0xF000u32)
+    }
+    NO_PAGE
+}
+
+/// Puts the page of `addr` in the ARM9's read or write table, if it may be there. The times
+/// are packed as one byte each for 16 bits, 32 bits and a sequential 32 bits.
+@overflow(wrap)
+@inline(always)
+fn tlb_fill9(c: Cpu, mut sys: Sys, ar: Arena, addr: u32, write: bool) {
+    let page: u32 = addr & 0xFFFF_F000u32
+    if (pu_bits(c, ar, page) & (if write { PU_WRITE } else { PU_READ })) == 0u8 { return }
+    let base: u32 = page_base9(sys, page)
+    if base == NO_PAGE { return }
+    let times: u32 = 0x01_0101u32
+    if base < ITCM.to_u32() {
+        let at: u64 = (page >> 12u32).to_u64() * 4u64
+        let t: [u8] = ar.b[TIMES9..TIMES9 + TIMES9_LEN]
+        times = t[at + 1u64].to_u32() | (t[at + 2u64].to_u32() << 8u32) | (t[at + 3u64].to_u32() << 16u32)
+    }
+    let s: u64 = tlb_slot(page)
+    if write {
+        sys.derived.tlb9w[s] = tlb_key9(c, page)
+        sys.derived.tlb9w[s + 1u64] = base
+        sys.derived.tlb9w[s + 2u64] = times
+    } else {
+        sys.derived.tlb9r[s] = tlb_key9(c, page)
+        sys.derived.tlb9r[s + 1u64] = base
+        sys.derived.tlb9r[s + 2u64] = times
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+fn tlb_fill7(mut sys: Sys, ar: Arena, addr: u32, write: bool) {
+    let page: u32 = addr & 0xFFFF_F000u32
+    let base: u32 = page_base7(sys, page)
+    if base == NO_PAGE { return }
+    let at: u64 = (page >> 15u32).to_u64() * 4u64
+    let t: [u8] = ar.b[BUS_TIMES7..BUS_TIMES7 + BUS_TIMES7_LEN]
+    let times: u32 = t[at].to_u32() | (t[at + 2u64].to_u32() << 8u32) | (t[at + 3u64].to_u32() << 16u32)
+    let s: u64 = tlb_slot(page)
+    if write {
+        sys.derived.tlb7w[s] = tlb_key7(page)
+        sys.derived.tlb7w[s + 1u64] = base
+        sys.derived.tlb7w[s + 2u64] = times
+    } else {
+        sys.derived.tlb7r[s] = tlb_key7(page)
+        sys.derived.tlb7r[s + 1u64] = base
+        sys.derived.tlb7r[s + 2u64] = times
+    }
+}
+
+// A miss fills the table and then takes the slow path, so the first access to a page does
+// what every access would do without the cache. Each miss is one call in tail position,
+// which keeps the handler that hits from saving registers for it.
+
+@cold
+fn data_read_miss9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u64 {
+    tlb_fill9(c, mut sys, ar, addr, false)
+    data_read_slow9(mut c, mut sys, mut ar, addr, size)
+}
+
+@cold
+fn data_read_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u64 {
+    tlb_fill7(mut sys, ar, addr, false)
+    data_read_slow7(mut c, mut sys, mut ar, addr, size)
+}
+
+@cold
+fn data_write_miss9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    tlb_fill9(c, mut sys, ar, addr, true)
+    data_write_slow9(mut c, mut sys, mut ar, addr, size, val)
+}
+
+@cold
+fn data_write_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    tlb_fill7(mut sys, ar, addr, true)
+    data_write_slow7(mut c, mut sys, mut ar, addr, size, val)
+}
+
+@cold
+fn read32s_miss9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    tlb_fill9(c, mut sys, ar, addr, false)
+    read32s_slow9(mut c, mut sys, mut ar, addr)
+}
+
+@cold
+fn read32s_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    tlb_fill7(mut sys, ar, addr, false)
+    read32s_slow7(mut c, mut sys, mut ar, addr)
+}
+
+@cold
+fn write32s_miss9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    tlb_fill9(c, mut sys, ar, addr, true)
+    write32s_slow9(mut c, mut sys, mut ar, addr, val)
+}
+
+@cold
+fn write32s_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    tlb_fill7(mut sys, ar, addr, true)
+    write32s_slow7(mut c, mut sys, mut ar, addr, val)
+}
+
+@overflow(wrap)
+@inline(always)
+fn data_read(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u64 {
+    let s: u64 = tlb_slot(addr)
+    let sh: u32 = if size == 4u32 { 8u32 } else { 0u32 }
+    if num == ARM9 {
+        if sys.derived.tlb9r[s] == tlb_key9(c, addr) {
+            c.data_region = addr
+            c.data_cycles = ((sys.derived.tlb9r[s + 2u64] >> sh) & 0xFFu32).to_i32()
+            let at: u32 = sys.derived.tlb9r[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32))
+            return load(ar.b[0u64..RAM_END], at.to_u64(), size).to_u64()
+        }
+        return data_read_miss9(mut c, mut sys, mut ar, addr, size)
+    }
+    if sys.derived.tlb7r[s] == tlb_key7(addr) {
+        c.data_region = addr & ~(size - 1u32)
+        c.data_cycles = ((sys.derived.tlb7r[s + 2u64] >> sh) & 0xFFu32).to_i32()
+        let at: u32 = sys.derived.tlb7r[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32))
+        return load(ar.b[0u64..RAM_END], at.to_u64(), size).to_u64()
+    }
+    data_read_miss7(mut c, mut sys, mut ar, addr, size)
+}
+
+@overflow(wrap)
+@inline(always)
+fn data_write(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    let s: u64 = tlb_slot(addr)
+    let sh: u32 = if size == 4u32 { 8u32 } else { 0u32 }
+    if num == ARM9 {
+        if sys.derived.tlb9w[s] == tlb_key9(c, addr) {
+            c.data_region = addr
+            c.data_cycles = ((sys.derived.tlb9w[s + 2u64] >> sh) & 0xFFu32).to_i32()
+            let at: u32 = sys.derived.tlb9w[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32))
+            store(mut ar.b[0u64..RAM_END], at.to_u64(), size, val)
+            return
+        }
+        data_write_miss9(mut c, mut sys, mut ar, addr, size, val)
+        return
+    }
+    if sys.derived.tlb7w[s] == tlb_key7(addr) {
+        c.data_region = addr & ~(size - 1u32)
+        c.data_cycles = ((sys.derived.tlb7w[s + 2u64] >> sh) & 0xFFu32).to_i32()
+        let at: u32 = sys.derived.tlb7w[s + 1u64] + (addr & 0xFFFu32 & ~(size - 1u32))
+        store(mut ar.b[0u64..RAM_END], at.to_u64(), size, val)
+        return
+    }
+    data_write_miss7(mut c, mut sys, mut ar, addr, size, val)
+}
+
+/// The following word of a block transfer (`DataRead32S`).
+@overflow(wrap)
+@inline(always)
+pub fn read32s(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32) -> u32 {
+    let addr: u32 = target & ~3u32
+    let s: u64 = tlb_slot(addr)
+    if num == ARM9 {
+        if sys.derived.tlb9r[s] == tlb_key9(c, addr) {
+            c.data_cycles += (sys.derived.tlb9r[s + 2u64] >> 16u32).to_i32()
+            return load(ar.b[0u64..RAM_END], (sys.derived.tlb9r[s + 1u64] + (addr & 0xFFFu32)).to_u64(), 4u32)
+        }
+        return read32s_miss9(mut c, mut sys, mut ar, addr)
+    }
+    if sys.derived.tlb7r[s] == tlb_key7(addr) {
+        c.data_cycles += (sys.derived.tlb7r[s + 2u64] >> 16u32).to_i32()
+        return load(ar.b[0u64..RAM_END], (sys.derived.tlb7r[s + 1u64] + (addr & 0xFFFu32)).to_u64(), 4u32)
+    }
+    read32s_miss7(mut c, mut sys, mut ar, addr)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn write32s(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, val: u32) {
+    let addr: u32 = target & ~3u32
+    let s: u64 = tlb_slot(addr)
+    if num == ARM9 {
+        if sys.derived.tlb9w[s] == tlb_key9(c, addr) {
+            c.data_cycles += (sys.derived.tlb9w[s + 2u64] >> 16u32).to_i32()
+            store(mut ar.b[0u64..RAM_END], (sys.derived.tlb9w[s + 1u64] + (addr & 0xFFFu32)).to_u64(), 4u32, val)
+            return
+        }
+        write32s_miss9(mut c, mut sys, mut ar, addr, val)
+        return
+    }
+    if sys.derived.tlb7w[s] == tlb_key7(addr) {
+        c.data_cycles += (sys.derived.tlb7w[s + 2u64] >> 16u32).to_i32()
+        store(mut ar.b[0u64..RAM_END], (sys.derived.tlb7w[s + 1u64] + (addr & 0xFFFu32)).to_u64(), 4u32, val)
+        return
+    }
+    write32s_miss7(mut c, mut sys, mut ar, addr, val)
+}
+
+@inline(always)
+pub fn read8(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u64 {
+    data_read(num, mut c, mut sys, mut ar, addr, 1u32)
+}
+@inline(always)
+pub fn read16(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u64 {
+    data_read(num, mut c, mut sys, mut ar, addr, 2u32)
+}
+@inline(always)
+pub fn read32(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u64 {
+    data_read(num, mut c, mut sys, mut ar, addr, 4u32)
+}
+@inline(always)
+pub fn write8(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, v: u32) {
+    data_write(num, mut c, mut sys, mut ar, addr, 1u32, v & 0xFFu32)
+}
+@inline(always)
+pub fn write16(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, v: u32) {
+    data_write(num, mut c, mut sys, mut ar, addr, 2u32, v & 0xFFFFu32)
+}
+@inline(always)
+pub fn write32(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, v: u32) {
+    data_write(num, mut c, mut sys, mut ar, addr, 4u32, v)
+}
+
+/// Stores a loaded value, unless the read aborted.
+@inline(always)
+pub fn set_reg(mut c: Cpu, i: u32, v: u64) {
+    if v < ABORTED { c.r[(i & 15u32).to_u64()] = v.to_u32() }
+}

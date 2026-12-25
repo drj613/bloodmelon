@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (CP15.cpp). Copyright 2016-2026 melonDS team.
+
+/// The ARM9 system coprocessor: registers, TCM placement.
+namespace nds;
+
+fn repermission(mut sys: Sys, mut ar: Arena, diff: u32, bits_per_region: u32) {
+    for i in 0u32..8u32 {
+        let field: u32 = if bits_per_region == 1u32 { 1u32 << i } else { 0xFu32 << (i * 4u32) }
+        if (diff & field) != 0u32 { update_pu_region(mut sys, mut ar, i) }
+    }
+}
+
+/// The legacy 2-bit permission registers, spread into the 4-bit ones.
+@overflow(wrap)
+fn spread(val: u32) -> u32 {
+    let out: u32 = 0u32
+    for i in 0u32..8u32 { out |= ((val >> (i * 2u32)) & 3u32) << (i * 4u32) }
+    out
+}
+
+@overflow(wrap)
+fn pack(val: u32) -> u32 {
+    let out: u32 = 0u32
+    for i in 0u32..8u32 { out |= ((val >> (i * 4u32)) & 3u32) << (i * 2u32) }
+    out
+}
+
+@overflow(wrap)
+pub fn update_dtcm(mut sys: Sys) {
+    tlb_flush(mut sys)
+    if (sys.guest.cp15.control & 0x1_0000u32) != 0u32 {
+        let size: u32 = 0x200u32 << ((sys.guest.cp15.dtcm_setting >> 1u32) & 0x1Fu32)
+        if size < 0x1000u32 { size = 0x1000u32 }
+        let mask: u32 = 0xFFFF_F000u32 & ~(size - 1u32)
+        sys.derived.dtcm_mask = mask
+        sys.derived.dtcm_base = sys.guest.cp15.dtcm_setting & mask
+    } else {
+        sys.derived.dtcm_base = 0xFFFF_FFFFu32
+        sys.derived.dtcm_mask = 0u32
+    }
+}
+
+@overflow(wrap)
+pub fn update_itcm(mut sys: Sys) {
+    tlb_flush(mut sys)
+    if (sys.guest.cp15.control & 0x4_0000u32) != 0u32 {
+        sys.derived.itcm_size = 0x200u32 << ((sys.guest.cp15.itcm_setting >> 1u32) & 0x1Fu32)
+    } else {
+        sys.derived.itcm_size = 0u32
+    }
+}
+
+/// `CP15Write`; `id` is CRn, CRm and the second opcode, one nibble each.
+@overflow(wrap)
+pub fn cp15_write(mut c: Cpu, mut sys: Sys, mut ar: Arena, id: u32, value: u32) {
+    let val: u32 = value
+    match id {
+        0x100u32 => {
+            let old: u32 = sys.guest.cp15.control
+            val &= 0x000F_F085u32
+            sys.guest.cp15.control &= ~0x000F_F085u32
+            sys.guest.cp15.control |= val
+            update_dtcm(mut sys)
+            update_itcm(mut sys)
+            if (old & 0x1005u32) != (val & 0x1005u32) {
+                update_pu_regions(mut sys, mut ar, (old & 1u32) != (val & 1u32))
+            }
+            c.exc_base = if (val & 0x2000u32) != 0u32 { 0xFFFF_0000u32 } else { 0u32 }
+            set_window(mut c, sys)
+        },
+        0x200u32 => {
+            let diff: u32 = sys.guest.cp15.pu_data_cacheable ^ val
+            sys.guest.cp15.pu_data_cacheable = val
+            repermission(mut sys, mut ar, diff, 1u32)
+        },
+        0x201u32 => {
+            let diff: u32 = sys.guest.cp15.pu_code_cacheable ^ val
+            sys.guest.cp15.pu_code_cacheable = val
+            repermission(mut sys, mut ar, diff, 1u32)
+        },
+        0x300u32 => {
+            let diff: u32 = sys.guest.cp15.pu_data_cache_write ^ val
+            sys.guest.cp15.pu_data_cache_write = val
+            repermission(mut sys, mut ar, diff, 1u32)
+        },
+        0x500u32 => {
+            let old: u32 = sys.guest.cp15.pu_data_rw
+            sys.guest.cp15.pu_data_rw = spread(val)
+            repermission(mut sys, mut ar, old ^ sys.guest.cp15.pu_data_rw, 4u32)
+        },
+        0x501u32 => {
+            let old: u32 = sys.guest.cp15.pu_code_rw
+            sys.guest.cp15.pu_code_rw = spread(val)
+            repermission(mut sys, mut ar, old ^ sys.guest.cp15.pu_code_rw, 4u32)
+        },
+        0x502u32 => {
+            let diff: u32 = sys.guest.cp15.pu_data_rw ^ val
+            sys.guest.cp15.pu_data_rw = val
+            repermission(mut sys, mut ar, diff, 4u32)
+        },
+        0x503u32 => {
+            let diff: u32 = sys.guest.cp15.pu_code_rw ^ val
+            sys.guest.cp15.pu_code_rw = val
+            repermission(mut sys, mut ar, diff, 4u32)
+        },
+        0x600u32 | 0x601u32 | 0x610u32 | 0x611u32 | 0x620u32 | 0x621u32 | 0x630u32 | 0x631u32 |
+        0x640u32 | 0x641u32 | 0x650u32 | 0x651u32 | 0x660u32 | 0x661u32 | 0x670u32 | 0x671u32 => {
+            sys.guest.cp15.pu_region[((id >> 4u32) & 7u32).to_u64()] = val
+            update_pu_regions(mut sys, mut ar, true)
+        },
+        0x704u32 | 0x782u32 => { c.halted = 1u32; kick(mut c) },
+        0x910u32 => {
+            sys.guest.cp15.dtcm_setting = val & 0xFFFF_F03Eu32
+            update_dtcm(mut sys)
+        },
+        0x911u32 => {
+            sys.guest.cp15.itcm_setting = val & 0x3Eu32
+            update_itcm(mut sys)
+            set_window(mut c, sys)
+        },
+        0xD01u32 => sys.guest.cp15.trace_process_id = val,
+        _ => {},   // cache maintenance and debug registers
+    }
+}
+
+pub fn cp15_read(sys: Sys, id: u32) -> u32 {
+    match id {
+        0x000u32 | 0x003u32 | 0x004u32 | 0x005u32 | 0x006u32 | 0x007u32 => 0x4105_9461u32,
+        0x001u32 => 0x0F0D_2112u32,
+        0x002u32 => (6u32 << 6u32) | (5u32 << 18u32),
+        0x100u32 => sys.guest.cp15.control,
+        0x200u32 => sys.guest.cp15.pu_data_cacheable,
+        0x201u32 => sys.guest.cp15.pu_code_cacheable,
+        0x300u32 => sys.guest.cp15.pu_data_cache_write,
+        0x500u32 => pack(sys.guest.cp15.pu_data_rw),
+        0x501u32 => pack(sys.guest.cp15.pu_code_rw),
+        0x502u32 => sys.guest.cp15.pu_data_rw,
+        0x503u32 => sys.guest.cp15.pu_code_rw,
+        0x600u32 | 0x601u32 | 0x610u32 | 0x611u32 | 0x620u32 | 0x621u32 | 0x630u32 | 0x631u32 |
+        0x640u32 | 0x641u32 | 0x650u32 | 0x651u32 | 0x660u32 | 0x661u32 | 0x670u32 | 0x671u32 =>
+            sys.guest.cp15.pu_region[((id >> 4u32) & 7u32).to_u64()],
+        0x910u32 => sys.guest.cp15.dtcm_setting,
+        0x911u32 => sys.guest.cp15.itcm_setting,
+        0xD01u32 => sys.guest.cp15.trace_process_id,
+        _ => 0u32,
+    }
+}

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARM.cpp, ARM.h). Copyright 2016-2026 melonDS team.
+
+/// Instruction times: `AddCycles_C`, `_CI`, `_CD`, `_CDI` of the two CPUs.
+namespace nds;
+
+/// The ARM7's bus time `k` (N16, S16, N32, S32) of the 32 KiB block `index`.
+@inline(always)
+pub fn t7(ar: Arena, index: i32, k: u64) -> i32 {
+    ar.b[BUS_TIMES7..BUS_TIMES7 + BUS_TIMES7_LEN][index.to_u64() * 4u64 + k].to_u32().to_i32()
+}
+
+/// A code cycle.
+@overflow(wrap)
+@inline(always)
+pub fn add_c(num: u32, mut c: Cpu, sys: Sys) {
+    if num == ARM9 {
+        c.cycles += if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }
+    } else {
+        c.cycles += sys.derived.code7_s
+    }
+}
+
+/// A code cycle and `internal` internal ones.
+@overflow(wrap)
+@inline(always)
+pub fn add_ci(num: u32, mut c: Cpu, sys: Sys, internal: i32) {
+    if num == ARM9 {
+        c.cycles += (if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }) + internal
+    } else {
+        c.cycles += sys.derived.code7_n + internal
+    }
+}
+
+fn imax(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+/// A code, a data and an internal cycle: loads.
+@overflow(wrap)
+@inline(always)
+pub fn add_cdi(num: u32, mut c: Cpu, sys: Sys) {
+    let d: i32 = c.data_cycles
+    if num == ARM9 {
+        let n: i32 = if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }
+        c.cycles += imax(n + d - 6i32, imax(n, d))
+        return
+    }
+    let n: i32 = sys.derived.code7_n
+    if (c.data_region >> 24u32) == 2u32 {
+        if c.code_region == 2u32 {
+            c.cycles += n + d
+        } else {
+            n += 1i32
+            c.cycles += imax(n + d - 3i32, imax(n, d))
+        }
+    } else if c.code_region == 2u32 {
+        d += 1i32
+        c.cycles += imax(n + d - 3i32, imax(n, d))
+    } else {
+        c.cycles += n + d + 1i32
+    }
+}
+
+/// A code and a data cycle: stores.
+@overflow(wrap)
+@inline(always)
+pub fn add_cd(num: u32, mut c: Cpu, sys: Sys) {
+    let d: i32 = c.data_cycles
+    if num == ARM9 {
+        let n: i32 = if (c.r[15u64] & 2u32) != 0u32 { 0i32 } else { c.code_cycles }
+        c.cycles += imax(n + d - 6i32, imax(n, d))
+        return
+    }
+    let n: i32 = sys.derived.code7_n
+    if (c.data_region >> 24u32) == 2u32 {
+        if c.code_region == 2u32 {
+            c.cycles += n + d
+        } else {
+            c.cycles += imax(n + d - 3i32, imax(n, d))
+        }
+    } else if c.code_region == 2u32 {
+        c.cycles += imax(n + d - 3i32, imax(n, d))
+    } else {
+        c.cycles += n + d
+    }
+}

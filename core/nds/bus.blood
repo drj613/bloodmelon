@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, ARM.cpp). Copyright 2016-2026 melonDS team.
+
+/// The two buses. RAM and BIOS are here; every other address goes to `io_read` and
+/// `io_write`, with the CPU's lines handed to `sys` around the call.
+namespace nds;
+
+@inline(always)
+pub fn store(mut ram: [u8], at: u64, size: u32, val: u32) {
+    match size {
+        1u32 => ram[at] = val.to_u8(),
+        2u32 => std.bytes.store_u16_le_slice(mut ram, at, val.to_u16()),
+        _ => std.bytes.store_u32_le_slice(mut ram, at, val),
+    }
+}
+
+@inline(always)
+pub fn load(ram: [u8], at: u64, size: u32) -> u32 {
+    match size {
+        1u32 => ram[at].to_u32(),
+        2u32 => std.bytes.load_u16_le(ram, at).to_u32(),
+        _ => std.bytes.load_u32_le(ram, at),
+    }
+}
+
+/// An access by CPU `num` outside RAM. A device reads the CPU's time and halt state and may
+/// change any of its lines. `sys` already holds the target, which only devices move.
+@inline(always)
+fn hand_over(num: u32, c: Cpu, mut sys: Sys) {
+    sys.guest.lines[num.to_u64()].ts = c.ts
+    sys.guest.lines[num.to_u64()].halted = c.halted
+}
+
+/// The lines after an access. An instruction that leaves the CPU halted or interrupted is
+/// the last of its run.
+@inline(always)
+fn take_back(num: u32, mut c: Cpu, sys: Sys) {
+    let n: u64 = num.to_u64()
+    c.ts = sys.guest.lines[n].ts
+    c.irq = sys.guest.lines[n].irq
+    c.halted = sys.guest.lines[n].halted
+    if c.kicked { c.saved = sys.guest.lines[n].target } else { c.target = sys.guest.lines[n].target }
+    if (c.irq | c.halted) != 0u32 { kick(mut c) }
+}
+
+@inline(always)
+fn cpu_io_read(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, width: u32, addr: u32) -> u32 {
+    hand_over(num, c, mut sys)
+    let v: u32 = io_read(mut sys, mut ar, num, width, addr)
+    take_back(num, mut c, sys)
+    v
+}
+
+@inline(always)
+fn cpu_io_write(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    hand_over(num, c, mut sys)
+    io_write(mut sys, mut ar, num, width, addr, val)
+    take_back(num, mut c, sys)
+}
+
+@cold
+fn io_read9(mut c: Cpu, mut sys: Sys, mut ar: Arena, width: u32, addr: u32) -> u32 {
+    cpu_io_read(ARM9, mut c, mut sys, mut ar, width, addr)
+}
+
+@cold
+fn io_write9(mut c: Cpu, mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    cpu_io_write(ARM9, mut c, mut sys, mut ar, width, addr, val)
+}
+
+@cold
+fn io_read7(mut c: Cpu, mut sys: Sys, mut ar: Arena, width: u32, addr: u32) -> u32 {
+    cpu_io_read(ARM7, mut c, mut sys, mut ar, width, addr)
+}
+
+@cold
+fn io_write7(mut c: Cpu, mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    cpu_io_write(ARM7, mut c, mut sys, mut ar, width, addr, val)
+}
+
+/// A write to RAM as the ARM9 sees it; false when `addr` is not RAM. Writes to shared
+/// WRAM that the ARM9 does not have go nowhere.
+@overflow(wrap)
+@inline(always)
+pub fn ram_write9(sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) -> bool {
+    let al: u32 = ~(size - 1u32)
+    let top: u32 = addr >> 24u32
+    if top == 2u32 {
+        store(mut ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32 & al).to_u64(), size, val)
+    } else if top == 3u32 {
+        if sys.guest.swram9.mapped {
+            let at: u64 = sys.guest.swram9.base + (addr & sys.guest.swram9.mask & al).to_u64()
+            store(mut ar.b[SWRAM..SWRAM + SWRAM_LEN], at, size, val)
+        }
+    } else {
+        return false
+    }
+    true
+}
+
+/// Aligns `addr`, which a fetch may pass unaligned.
+@overflow(wrap)
+@inline(always)
+fn bus9_read(mut c: Cpu, mut sys: Sys, mut ar: Arena, at: u32, size: u32) -> u32 {
+    let addr: u32 = at & ~(size - 1u32)
+    if (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32 {
+        return load(ar.b[BIOS9..BIOS9 + BIOS9_LEN], (addr & 0xFFFu32).to_u64(), size)
+    }
+    let top: u32 = addr >> 24u32
+    if top == 2u32 { return load(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32).to_u64(), size) }
+    if top == 3u32 {
+        if !sys.guest.swram9.mapped { return 0u32 }
+        let from: u64 = sys.guest.swram9.base + (addr & sys.guest.swram9.mask).to_u64()
+        return load(ar.b[SWRAM..SWRAM + SWRAM_LEN], from, size)
+    }
+    io_read9(mut c, mut sys, mut ar, size << 3u32, addr)
+}
+
+@inline(always)
+fn bus9_write(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    if !ram_write9(sys, mut ar, addr, size, val) { io_write9(mut c, mut sys, mut ar, size << 3u32, addr, val) }
+}
+
+pub fn bus9_read32(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 { bus9_read(mut c, mut sys, mut ar, addr, 4u32) }
+
+@overflow(wrap)
+@inline(always)
+pub fn ram_write7(sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) -> bool {
+    let al: u32 = ~(size - 1u32)
+    let top: u32 = addr >> 24u32
+    if top == 2u32 {
+        store(mut ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32 & al).to_u64(), size, val)
+    } else if top == 3u32 {
+        if (addr & 0x0080_0000u32) == 0u32 && sys.guest.swram7.mapped {
+            let at: u64 = sys.guest.swram7.base + (addr & sys.guest.swram7.mask & al).to_u64()
+            store(mut ar.b[SWRAM..SWRAM + SWRAM_LEN], at, size, val)
+        } else {
+            store(mut ar.b[WRAM7..WRAM7 + WRAM7_LEN], (addr & 0xFFFFu32 & al).to_u64(), size, val)
+        }
+    } else {
+        return false
+    }
+    true
+}
+
+@overflow(wrap)
+@inline(always)
+fn bus7_read(mut c: Cpu, mut sys: Sys, mut ar: Arena, at: u32, size: u32) -> u32 {
+    let addr: u32 = at & ~(size - 1u32)
+    if addr < 0x4000u32 {
+        // the BIOS is readable only by code running in it, and below `biosprot` only by
+        // code below it
+        let pc: u32 = c.r[15u64]
+        if pc >= 0x4000u32 || (addr < sys.guest.biosprot && pc >= sys.guest.biosprot) {
+            return 0xFFFF_FFFFu32 >> (32u32 - (size << 3u32))
+        }
+        return load(ar.b[BIOS7..BIOS7 + BIOS7_LEN], addr.to_u64(), size)
+    }
+    let top: u32 = addr >> 24u32
+    if top == 2u32 { return load(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32).to_u64(), size) }
+    if top == 3u32 {
+        if (addr & 0x0080_0000u32) == 0u32 && sys.guest.swram7.mapped {
+            let from: u64 = sys.guest.swram7.base + (addr & sys.guest.swram7.mask).to_u64()
+            return load(ar.b[SWRAM..SWRAM + SWRAM_LEN], from, size)
+        }
+        return load(ar.b[WRAM7..WRAM7 + WRAM7_LEN], (addr & 0xFFFFu32).to_u64(), size)
+    }
+    io_read7(mut c, mut sys, mut ar, size << 3u32, addr)
+}
+
+@inline(always)
+fn bus7_write(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    if !ram_write7(sys, mut ar, addr, size, val) { io_write7(mut c, mut sys, mut ar, size << 3u32, addr, val) }
+}
+
+@inline(always)
+pub fn bus7_read16(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 { bus7_read(mut c, mut sys, mut ar, addr, 2u32) }
+@inline(always)
+pub fn bus7_read32(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 { bus7_read(mut c, mut sys, mut ar, addr, 4u32) }
+
+/// `MapSharedWRAM`. Like the reference, it does nothing when the value is unchanged.
+pub fn map_swram(mut sys: Sys, val: u32) {
+    if val == sys.guest.wramcnt { return }
+    tlb_flush(mut sys)
+    sys.guest.wramcnt = val
+    match val & 3u32 {
+        0u32 => {
+            sys.guest.swram9 = SwramView { mapped: true, base: 0u64, mask: 0x7FFFu32 }
+            sys.guest.swram7 = SwramView {}
+        },
+        1u32 => {
+            sys.guest.swram9 = SwramView { mapped: true, base: 0x4000u64, mask: 0x3FFFu32 }
+            sys.guest.swram7 = SwramView { mapped: true, base: 0u64, mask: 0x3FFFu32 }
+        },
+        2u32 => {
+            sys.guest.swram9 = SwramView { mapped: true, base: 0u64, mask: 0x3FFFu32 }
+            sys.guest.swram7 = SwramView { mapped: true, base: 0x4000u64, mask: 0x3FFFu32 }
+        },
+        _ => {
+            sys.guest.swram9 = SwramView {}
+            sys.guest.swram7 = SwramView { mapped: true, base: 0u64, mask: 0x7FFFu32 }
+        },
+    }
+}

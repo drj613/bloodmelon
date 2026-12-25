@@ -87,10 +87,14 @@ pub fn run_smc(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.
         let at: u32 = word(d, SMC_TABLE + s * 4u64)
         if at != NO_EVENTS {
             m.log_pos = at.to_u64()
-            effects(mut c9, mut m)
+            // the events of one slice are for one CPU
+            if m.log[at.to_u64() + 1u64] == 0u8 { effects(mut c9, mut m) } else { effects(mut c7, mut m) }
         }
         // lengths from 1 to 61 system cycles, so slices end at every place in a loop
         let len: u64 = 1u64 + ((s * 0x9E37_79B9u64) >> 13u64) % 61u64
+        // an event that raised a line did so between turns: no instruction is there to end
+        c9.kicked = false
+        c7.kicked = false
         c9.target = c9.ts + len * 2u64
         execute9(mut c9, mut m)
         c7.target = c7.ts + len

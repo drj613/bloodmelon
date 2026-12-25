@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARMInterpreter_ALU.cpp). Copyright 2016-2026 melonDS team.
+
+/// ARM data processing. `alu` is every instruction of the group: gen_forms.blood calls it
+/// with a constant operation and second operand, and the compiler keeps the path they pick.
+namespace nds;
+
+@derive(Copy, Eq)
+pub enum Alu { And, Eor, Sub, Rsb, Add, Adc, Sbc, Rsc, Orr, Mov, Bic, Mvn, Tst, Teq, Cmp, Cmn }
+
+/// The second operand: an immediate, or Rm shifted by an immediate or by Rs.
+@derive(Copy, Eq)
+pub enum Operand { Imm, LslImm, LslReg, LsrImm, LsrReg, AsrImm, AsrReg, RorImm, RorReg }
+
+@inline(always)
+fn rn(c: Cpu) -> u32 { c.r[((c.cur >> 16u32) & 15u32).to_u64()] }
+
+@inline(always)
+fn rm(c: Cpu) -> u32 { c.r[(c.cur & 15u32).to_u64()] }
+
+/// Rm of a shift by register: PC reads one word further on.
+@overflow(wrap)
+@inline(always)
+fn rm_late(c: Cpu) -> u32 {
+    let v: u32 = rm(c)
+    if (c.cur & 15u32) == 15u32 { v + 4u32 } else { v }
+}
+
+@inline(always)
+fn shift_imm(c: Cpu) -> u32 { (c.cur >> 7u32) & 31u32 }
+
+/// Rs of a shift by register.
+@inline(always)
+fn shift_reg(c: Cpu) -> u32 { c.r[((c.cur >> 8u32) & 15u32).to_u64()] & 0xFFu32 }
+
+/// The second operand. With `carry_out` the shifter also sets C.
+@overflow(wrap)
+@inline(always)
+fn second(operand: Operand, carry_out: bool, mut c: Cpu) -> u32 {
+    match operand {
+        Operand.Imm => {
+            let rot: u32 = (c.cur >> 7u32) & 0x1Eu32
+            let v: u32 = (c.cur & 0xFFu32).rotate_right(rot)
+            if carry_out && rot != 0u32 { set_c(mut c, (v >> 31u32) != 0u32) }
+            v
+        },
+        Operand.LslImm => {
+            let x: u32 = rm(c)
+            let n: u32 = shift_imm(c)
+            if carry_out { lsl_imm_s(mut c, x, n) } else { lsl_imm(x, n) }
+        },
+        Operand.LsrImm => {
+            let x: u32 = rm(c)
+            let n: u32 = shift_imm(c)
+            if carry_out { lsr_imm_s(mut c, x, n) } else { lsr_imm(x, n) }
+        },
+        Operand.AsrImm => {
+            let x: u32 = rm(c)
+            let n: u32 = shift_imm(c)
+            if carry_out { asr_imm_s(mut c, x, n) } else { asr_imm(x, n) }
+        },
+        Operand.RorImm => {
+            let x: u32 = rm(c)
+            let n: u32 = shift_imm(c)
+            if carry_out { ror_imm_s(mut c, x, n) } else { ror_imm(c.cpsr, x, n) }
+        },
+        Operand.LslReg => {
+            let x: u32 = rm_late(c)
+            let n: u32 = shift_reg(c)
+            if carry_out { lsl_reg_s(mut c, x, n) } else { lsl_reg(x, n) }
+        },
+        Operand.LsrReg => {
+            let x: u32 = rm_late(c)
+            let n: u32 = shift_reg(c)
+            if carry_out { lsr_reg_s(mut c, x, n) } else { lsr_reg(x, n) }
+        },
+        Operand.AsrReg => {
+            let x: u32 = rm_late(c)
+            let n: u32 = shift_reg(c)
+            if carry_out { asr_reg_s(mut c, x, n) } else { asr_reg(x, n) }
+        },
+        Operand.RorReg => {
+            let x: u32 = rm_late(c)
+            let n: u32 = shift_reg(c)
+            if carry_out { ror_reg_s(mut c, x, n) } else { ror_reg(x, n) }
+        },
+    }
+}
+
+/// `flags`: the S bit, or a test instruction.
+@overflow(wrap)
+@inline(always)
+pub fn alu(num: u32, op: Alu, operand: Operand, flags: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let logical: bool = match op {
+        Alu.And | Alu.Eor | Alu.Orr | Alu.Mov | Alu.Bic | Alu.Mvn | Alu.Tst | Alu.Teq => true,
+        _ => false,
+    }
+    let compare: bool = match op {
+        Alu.Tst | Alu.Teq | Alu.Cmp | Alu.Cmn => true,
+        _ => false,
+    }
+    let b: u32 = second(operand, flags && logical, mut c)
+    let a: u32 = match op {
+        Alu.Mov | Alu.Mvn => 0u32,
+        _ => rn(c),
+    }
+    let carry: u32 = (c.cpsr >> 29u32) & 1u32
+    let res: u32 = match op {
+        Alu.And | Alu.Tst => a & b,
+        Alu.Eor | Alu.Teq => a ^ b,
+        Alu.Orr => a | b,
+        Alu.Bic => a & ~b,
+        Alu.Mov => b,
+        Alu.Mvn => ~b,
+        Alu.Sub | Alu.Cmp => a - b,
+        Alu.Rsb => b - a,
+        Alu.Add | Alu.Cmn => a + b,
+        Alu.Adc => a + b + carry,
+        Alu.Sbc => a - b - (1u32 - carry),
+        Alu.Rsc => b - a - (1u32 - carry),
+    }
+    if flags {
+        let n: bool = (res >> 31u32) != 0u32
+        let z: bool = res == 0u32
+        match op {
+            Alu.Sub | Alu.Cmp => set_nzcv(mut c, n, z, carry_sub(a, b), ovf_sub(a, b)),
+            Alu.Rsb => set_nzcv(mut c, n, z, carry_sub(b, a), ovf_sub(b, a)),
+            Alu.Add | Alu.Cmn => set_nzcv(mut c, n, z, carry_add(a, b), ovf_add(a, b)),
+            Alu.Adc => set_nzcv(mut c, n, z, carry_add(a, b) || carry_add(a + b, carry), ovf_adc(a, b, carry)),
+            Alu.Sbc => {
+                let borrow: u32 = 1u32 - carry
+                set_nzcv(mut c, n, z, carry_sub(a, b) && carry_sub(a - b, borrow), ovf_sbc(a, b, borrow))
+            },
+            Alu.Rsc => {
+                let borrow: u32 = 1u32 - carry
+                set_nzcv(mut c, n, z, carry_sub(b, a) && carry_sub(b - a, borrow), ovf_sbc(b, a, borrow))
+            },
+            _ => set_nz(mut c, n, z),
+        }
+    }
+    match operand {
+        Operand.LslReg | Operand.LsrReg | Operand.AsrReg | Operand.RorReg => add_ci(num, mut c, sys, 1i32),
+        _ => add_c(num, mut c, sys),
+    }
+    if compare { return }
+    let rd: u32 = (c.cur >> 12u32) & 15u32
+    if rd != 15u32 {
+        c.r[rd.to_u64()] = res
+    } else if flags {
+        jump_to(num, mut c, mut sys, mut ar, res, true)
+    } else {
+        // writing PC does not interwork
+        jump_to(num, mut c, mut sys, mut ar, res & ~1u32, false)
+    }
+}

@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARM.cpp). Copyright 2016-2026 melonDS team.
+
+/// `run_cpu` runs one CPU's turn: from `lines.ts` to `lines.target`, or until it halts.
+///
+/// There are two loops for each CPU, from one body. The plain one runs when nothing
+/// watches. The other one, taken while hooks or tracing are on, looks up each instruction
+/// in the hook map and records it before it runs.
+namespace nds;
+
+/// Why `run_cpu` returned.
+pub enum Stop {
+    /// The turn is over, or the CPU halted.
+    TurnEnd,
+    /// The instruction at `pc` is next and has not run. `ran` is false when its condition
+    /// fails: it was fetched, and resuming will skip it. Call `run_cpu` again to resume.
+    Hook { pc: u32, ran: bool },
+}
+
+/// Runs the CPU, taking its lines from `sys.guest` and leaving them there.
+@inline(always)
+pub fn run_cpu(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> Stop {
+    let n: u64 = c.num.to_u64()
+    sys.host.hooks[n].stopped = false
+    take_lines(mut c, sys)
+    if sys.host.hooks[n].len == 0u32 && !sys.host.tracing {
+        if c.num == ARM9 { run_plain_9(mut c, mut sys, mut ar) } else { run_plain_7(mut c, mut sys, mut ar) }
+    } else {
+        if c.num == ARM9 { run_watched_9(mut c, mut sys, mut ar) } else { run_watched_7(mut c, mut sys, mut ar) }
+    }
+    give_lines(c, mut sys)
+    if sys.host.hooks[n].stopped {
+        Stop.Hook { pc: sys.host.hooks[n].stop_pc, ran: sys.host.hooks[n].stop_ran }
+    } else {
+        Stop.TurnEnd
+    }
+}
+
+/// The CPU's copies of its lines, from `sys`.
+fn take_lines(mut c: Cpu, sys: Sys) {
+    let n: u64 = c.num.to_u64()
+    c.ts = sys.guest.lines[n].ts
+    c.target = sys.guest.lines[n].target
+    c.halted = sys.guest.lines[n].halted
+    c.irq = sys.guest.lines[n].irq
+    // a debugger's jump between turns may have kicked
+    c.kicked = false
+}
+
+/// What the CPU itself changes goes back to `sys`.
+pub fn give_lines(c: Cpu, mut sys: Sys) {
+    let n: u64 = c.num.to_u64()
+    sys.guest.lines[n].ts = c.ts
+    sys.guest.lines[n].halted = c.halted
+}
+
+fn run_plain_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM9, false, mut c, mut sys, mut ar) }
+fn run_plain_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM7, false, mut c, mut sys, mut ar) }
+fn run_watched_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM9, true, mut c, mut sys, mut ar) }
+fn run_watched_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM7, true, mut c, mut sys, mut ar) }
+
+/// What both `Execute` functions do before their loop. False: the turn is over.
+fn enter(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    if c.halted == 0u32 { return true }
+    let n: u64 = num.to_u64()
+    if c.halted == 2u32 {
+        c.halted = 0u32
+    } else if sys.guest.lines[n].wake && (num != ARM9 || sys.guest.lines[n].ime) {
+        c.halted = 0u32
+        if sys.guest.lines[n].ime { take_irq(num, mut c, mut sys, mut ar) }
+    } else {
+        c.ts = c.target
+        return false
+    }
+    true
+}
+
+/// `ARMv5::Execute` and `ARMv4::Execute`. `num` and `watched` are constants in each caller.
+@overflow(wrap)
+@inline(always)
+fn run_loop(num: u32, watched: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    if !enter(num, mut c, mut sys, mut ar) { return }
+    let n: i32 = 0i32
+    while c.ts < c.target {
+        // a kick made here is undone if a hook stops before anything runs, so that it is
+        // made again on the way back in
+        let own: bool = watched && !c.kicked && (c.halted | c.irq) != 0u32
+        if (c.halted | c.irq) != 0u32 { kick(mut c) }
+        while true {
+            if (c.cpsr & FLAG_T) != 0u32 {
+                if watched && stops_before(num, c.r[15u64] - 2u32, c, mut sys) {
+                    if own { unkick(mut c) }
+                    return
+                }
+                c.r[15u64] += 2u32
+                c.cur = c.next0
+                c.next0 = c.next1
+                if num == ARM9 {
+                    if (c.r[15u64] & 2u32) != 0u32 {
+                        c.next1 >>= 16u32
+                        c.code_cycles = 0i32
+                    } else {
+                        let w: u32 = fetch9(mut c, mut sys, mut ar, c.r[15u64])
+                        c.next1 = w
+                    }
+                } else {
+                    let w: u32 = fetch7_16(mut c, mut sys, mut ar, c.r[15u64])
+                    c.next1 = w
+                }
+                if watched && sys.host.tracing { record(num, c, mut sys, c.r[15u64] - 4u32, c.cur & 0xFFFFu32, true) }
+                let index: u32 = (c.cur >> 6u32) & 0x3FFu32
+                if num == ARM9 { run_thumb_9(index, mut c, mut sys, mut ar) } else { run_thumb_7(index, mut c, mut sys, mut ar) }
+            } else {
+                if watched && stops_before(num, c.r[15u64] - 4u32, c, mut sys) {
+                    if own { unkick(mut c) }
+                    return
+                }
+                c.r[15u64] += 4u32
+                c.cur = c.next0
+                c.next0 = c.next1
+                if num == ARM9 {
+                    let w: u32 = fetch9(mut c, mut sys, mut ar, c.r[15u64])
+                    c.next1 = w
+                } else {
+                    let w: u32 = fetch7_32(mut c, mut sys, mut ar, c.r[15u64])
+                    c.next1 = w
+                }
+                if watched && sys.host.tracing { record(num, c, mut sys, c.r[15u64] - 8u32, c.cur, false) }
+                if (c.cur >> 28u32) == 14u32 || check_cond(c.cpsr, c.cur >> 28u32) {
+                    let index: u32 = ((c.cur >> 4u32) & 0xFu32) | ((c.cur >> 16u32) & 0xFF0u32)
+                    if num == ARM9 { run_arm_9(index, mut c, mut sys, mut ar) } else { run_arm_7(index, mut c, mut sys, mut ar) }
+                } else if num == ARM9 && (c.cur & 0xFE00_0000u32) == 0xFA00_0000u32 {
+                    a_blx_imm_9(mut c, mut sys, mut ar)
+                } else {
+                    add_c(num, mut c, sys)
+                }
+            }
+            sys.host.insns[num.to_u64()] += 1u64
+            n = c.cycles
+            c.ts += n.to_i64().to_u64()
+            c.cycles = 0i32
+            if c.ts >= c.target { break }
+        }
+        if c.kicked {
+            // the last instruction halted or raised something: take its cycles back and do
+            // what the reference does after it
+            unkick(mut c)
+            c.ts -= n.to_i64().to_u64()
+            c.cycles = n
+            if c.halted != 0u32 {
+                if c.halted == 1u32 && c.ts < c.target { c.ts = c.target }
+                break
+            }
+            if c.irq != 0u32 { take_irq(num, mut c, mut sys, mut ar) }
+            c.ts += c.cycles.to_i64().to_u64()
+            c.cycles = 0i32
+        }
+    }
+    if c.halted == 2u32 { c.halted = 0u32 }
+}
+
+/// Enters the interrupt handler. When the vector is outside RAM and BIOS its fetches are
+/// device reads, which kick; no instruction is running to be ended.
+fn take_irq(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    trigger_irq(num, mut c, mut sys, mut ar)
+    if c.kicked { unkick(mut c) }
+}
+
+@inline(always)
+fn unkick(mut c: Cpu) {
+    c.kicked = false
+    c.target = c.saved
+}

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The instruction trace, on while `sys.host.tracing` is: each CPU folds one record for
+/// every instruction into an XXH64 (seed 0), in the format of tools/refcore.
+namespace nds;
+
+const XX1: u64 = 0x9E37_79B1_85EB_CA87
+const XX2: u64 = 0xC2B2_AE3D_27D4_EB4F
+const XX3: u64 = 0x1656_67B1_9E37_79F9
+const XX4: u64 = 0x85EB_CA77_C2B2_AE63
+const XX5: u64 = 0x27D4_EB2F_1656_67C5
+
+/// The running hash of the records since the last `trace_reset`.
+@derive(Copy)
+pub struct TraceHash {
+    n: u64 = 0,          // records
+    index: u64 = 0,      // the next record's instruction number
+    h1: u64 = 0,
+    h2: u64 = 0,
+    h3: u64 = 0,
+    h4: u64 = 0,
+}
+
+@overflow(wrap)
+@inline(always)
+fn xx_round(acc: u64, input: u64) -> u64 {
+    (acc + input * XX2).rotate_left(31u64) * XX1
+}
+
+@overflow(wrap)
+fn xx_merge(h: u64, v: u64) -> u64 {
+    (h ^ xx_round(0u64, v)) * XX1 + XX4
+}
+
+@overflow(wrap)
+fn xx_avalanche(x: u64) -> u64 {
+    let h: u64 = x ^ (x >> 33u64)
+    h *= XX2
+    h ^= h >> 29u64
+    h *= XX3
+    h ^ (h >> 32u64)
+}
+
+@overflow(wrap)
+fn xx_fold(v1: u64, v2: u64, v3: u64, v4: u64) -> u64 {
+    let h: u64 = v1.rotate_left(1u64) + v2.rotate_left(7u64) + v3.rotate_left(12u64) + v4.rotate_left(18u64)
+    h = xx_merge(h, v1)
+    h = xx_merge(h, v2)
+    h = xx_merge(h, v3)
+    xx_merge(h, v4)
+}
+
+@overflow(wrap)
+pub fn xxh64(data: [u8]) -> u64 {
+    let len: u64 = data.len()
+    let at: u64 = 0u64
+    let h: u64 = XX5
+    if len >= 32u64 {
+        let v1: u64 = XX1 + XX2
+        let v2: u64 = XX2
+        let v3: u64 = 0u64
+        let v4: u64 = 0u64 - XX1
+        while at + 32u64 <= len {
+            v1 = xx_round(v1, std.bytes.load_u64_le(data, at))
+            v2 = xx_round(v2, std.bytes.load_u64_le(data, at + 8u64))
+            v3 = xx_round(v3, std.bytes.load_u64_le(data, at + 16u64))
+            v4 = xx_round(v4, std.bytes.load_u64_le(data, at + 24u64))
+            at += 32u64
+        }
+        h = xx_fold(v1, v2, v3, v4)
+    }
+    h += len
+    while at + 8u64 <= len {
+        h ^= xx_round(0u64, std.bytes.load_u64_le(data, at))
+        h = h.rotate_left(27u64) * XX1 + XX4
+        at += 8u64
+    }
+    if at + 4u64 <= len {
+        h ^= std.bytes.load_u32_le(data, at).to_u64() * XX1
+        h = h.rotate_left(23u64) * XX2 + XX3
+        at += 4u64
+    }
+    while at < len {
+        h ^= data[at].to_u64() * XX5
+        h = h.rotate_left(11u64) * XX1
+        at += 1u64
+    }
+    xx_avalanche(h)
+}
+
+/// Starts a new hash; the instruction numbering goes on.
+@overflow(wrap)
+pub fn trace_reset(mut t: TraceHash) {
+    t.n = 0u64
+    t.h1 = XX1 + XX2
+    t.h2 = XX2
+    t.h3 = 0u64
+    t.h4 = 0u64 - XX1
+}
+
+@inline(always)
+fn pair(lo: u32, hi: u32) -> u64 { lo.to_u64() | (hi.to_u64() << 32u64) }
+
+/// One 96-byte record: index, timestamp, pc, opcode, r0-r15, cpsr, CPU and Thumb.
+@overflow(wrap)
+@cold
+pub fn record(num: u32, c: Cpu, mut sys: Sys, pc: u32, opcode: u32, thumb: bool) {
+    let n: u64 = num.to_u64()
+    let t: TraceHash = sys.host.trace[n]
+    let cpu: u32 = if num == ARM9 { 9u32 } else { 7u32 }
+    let mode: u32 = if thumb { 0x100u32 } else { 0u32 }
+    let v1: u64 = xx_round(t.h1, t.index)
+    let v2: u64 = xx_round(t.h2, c.ts)
+    let v3: u64 = xx_round(t.h3, pair(pc, opcode))
+    let v4: u64 = xx_round(t.h4, pair(c.r[0u64], c.r[1u64]))
+    v1 = xx_round(v1, pair(c.r[2u64], c.r[3u64]))
+    v2 = xx_round(v2, pair(c.r[4u64], c.r[5u64]))
+    v3 = xx_round(v3, pair(c.r[6u64], c.r[7u64]))
+    v4 = xx_round(v4, pair(c.r[8u64], c.r[9u64]))
+    v1 = xx_round(v1, pair(c.r[10u64], c.r[11u64]))
+    v2 = xx_round(v2, pair(c.r[12u64], c.r[13u64]))
+    v3 = xx_round(v3, pair(c.r[14u64], c.r[15u64]))
+    v4 = xx_round(v4, pair(c.cpsr, cpu | mode))
+    sys.host.trace[n] = TraceHash { n: t.n + 1u64, index: t.index + 1u64, h1: v1, h2: v2, h3: v3, h4: v4 }
+}
+
+@overflow(wrap)
+pub fn trace_hash(t: TraceHash) -> u64 {
+    if t.n == 0u64 { return 0xEF46_DB37_51D8_E999u64 }
+    xx_avalanche(xx_fold(t.h1, t.h2, t.h3, t.h4) + t.n * 96u64)
+}

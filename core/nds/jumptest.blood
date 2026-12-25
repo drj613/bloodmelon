@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `jump9` and `jump7`, which read main RAM and WRAM directly and remember the last page
+/// found executable, against jumps that do neither: random targets from random places,
+/// across mapping and permission changes, some with a return from an exception.
+namespace nds;
+
+/// A CPU about to jump from `from`. Its direct code memory is the one of `code`, which can
+/// be another region when the PC got to `from` without a jump. With `saved`, it is in
+/// supervisor mode and `saved` is its SPSR.
+@overflow(wrap)
+fn jumper(num: u32, user: bool, sys: Sys, ar: Arena, from: u32, code: u32, thumb: bool, saved: u32) -> Cpu {
+    let c: Cpu = blank(num, user && saved == 0u32)
+    if saved != 0u32 {
+        c.cpsr = 0x13u32
+        c.r_svc[2u64] = saved
+    }
+    if thumb { c.cpsr |= FLAG_T }
+    c.r[15u64] = from
+    if num == ARM9 {
+        setup_code_mem(mut c, sys, code)
+        c.region_code_cycles = code_time9(ar, from)
+    }
+    c
+}
+
+@overflow(wrap)
+fn landed(c: Cpu, sys: Sys) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    for v in [c.r[15u64], c.r[14u64], c.next0, c.next1, c.cycles.to_u32(), c.code_cycles.to_u32(), c.cpsr,
+              sys.host.raised[c.num.to_u64()], c.region_code_cycles.to_u32(), c.code_kind, c.code_mask, c.code_base.to_u32(),
+              c.code_region] {
+        h = (h ^ v.to_u64()) * 0x100_0000_01B3u64
+    }
+    h
+}
+
+/// The target with bit 0 as `restore` makes it, CPSR restored.
+fn returning(mut c: Cpu, target: u32, restore: bool) -> u32 {
+    if !restore { return target }
+    restore_cpsr(mut c)
+    if (c.cpsr & FLAG_T) != 0u32 { target | 1u32 } else { target & ~1u32 }
+}
+
+/// `jump9` with every word read by `code_read32_9` and every page checked.
+@overflow(wrap)
+fn jump9_plain(mut c: Cpu, mut sys: Sys, mut ar: Arena, to: u32, restore: bool) {
+    let target: u32 = returning(mut c, to, restore)
+    let thumb: bool = (target & 1u32) != 0u32
+    let addr: u32 = target & (if thumb { ~1u32 } else { ~3u32 })
+    let oldregion: u32 = c.r[15u64] >> 24u32
+    c.region_code_cycles = code_time9(ar, target)
+    c.r[15u64] = addr + (if thumb { 2u32 } else { 4u32 })
+    if (addr >> 24u32) != oldregion { setup_code_mem(mut c, sys, addr) }
+    set_window(mut c, sys)
+    if !thumb {
+        c.next0 = code_read32_9(mut c, mut sys, mut ar, addr, true)
+        c.cycles += c.code_cycles
+        c.next1 = code_read32_9(mut c, mut sys, mut ar, addr + 4u32, false)
+        c.cycles += c.code_cycles
+        c.cpsr &= ~FLAG_T
+    } else {
+        if (addr & 2u32) != 0u32 {
+            c.next0 = code_read32_9(mut c, mut sys, mut ar, addr - 2u32, true) >> 16u32
+            c.cycles += c.code_cycles
+            c.next1 = code_read32_9(mut c, mut sys, mut ar, addr + 2u32, false)
+        } else {
+            let a: u32 = code_read32_9(mut c, mut sys, mut ar, addr, true)
+            c.next0 = a
+            c.next1 = a >> 16u32
+        }
+        c.cycles += c.code_cycles
+        c.cpsr |= FLAG_T
+    }
+    if (pu_bits(c, ar, addr) & PU_EXECUTE) == 0u8 { prefetch_abort(ARM9, mut c, mut sys, mut ar) }
+}
+
+/// `jump7` with every word read over the bus.
+@overflow(wrap)
+fn jump7_plain(mut c: Cpu, mut sys: Sys, mut ar: Arena, to: u32, restore: bool) {
+    let target: u32 = returning(mut c, to, restore)
+    let thumb: bool = (target & 1u32) != 0u32
+    let addr: u32 = target & (if thumb { ~1u32 } else { ~3u32 })
+    c.code_region = target >> 24u32
+    c.code_cycles = (target >> 15u32).to_i32()
+    c.r[15u64] = addr + (if thumb { 2u32 } else { 4u32 })
+    if thumb {
+        c.next0 = bus7_read16(mut c, mut sys, mut ar, addr)
+        c.next1 = bus7_read16(mut c, mut sys, mut ar, addr + 2u32)
+        c.cycles += t7(ar, c.code_cycles, 0u64) + t7(ar, c.code_cycles, 1u64)
+        c.cpsr |= FLAG_T
+    } else {
+        c.next0 = bus7_read32(mut c, mut sys, mut ar, addr)
+        c.next1 = bus7_read32(mut c, mut sys, mut ar, addr + 4u32)
+        c.cycles += t7(ar, c.code_cycles, 2u64) + t7(ar, c.code_cycles, 3u64)
+        c.cpsr &= ~FLAG_T
+    }
+    set_code7(mut sys, ar, c.code_cycles, thumb)
+}
+
+@overflow(wrap)
+fn jumptest(seed: u64, mut c9: Cpu, mut sys: Sys, mut ar: Arena, count: u64) -> u8 needs { std.sys.Stdio } {
+    let s: u64 = seed ^ 0x7777u64
+    let user: bool = false
+    let near: u32 = PROBE_PAGES[5]
+    let refused: u64 = 0u64
+    for i in 0u64..count {
+        let r: u32 = draw(mut s)
+        if r % 300u32 == 0u32 { disturb(mut c9, mut sys, mut ar, mut s) }
+        if r % 61u32 == 1u32 { near = PROBE_PAGES[((r >> 8u32) % 24u32).to_u64()] }
+        if r % 97u32 == 2u32 { user = !user }
+        let pick: u32 = draw(mut s)
+        let num: u32 = pick & 1u32
+        let u: bool = num == ARM9 && user
+        // often the last words of a cache line, and any alignment
+        let off: u32 = if (pick & 6u32) == 0u32 { 0x1Cu32 + ((pick >> 3u32) & 7u32) } else { (pick >> 3u32) & 0xFFFu32 }
+        let to: u32 = (if (pick & 0x8000u32) == 0u32 { near } else { PROBE_PAGES[((pick >> 16u32) % 24u32).to_u64()] }) + off
+        let from: u32 = if (pick & 0x20_0000u32) == 0u32 { near + 0x100u32 } else { PROBE_PAGES[((pick >> 24u32) % 24u32).to_u64()] }
+        let thumb: bool = (pick & 0x40_0000u32) != 0u32
+        let code: u32 = from
+        if r % 64u32 == 3u32 {
+            // across the end of ITCM or of the address space, still fetching from main RAM
+            let edge: u32 = if (pick & 8u32) == 0u32 { 0u32 } else { sys.derived.itcm_size }
+            to = edge - 8u32 + ((pick >> 4u32) & 15u32)
+            from = (to & 0xFF00_0000u32) | 0x100u32
+            code = 0x0200_0000u32
+        }
+        let back: bool = r % 8u32 == 5u32
+        let saved: u32 = if back { 0x10u32 | (draw(mut s) & 0x2Fu32) } else { 0u32 }
+        let a: Cpu = jumper(num, u, sys, ar, from, code, thumb, saved)
+        let b: Cpu = jumper(num, u, sys, ar, from, code, thumb, saved)
+        sys.host.raised = [0u32; 2]
+        if num == ARM9 { jump9(mut a, mut sys, mut ar, to, back) } else { jump7(mut a, mut sys, mut ar, to, back) }
+        let got: u64 = landed(a, sys)
+        sys.host.raised = [0u32; 2]
+        if num == ARM9 { jump9_plain(mut b, mut sys, mut ar, to, back) } else { jump7_plain(mut b, mut sys, mut ar, to, back) }
+        if (sys.host.raised[num.to_u64()] & RAISED_PREFETCH_ABORT) != 0u32 { refused += 1u64 }
+        if got != landed(b, sys) {
+            std.sys.Stdio.eprintln("jumptest: seed $seed differs at $i: cpu $num from $from to $to user $u")
+            return 1u8
+        }
+    }
+    std.sys.Stdio.eprintln("jumptest: seed $seed: $count jumps, $refused refused, all agree")
+    0u8
+}
+

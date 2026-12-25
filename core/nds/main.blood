@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The command line. See ../README.md.
+namespace nds;
+
+shareable extern service Os {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service Addr {
+    @c_symbol("core_enter") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service Call {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+/// The arena is too large for a stack, so it is mapped and passed in here by address.
+@c_fn("core_enter")
+fn core_enter(mut ar: Arena) -> u32 {
+    provide { std.sys.Host, Perf } {
+        dispatch(mut ar).to_u32()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, Addr, Call } {
+            start()
+        }
+    }
+}
+
+fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
+    // private anonymous memory, zeroed, read and write
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+    if at <= 0i64 {
+        std.sys.Stdio.eprintln("nds: cannot map the arena")
+        return 1u8
+    }
+    Call.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
+}
+
+const USAGE: str = "usage: nds replay STATE LOG FRAMES BIOSDIR [OPTION...]
+       nds bench  STATE LOG FRAMES BIOSDIR [OPTION...]
+       nds vectors FILE
+       nds smc FILE
+       nds hooksmc FILE
+       nds tlbtest SEED OPS
+       nds putest SEED N
+options:
+  --no-check       replay the log without comparing each access with it
+  --no-trace       replay without the instruction trace; its columns then count nothing
+  --hooks FILE     hook the addresses in FILE, lines of `x CPU HEXADDR`
+  --print-hits     print the registers at every stop on stderr
+  --churn SEED     add and remove hooks at every stop
+  --rederive N     rebuild all derived state after about one turn in N"
+
+/// A decimal argument, or nothing and a message.
+fn number(a: str) -> Option<u64> needs { std.sys.Stdio } {
+    try { Option.Some(std.num.parse_u64(a.clone())?) } catch {
+        e => {
+            std.sys.Stdio.eprintln("nds: not a number: $a")
+            Option.None
+        },
+    }
+}
+
+fn dispatch(mut ar: Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Perf } {
+    let args: Vec<str> = std.os.args()
+    let n: u64 = args.len()
+    if n == 0u64 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2u8
+    }
+    let command: str = args[0u64].clone()
+    if n == 3u64 && (command == "tlbtest" || command == "putest") {
+        let Option.Some(seed) = number(args[1u64].clone()) else { return 2u8 }
+        let Option.Some(count) = number(args[2u64].clone()) else { return 2u8 }
+        if command == "tlbtest" { return tlbtest(seed, count, mut ar) }
+        return putest(seed, count, mut ar)
+    }
+    try {
+        if n == 2u64 && command == "vectors" {
+            run_vectors(args[1u64].clone(), mut ar)?
+        } else if n == 2u64 && (command == "smc" || command == "hooksmc") {
+            run_smc(args[1u64].clone(), command == "hooksmc", mut ar)?
+        } else if n >= 5u64 && (command == "replay" || command == "bench") {
+            let Option.Some(o) = parse_options(args.view_of()) else { return 2u8 }
+            if command == "replay" { replay(o, mut ar)? } else { bench(o, mut ar)? }
+        } else {
+            std.sys.Stdio.eprintln(USAGE)
+            2u8
+        }
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("nds: cannot open $path: $kind")
+            1u8
+        },
+    }
+}

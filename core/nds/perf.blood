@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Hardware counters of this process, user space only (`perf_event_open`).
+namespace nds;
+
+extern service Perf {
+    fn open(nr: i64, @ptr attr: [u64], pid: i32, cpu: i32, group: i32, flags: u64) -> i64 = "syscall";
+    fn read(fd: i32, @ptr mut to: [u64], n: u64) -> i64 = "read";
+}
+
+pub const EV_CYCLES: u64 = 0
+pub const EV_INSTRUCTIONS: u64 = 1
+pub const EV_BRANCH_MISSES: u64 = 5
+
+/// A counter that runs from now on, or -1.
+fn open_counter(event: u64) -> i64 needs { Perf } {
+    let attr: [u64; 16] = [0u64; 16]
+    attr[0u64] = 128u64 << 32u64               // type: hardware; size: 128
+    attr[1u64] = event
+    attr[5u64] = (1u64 << 5u64) | (1u64 << 6u64)   // not the kernel, not the hypervisor
+    Perf.open(298, attr, 0, -1, -1, 0u64)
+}
+
+fn counter(fd: i64) -> u64 needs { Perf } {
+    let to: [u64; 1] = [0u64; 1]
+    if fd < 0 || Perf.read(fd.to_i32(), mut to, 8u64) != 8 { return 0u64 }
+    to[0u64]
+}
+

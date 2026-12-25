@@ -1,0 +1,4100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written by gen.py from melonDS's ARM_InstrTable.h. Do not edit.
+// Copyright 2016-2026 melonDS team.
+
+namespace nds;
+
+@overflow(wrap)
+pub fn a_adc_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Adc, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_adc_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Adc, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Add, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_add_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Add, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.And, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_and_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.And, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_b_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_b(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_b_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_b(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Bic, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bic_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Bic, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_bl(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_bl(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_blx_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_blx_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_blx_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_blx_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bx_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_bx(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_bx_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_bx(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_clz_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_clz(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_clz_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_clz(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmn, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmn_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmn, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Cmp, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_cmp_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Cmp, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Eor, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_eor_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Eor, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_ldm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_ldm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_post_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrb, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrb_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrb, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrd, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrd, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrd, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrd, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_post_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrd, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_post_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrd, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrd, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrd_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrd, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrh, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrh, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrh, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrh, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_post_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrh, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_post_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrh, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrh, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrh_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrh, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsb, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsb, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsb, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsb, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_post_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsb, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_post_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsb, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsb, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsb_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsb, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsh, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsh, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsh, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsh, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_post_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsh, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_post_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsh, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldrsh, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldrsh_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldrsh, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_post_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Ldr, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_ldr_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Ldr, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mcr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mcr(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mcr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mcr(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mla_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mla(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mla_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mla(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mov, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mov_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mov, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mrc_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mrc(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mrc_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mrc(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mrs_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mrs(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mrs_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mrs(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_msr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_msr_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_msr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_msr_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_msr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_msr_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_msr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_msr_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mul_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mul(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mul_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_mul(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Mvn, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_mvn_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Mvn, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Orr, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_orr_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Orr, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qadd_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qadd(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qadd_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qadd(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qdadd_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qdadd(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qdadd_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qdadd(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qdsub_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qdsub(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qdsub_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qdsub(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qsub_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qsub(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_qsub_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_qsub(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsb, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsb_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsb, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Rsc, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_rsc_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Rsc, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sbc, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sbc_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sbc, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlal_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlal(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlal_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlal(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlalxy_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlalxy(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlalxy_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlalxy(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlawy_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlawy(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlawy_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlawy(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlaxy_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlaxy(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smlaxy_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smlaxy(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smull_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smull(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smull_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smull(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smulwy_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smulwy(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smulwy_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smulwy(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smulxy_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smulxy(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_smulxy_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_smulxy(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_stm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_stm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_stm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_stm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_post_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strb, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strb_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strb, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strd, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strd, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strd, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strd, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_post_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strd, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_post_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strd, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strd, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strd_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strd, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strh, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strh, Offset.Imm8, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strh, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strh, Offset.Imm8, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_post_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strh, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_post_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strh, Offset.Reg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Strh, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_strh_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Strh, Offset.Reg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.Imm12, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.Imm12, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_post_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_asr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_asr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_lsl_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_lsl_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_lsr_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_lsr_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_ror_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM9, Transfer.Str, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_str_reg_ror_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    single(ARM7, Transfer.Str, Offset.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.Imm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.AsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.AsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_asr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LslImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LslReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsl_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LsrImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LsrReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_lsr_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.RorImm, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_imm_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_imm_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.RorReg, false, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_reg_s_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Sub, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_sub_reg_ror_reg_s_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Sub, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_svc_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_svc(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_svc_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_svc(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_swp_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_swp(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_swp_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_swp(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_swpb_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_swpb(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_swpb_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_swpb(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Teq, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_teq_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Teq, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.Imm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.AsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.AsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.LslImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.LslReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.LsrImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.LsrReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_ror_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_ror_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.RorImm, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM9, Alu.Tst, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_tst_reg_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    alu(ARM7, Alu.Tst, Operand.RorReg, true, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_umlal_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_umlal(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_umlal_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_umlal(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_umull_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_umull(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_umull_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_umull(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_unk_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_unk(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_unk_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_unk(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_adc_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_adc_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_adc_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_adc_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_hireg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_hireg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_hireg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_hireg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_imm__9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_imm_(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_imm__7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_imm_(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_pcrel_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_pcrel(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_pcrel_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_pcrel(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_reg__9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_reg_(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_reg__7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_reg_(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_sp_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_sp(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_sp_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_sp(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_sprel_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_sprel(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_add_sprel_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_add_sprel(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_and_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_and_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_and_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_and_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_asr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_asr_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_asr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_asr_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_asr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_asr_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_asr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_asr_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_b_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_b(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_b_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_b(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bcond_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bcond(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bcond_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bcond(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bic_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bic_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bic_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bic_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_blx_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_blx_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_blx_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_blx_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bl_long_1_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bl_long_1(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bl_long_1_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bl_long_1(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bl_long_2_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bl_long_2(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bl_long_2_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bl_long_2(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bx_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bx(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_bx_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_bx(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmn_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmn_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmn_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmn_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmp_hireg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmp_hireg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmp_hireg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmp_hireg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmp_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmp_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmp_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmp_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmp_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmp_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_cmp_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_cmp_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_eor_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_eor_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_eor_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_eor_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldmia_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldmia(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldmia_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldmia(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrb_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrb_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrb_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrb_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrb_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrb_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrb_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrb_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrh_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrh_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrh_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrh_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrh_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrh_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrh_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrh_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrsb_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrsb_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrsb_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrsb_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrsh_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrsh_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldrsh_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldrsh_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_pcrel_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_pcrel(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_pcrel_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_pcrel(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_sprel_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_sprel(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ldr_sprel_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ldr_sprel(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsl_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsl_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsl_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsl_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsl_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsl_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsl_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsl_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsr_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsr_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsr_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsr_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsr_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_lsr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_lsr_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mov_hireg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mov_hireg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mov_hireg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mov_hireg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mov_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mov_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mov_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mov_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mul_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mul_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mul_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mul_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mvn_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mvn_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_mvn_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_mvn_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_neg_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_neg_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_neg_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_neg_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_orr_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_orr_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_orr_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_orr_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_pop_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_pop(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_pop_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_pop(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_push_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_push(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_push_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_push(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ror_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ror_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_ror_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_ror_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sbc_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sbc_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sbc_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sbc_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_stmia_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_stmia(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_stmia_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_stmia(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strb_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strb_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strb_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strb_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strb_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strb_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strb_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strb_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strh_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strh_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strh_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strh_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strh_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strh_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_strh_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_strh_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_str_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_str_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_str_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_str_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_str_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_str_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_str_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_str_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_str_sprel_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_str_sprel(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_str_sprel_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_str_sprel(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sub_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sub_imm(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sub_imm_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sub_imm(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sub_imm__9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sub_imm_(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sub_imm__7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sub_imm_(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sub_reg__9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sub_reg_(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_sub_reg__7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_sub_reg_(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_svc_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_svc(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_svc_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_svc(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_tst_reg_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_tst_reg(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_tst_reg_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_tst_reg(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_unk_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_unk(ARM9, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn t_unk_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    t_unk(ARM7, mut c, mut sys, mut ar)
+}
+
+@overflow(wrap)
+pub fn a_blx_imm_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    a_blx_imm(ARM9, mut c, mut sys, mut ar)
+}

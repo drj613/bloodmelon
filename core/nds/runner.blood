@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `replay` and `bench`: a savestate, a log of the reference running on from it, and the
+/// BIOS images it used (bios9.bin, bios7.bin).
+namespace nds;
+
+pub struct Options {
+    state: str,
+    log: str,
+    frames: u64,
+    bios: str,
+    check: bool = true,
+    trace: bool = true,
+    hooks: str = "",
+    print_hits: bool = false,
+    churn: u64 = 0,
+    rederive: u64 = 0,
+}
+
+/// `args` from the command on. Nothing, with a message printed, when they do not parse.
+pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
+    let Option.Some(frames) = number(args[3u64].clone()) else { return Option.None }
+    let o: Options = Options { state: args[1u64].clone(), log: args[2u64].clone(), frames: frames, bios: args[4u64].clone() }
+    let i: u64 = 5u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--no-check" { o.check = false }
+        else if a == "--no-trace" { o.trace = false }
+        else if a == "--print-hits" { o.print_hits = true }
+        else if (a == "--hooks" || a == "--churn" || a == "--rederive") && i + 1u64 < args.len() {
+            i += 1u64
+            if a == "--hooks" {
+                o.hooks = args[i].clone()
+            } else {
+                let Option.Some(v) = number(args[i].clone()) else { return Option.None }
+                if a == "--churn" { o.churn = v } else { o.rederive = v }
+            }
+        } else {
+            std.sys.Stdio.eprintln("nds: unknown option or missing value: $a")
+            return Option.None
+        }
+        i += 1u64
+    }
+    Option.Some(o)
+}
+
+const GZIP_LIMIT: u64 = 0x1000_0000
+
+/// A savestate's bytes, gzipped or not.
+fn read_state(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path.clone())?
+    if raw.len() < 2u64 || raw[0u64] != 0x1Fu8 || raw[1u64] != 0x8Bu8 { return Option.Some(raw) }
+    try {
+        Option.Some(std.compress.gzip.decompress(raw, GZIP_LIMIT)?)
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("nds: cannot decompress $path: $e")
+            Option.None
+        },
+    }
+}
+
+fn read_bios(path: str, mut into: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path.clone())?
+    if raw.len() != into.len() {
+        std.sys.Stdio.eprintln("nds: $path is ${raw.len()} bytes, not ${into.len()}")
+        return false
+    }
+    std.slice.copy_bytes(mut into, raw.view_of())
+    true
+}
+
+fn load_error_text(e: LoadError) -> str {
+    match e {
+        LoadError.NotAState => "not a melonDS savestate",
+        LoadError.Version { found } => "savestate version $found; only version 14 loads",
+        LoadError.Section { tag, len } => "section $tag is absent or shorter than $len bytes",
+    }
+}
+
+/// `--hooks FILE`: one hook a line, `x CPU HEXADDR`.
+fn load_hooks(path: str, mut sys: Sys) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path.clone())?
+    let text: str = std.text.from_utf8_lossy(raw.view_of())
+    let line: u64 = 0u64
+    for l in text.split("\n") {
+        line += 1u64
+        let words: Vec<str> = std.text.split_whitespace(l)
+        if words.len() == 0u64 { continue }
+        let whole: bool = words.len() == 3u64 && words[0u64] == "x"
+        let cpu: str = if whole { words[1u64].clone() } else { "" }
+        let addr: u64 = if whole {
+            try { std.num.parse_u64_radix(words[2u64].clone(), 16u8)? } catch { e => 0x1_0000_0000u64 }
+        } else {
+            0x1_0000_0000u64
+        }
+        if (cpu != "9" && cpu != "7") || addr > 0xFFFF_FFFFu64 {
+            std.sys.Stdio.eprintln("nds: $path line $line: expected `x 9 HEXADDR` or `x 7 HEXADDR`")
+            return false
+        }
+        let n: u64 = if cpu == "9" { 0u64 } else { 1u64 }
+        if !add_hook(mut sys.host.hooks[n], addr.to_u32()) {
+            std.sys.Stdio.eprintln("nds: $path line $line: a CPU holds at most $MAX_HOOKS hooks")
+            return false
+        }
+    }
+    true
+}
+
+/// Fills the console from the files and leaves the log at its first record. False, with a
+/// message printed, when a file is not what it should be.
+fn setup(o: Options, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return false }
+    if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return false }
+    let Option.Some(state) = read_state(o.state.clone())? else { return false }
+    match load_state(state.view_of(), mut c9, mut c7, mut sys, mut ar) {
+        Option.Some(e) => {
+            std.sys.Stdio.eprintln("nds: ${o.state}: ${load_error_text(e)}")
+            return false
+        },
+        Option.None => {},
+    }
+    let raw: Vec<u8> = std.sys.Fs.read(o.log.clone())?
+    if !log_open(mut sys.host.log, move raw) {
+        std.sys.Stdio.eprintln("nds: ${o.log} is not a log of tools/refcore")
+        return false
+    }
+    sys.host.trace[0u64].index = log_trace_index(sys.host.log, ARM9)
+    sys.host.trace[1u64].index = log_trace_index(sys.host.log, ARM7)
+    sys.host.log.check = o.check
+    sys.host.rederive_every = o.rederive
+    if o.hooks != "" && !(load_hooks(o.hooks.clone(), mut sys)?) { return false }
+    true
+}
+
+fn report_failure(log: IoLog, frame: u64) needs { std.sys.Stdio } {
+    let at: u64 = (log.pos - LOG_HEADER) / REC
+    std.sys.Stdio.eprintln("nds: diverged at record $at (frame $frame): ${fail_name(log.fail)}: log ${log.fail_expected}, core ${log.fail_got}")
+}
+
+fn push_hex(mut out: std.bytes.Bytes, v: u64, digits: u32, letter: u8) {
+    let k: u32 = digits
+    while k > 0u32 {
+        k -= 1u32
+        let d: u8 = ((v >> (k * 4u32).to_u64()) & 0xFu64).to_u8()
+        out.push_byte(if d < 10u8 { 48u8 + d } else { letter + d - 10u8 })
+    }
+}
+
+/// A tab and a register as `%08X`.
+fn push_word(mut out: std.bytes.Bytes, v: u32) {
+    out.push_str("\t")
+    push_hex(mut out, v.to_u64(), 8u32, 65u8)
+}
+
+/// A tab and a hash as `%016x`.
+fn push_digest(mut out: std.bytes.Bytes, v: u64) {
+    out.push_str("\t")
+    push_hex(mut out, v, 16u32, 97u8)
+}
+
+/// R15, CPSR, the hash of R0-R15 and CPSR, the hash of the banked registers.
+fn push_cpu(mut out: std.bytes.Bytes, c: Cpu) {
+    let regs: [u8; 68] = [0u8; 68]
+    for i in 0u64..16u64 { std.bytes.store_u32_le_slice(mut regs, i * 4u64, c.r[i]) }
+    std.bytes.store_u32_le_slice(mut regs, 64u64, c.cpsr)
+    let bank: [u8; 80] = [0u8; 80]
+    for i in 0u64..8u64 { std.bytes.store_u32_le_slice(mut bank, i * 4u64, c.r_fiq[i]) }
+    for i in 0u64..3u64 {
+        std.bytes.store_u32_le_slice(mut bank, 32u64 + i * 4u64, c.r_svc[i])
+        std.bytes.store_u32_le_slice(mut bank, 44u64 + i * 4u64, c.r_abt[i])
+        std.bytes.store_u32_le_slice(mut bank, 56u64 + i * 4u64, c.r_irq[i])
+        std.bytes.store_u32_le_slice(mut bank, 68u64 + i * 4u64, c.r_und[i])
+    }
+    push_word(mut out, c.r[15u64])
+    push_word(mut out, c.cpsr)
+    push_digest(mut out, xxh64(regs))
+    push_digest(mut out, xxh64(bank))
+}
+
+fn push_ram(mut out: std.bytes.Bytes, ar: Arena) {
+    push_digest(mut out, xxh64(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN]))
+    push_digest(mut out, xxh64(ar.b[SWRAM..SWRAM + SWRAM_LEN]))
+    push_digest(mut out, xxh64(ar.b[WRAM7..WRAM7 + WRAM7_LEN]))
+    push_digest(mut out, xxh64(ar.b[ITCM..ITCM + ITCM_LEN]))
+    push_digest(mut out, xxh64(ar.b[DTCM..DTCM + DTCM_LEN]))
+}
+
+fn push_trace(mut out: std.bytes.Bytes, t: TraceHash) {
+    out.push_str("\t${t.n}")
+    push_digest(mut out, trace_hash(t))
+}
+
+const HEADER: str = "# oracle-replay v1\nframe\tarm9_r15\tarm9_cpsr\tarm9_regs\tarm9_bank\tarm7_r15\tarm7_cpsr\tarm7_regs\tarm7_bank\tmainram\tswram\twram7\titcm\tdtcm\tarm9_insns_n\tarm9_insns\tarm7_insns_n\tarm7_insns\n"
+
+/// Replays and prints the same lines as `refcore replay`.
+pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    let sys: Sys = Sys.new()
+    if !(setup(o, mut c9, mut c7, mut sys, mut ar)?) { return 1u8 }
+    sys.host.tracing = o.trace
+    let actions: StopActions = StopActions { print: o.print_hits }
+    if o.churn != 0u64 { actions.churn = [o.churn, o.churn + 1u64] }
+
+    let first: u64 = log_first_frame(sys.host.log)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(HEADER)
+    let done: u64 = 0u64
+    let status: u8 = 0u8
+    while done < o.frames && log_has(sys.host.log) {
+        let frame: u64 = first + done
+        trace_reset(mut sys.host.trace[0u64])
+        trace_reset(mut sys.host.trace[1u64])
+        if !run_frame(mut actions, mut c9, mut c7, mut sys, mut ar, frame) {
+            report_failure(sys.host.log, frame)
+            status = 4u8
+            break
+        }
+        out.push_str("$frame")
+        push_cpu(mut out, c9)
+        push_cpu(mut out, c7)
+        push_ram(mut out, ar)
+        push_trace(mut out, sys.host.trace[0u64])
+        push_trace(mut out, sys.host.trace[1u64])
+        out.push_str("\n")
+        done += 1u64
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    if status == 0u8 && done < o.frames {
+        std.sys.Stdio.eprintln("nds: ${o.log} holds $done frames, ${o.frames} asked for")
+        status = 3u8
+    }
+    status
+}
+
+/// Runs the frames without the trace, between hardware counter reads, and prints one line
+/// of totals.
+pub fn bench(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio, Perf } fails { std.sys.IoError } {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    let sys: Sys = Sys.new()
+    if !(setup(o, mut c9, mut c7, mut sys, mut ar)?) { return 1u8 }
+    let actions: StopActions = StopActions {}
+    let first: u64 = log_first_frame(sys.host.log)
+
+    let instr: i64 = open_counter(EV_INSTRUCTIONS)
+    let cycles: i64 = open_counter(EV_CYCLES)
+    let misses: i64 = open_counter(EV_BRANCH_MISSES)
+    let i0: u64 = counter(instr)
+    let c0: u64 = counter(cycles)
+    let b0: u64 = counter(misses)
+    let done: u64 = 0u64
+    while done < o.frames && log_has(sys.host.log) {
+        if !run_frame(mut actions, mut c9, mut c7, mut sys, mut ar, first + done) {
+            report_failure(sys.host.log, first + done)
+            return 4u8
+        }
+        done += 1u64
+    }
+    let i1: u64 = counter(instr)
+    let c1: u64 = counter(cycles)
+    let b1: u64 = counter(misses)
+    std.sys.Stdio.write_out("frames=$done arm9=${sys.host.insns[0u64]} arm7=${sys.host.insns[1u64]} instr=${i1 - i0} cycles=${c1 - c0} brmiss=${b1 - b0}\n")?
+    0u8
+}

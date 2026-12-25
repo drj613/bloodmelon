@@ -1,0 +1,1861 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Written by gen.py from melonDS's ARM_InstrTable.h. Do not edit.
+// Copyright 2016-2026 melonDS team.
+
+namespace nds;
+
+@inline(always)
+pub fn run_arm_9(index: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    match index & 4095u32 {
+        0u32 | 8u32 => a_and_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        1u32 => a_and_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        2u32 | 10u32 => a_and_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        3u32 => a_and_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        4u32 | 12u32 => a_and_reg_asr_imm_9(mut c, mut sys, mut ar),
+        5u32 => a_and_reg_asr_reg_9(mut c, mut sys, mut ar),
+        6u32 | 14u32 => a_and_reg_ror_imm_9(mut c, mut sys, mut ar),
+        7u32 => a_and_reg_ror_reg_9(mut c, mut sys, mut ar),
+        9u32 | 25u32 => a_mul_9(mut c, mut sys, mut ar),
+        11u32 | 139u32 => a_strh_post_reg_9(mut c, mut sys, mut ar),
+        13u32 | 141u32 => a_ldrd_post_reg_9(mut c, mut sys, mut ar),
+        15u32 | 143u32 => a_strd_post_reg_9(mut c, mut sys, mut ar),
+        16u32 | 24u32 => a_and_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        17u32 => a_and_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        18u32 | 26u32 => a_and_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        19u32 => a_and_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        20u32 | 28u32 => a_and_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        21u32 => a_and_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        22u32 | 30u32 => a_and_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        23u32 => a_and_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        27u32 | 155u32 => a_ldrh_post_reg_9(mut c, mut sys, mut ar),
+        29u32 | 157u32 => a_ldrsb_post_reg_9(mut c, mut sys, mut ar),
+        31u32 | 159u32 => a_ldrsh_post_reg_9(mut c, mut sys, mut ar),
+        32u32 | 40u32 => a_eor_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        33u32 => a_eor_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        34u32 | 42u32 => a_eor_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        35u32 => a_eor_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        36u32 | 44u32 => a_eor_reg_asr_imm_9(mut c, mut sys, mut ar),
+        37u32 => a_eor_reg_asr_reg_9(mut c, mut sys, mut ar),
+        38u32 | 46u32 => a_eor_reg_ror_imm_9(mut c, mut sys, mut ar),
+        39u32 => a_eor_reg_ror_reg_9(mut c, mut sys, mut ar),
+        41u32 | 57u32 => a_mla_9(mut c, mut sys, mut ar),
+        43u32 | 45u32 | 47u32 | 59u32 | 61u32 | 63u32 | 73u32 | 89u32 | 105u32 | 107u32 | 109u32 |
+        111u32 | 121u32 | 123u32 | 125u32 | 127u32 | 171u32 | 173u32 | 175u32 | 187u32 | 189u32 |
+        191u32 | 235u32 | 237u32 | 239u32 | 251u32 | 253u32 | 255u32 | 257u32 | 258u32 | 259u32 |
+        260u32 | 262u32 | 263u32 | 281u32 | 290u32 | 292u32 | 294u32 | 295u32 | 297u32 | 313u32 |
+        321u32 | 322u32 | 323u32 | 324u32 | 326u32 | 327u32 | 345u32 | 354u32 | 355u32 | 356u32 |
+        358u32 | 359u32 | 361u32 | 377u32 | 393u32 | 409u32 | 425u32 | 441u32 | 457u32 | 473u32 |
+        489u32 | 505u32 | 768u32 | 769u32 | 770u32 | 771u32 | 772u32 | 773u32 | 774u32 | 775u32 |
+        776u32 | 777u32 | 778u32 | 779u32 | 780u32 | 781u32 | 782u32 | 783u32 | 832u32 | 833u32 |
+        834u32 | 835u32 | 836u32 | 837u32 | 838u32 | 839u32 | 840u32 | 841u32 | 842u32 | 843u32 |
+        844u32 | 845u32 | 846u32 | 847u32 | 1537u32 | 1539u32 | 1541u32 | 1543u32 | 1545u32 |
+        1547u32 | 1549u32 | 1551u32 | 1553u32 | 1555u32 | 1557u32 | 1559u32 | 1561u32 | 1563u32 |
+        1565u32 | 1567u32 | 1569u32 | 1571u32 | 1573u32 | 1575u32 | 1577u32 | 1579u32 | 1581u32 |
+        1583u32 | 1585u32 | 1587u32 | 1589u32 | 1591u32 | 1593u32 | 1595u32 | 1597u32 | 1599u32 |
+        1601u32 | 1603u32 | 1605u32 | 1607u32 | 1609u32 | 1611u32 | 1613u32 | 1615u32 | 1617u32 |
+        1619u32 | 1621u32 | 1623u32 | 1625u32 | 1627u32 | 1629u32 | 1631u32 | 1633u32 | 1635u32 |
+        1637u32 | 1639u32 | 1641u32 | 1643u32 | 1645u32 | 1647u32 | 1649u32 | 1651u32 | 1653u32 |
+        1655u32 | 1657u32 | 1659u32 | 1661u32 | 1663u32 | 1665u32 | 1667u32 | 1669u32 | 1671u32 |
+        1673u32 | 1675u32 | 1677u32 | 1679u32 | 1681u32 | 1683u32 | 1685u32 | 1687u32 | 1689u32 |
+        1691u32 | 1693u32 | 1695u32 | 1697u32 | 1699u32 | 1701u32 | 1703u32 | 1705u32 | 1707u32 |
+        1709u32 | 1711u32 | 1713u32 | 1715u32 | 1717u32 | 1719u32 | 1721u32 | 1723u32 | 1725u32 |
+        1727u32 | 1729u32 | 1731u32 | 1733u32 | 1735u32 | 1737u32 | 1739u32 | 1741u32 | 1743u32 |
+        1745u32 | 1747u32 | 1749u32 | 1751u32 | 1753u32 | 1755u32 | 1757u32 | 1759u32 | 1761u32 |
+        1763u32 | 1765u32 | 1767u32 | 1769u32 | 1771u32 | 1773u32 | 1775u32 | 1777u32 | 1779u32 |
+        1781u32 | 1783u32 | 1785u32 | 1787u32 | 1789u32 | 1791u32 | 1793u32 | 1795u32 | 1797u32 |
+        1799u32 | 1801u32 | 1803u32 | 1805u32 | 1807u32 | 1809u32 | 1811u32 | 1813u32 | 1815u32 |
+        1817u32 | 1819u32 | 1821u32 | 1823u32 | 1825u32 | 1827u32 | 1829u32 | 1831u32 | 1833u32 |
+        1835u32 | 1837u32 | 1839u32 | 1841u32 | 1843u32 | 1845u32 | 1847u32 | 1849u32 | 1851u32 |
+        1853u32 | 1855u32 | 1857u32 | 1859u32 | 1861u32 | 1863u32 | 1865u32 | 1867u32 | 1869u32 |
+        1871u32 | 1873u32 | 1875u32 | 1877u32 | 1879u32 | 1881u32 | 1883u32 | 1885u32 | 1887u32 |
+        1889u32 | 1891u32 | 1893u32 | 1895u32 | 1897u32 | 1899u32 | 1901u32 | 1903u32 | 1905u32 |
+        1907u32 | 1909u32 | 1911u32 | 1913u32 | 1915u32 | 1917u32 | 1919u32 | 1921u32 | 1923u32 |
+        1925u32 | 1927u32 | 1929u32 | 1931u32 | 1933u32 | 1935u32 | 1937u32 | 1939u32 | 1941u32 |
+        1943u32 | 1945u32 | 1947u32 | 1949u32 | 1951u32 | 1953u32 | 1955u32 | 1957u32 | 1959u32 |
+        1961u32 | 1963u32 | 1965u32 | 1967u32 | 1969u32 | 1971u32 | 1973u32 | 1975u32 | 1977u32 |
+        1979u32 | 1981u32 | 1983u32 | 1985u32 | 1987u32 | 1989u32 | 1991u32 | 1993u32 | 1995u32 |
+        1997u32 | 1999u32 | 2001u32 | 2003u32 | 2005u32 | 2007u32 | 2009u32 | 2011u32 | 2013u32 |
+        2015u32 | 2017u32 | 2019u32 | 2021u32 | 2023u32 | 2025u32 | 2027u32 | 2029u32 | 2031u32 |
+        2033u32 | 2035u32 | 2037u32 | 2039u32 | 2041u32 | 2043u32 | 2045u32 | 2047u32 | 3072u32 |
+        3073u32 | 3074u32 | 3075u32 | 3076u32 | 3077u32 | 3078u32 | 3079u32 | 3080u32 | 3081u32 |
+        3082u32 | 3083u32 | 3084u32 | 3085u32 | 3086u32 | 3087u32 | 3088u32 | 3089u32 | 3090u32 |
+        3091u32 | 3092u32 | 3093u32 | 3094u32 | 3095u32 | 3096u32 | 3097u32 | 3098u32 | 3099u32 |
+        3100u32 | 3101u32 | 3102u32 | 3103u32 | 3104u32 | 3105u32 | 3106u32 | 3107u32 | 3108u32 |
+        3109u32 | 3110u32 | 3111u32 | 3112u32 | 3113u32 | 3114u32 | 3115u32 | 3116u32 | 3117u32 |
+        3118u32 | 3119u32 | 3120u32 | 3121u32 | 3122u32 | 3123u32 | 3124u32 | 3125u32 | 3126u32 |
+        3127u32 | 3128u32 | 3129u32 | 3130u32 | 3131u32 | 3132u32 | 3133u32 | 3134u32 | 3135u32 |
+        3136u32 | 3137u32 | 3138u32 | 3139u32 | 3140u32 | 3141u32 | 3142u32 | 3143u32 | 3144u32 |
+        3145u32 | 3146u32 | 3147u32 | 3148u32 | 3149u32 | 3150u32 | 3151u32 | 3152u32 | 3153u32 |
+        3154u32 | 3155u32 | 3156u32 | 3157u32 | 3158u32 | 3159u32 | 3160u32 | 3161u32 | 3162u32 |
+        3163u32 | 3164u32 | 3165u32 | 3166u32 | 3167u32 | 3168u32 | 3169u32 | 3170u32 | 3171u32 |
+        3172u32 | 3173u32 | 3174u32 | 3175u32 | 3176u32 | 3177u32 | 3178u32 | 3179u32 | 3180u32 |
+        3181u32 | 3182u32 | 3183u32 | 3184u32 | 3185u32 | 3186u32 | 3187u32 | 3188u32 | 3189u32 |
+        3190u32 | 3191u32 | 3192u32 | 3193u32 | 3194u32 | 3195u32 | 3196u32 | 3197u32 | 3198u32 |
+        3199u32 | 3200u32 | 3201u32 | 3202u32 | 3203u32 | 3204u32 | 3205u32 | 3206u32 | 3207u32 |
+        3208u32 | 3209u32 | 3210u32 | 3211u32 | 3212u32 | 3213u32 | 3214u32 | 3215u32 | 3216u32 |
+        3217u32 | 3218u32 | 3219u32 | 3220u32 | 3221u32 | 3222u32 | 3223u32 | 3224u32 | 3225u32 |
+        3226u32 | 3227u32 | 3228u32 | 3229u32 | 3230u32 | 3231u32 | 3232u32 | 3233u32 | 3234u32 |
+        3235u32 | 3236u32 | 3237u32 | 3238u32 | 3239u32 | 3240u32 | 3241u32 | 3242u32 | 3243u32 |
+        3244u32 | 3245u32 | 3246u32 | 3247u32 | 3248u32 | 3249u32 | 3250u32 | 3251u32 | 3252u32 |
+        3253u32 | 3254u32 | 3255u32 | 3256u32 | 3257u32 | 3258u32 | 3259u32 | 3260u32 | 3261u32 |
+        3262u32 | 3263u32 | 3264u32 | 3265u32 | 3266u32 | 3267u32 | 3268u32 | 3269u32 | 3270u32 |
+        3271u32 | 3272u32 | 3273u32 | 3274u32 | 3275u32 | 3276u32 | 3277u32 | 3278u32 | 3279u32 |
+        3280u32 | 3281u32 | 3282u32 | 3283u32 | 3284u32 | 3285u32 | 3286u32 | 3287u32 | 3288u32 |
+        3289u32 | 3290u32 | 3291u32 | 3292u32 | 3293u32 | 3294u32 | 3295u32 | 3296u32 | 3297u32 |
+        3298u32 | 3299u32 | 3300u32 | 3301u32 | 3302u32 | 3303u32 | 3304u32 | 3305u32 | 3306u32 |
+        3307u32 | 3308u32 | 3309u32 | 3310u32 | 3311u32 | 3312u32 | 3313u32 | 3314u32 | 3315u32 |
+        3316u32 | 3317u32 | 3318u32 | 3319u32 | 3320u32 | 3321u32 | 3322u32 | 3323u32 | 3324u32 |
+        3325u32 | 3326u32 | 3327u32 | 3328u32 | 3329u32 | 3330u32 | 3331u32 | 3332u32 | 3333u32 |
+        3334u32 | 3335u32 | 3336u32 | 3337u32 | 3338u32 | 3339u32 | 3340u32 | 3341u32 | 3342u32 |
+        3343u32 | 3344u32 | 3345u32 | 3346u32 | 3347u32 | 3348u32 | 3349u32 | 3350u32 | 3351u32 |
+        3352u32 | 3353u32 | 3354u32 | 3355u32 | 3356u32 | 3357u32 | 3358u32 | 3359u32 | 3360u32 |
+        3361u32 | 3362u32 | 3363u32 | 3364u32 | 3365u32 | 3366u32 | 3367u32 | 3368u32 | 3369u32 |
+        3370u32 | 3371u32 | 3372u32 | 3373u32 | 3374u32 | 3375u32 | 3376u32 | 3377u32 | 3378u32 |
+        3379u32 | 3380u32 | 3381u32 | 3382u32 | 3383u32 | 3384u32 | 3385u32 | 3386u32 | 3387u32 |
+        3388u32 | 3389u32 | 3390u32 | 3391u32 | 3392u32 | 3393u32 | 3394u32 | 3395u32 | 3396u32 |
+        3397u32 | 3398u32 | 3399u32 | 3400u32 | 3401u32 | 3402u32 | 3403u32 | 3404u32 | 3405u32 |
+        3406u32 | 3407u32 | 3408u32 | 3409u32 | 3410u32 | 3411u32 | 3412u32 | 3413u32 | 3414u32 |
+        3415u32 | 3416u32 | 3417u32 | 3418u32 | 3419u32 | 3420u32 | 3421u32 | 3422u32 | 3423u32 |
+        3424u32 | 3425u32 | 3426u32 | 3427u32 | 3428u32 | 3429u32 | 3430u32 | 3431u32 | 3432u32 |
+        3433u32 | 3434u32 | 3435u32 | 3436u32 | 3437u32 | 3438u32 | 3439u32 | 3440u32 | 3441u32 |
+        3442u32 | 3443u32 | 3444u32 | 3445u32 | 3446u32 | 3447u32 | 3448u32 | 3449u32 | 3450u32 |
+        3451u32 | 3452u32 | 3453u32 | 3454u32 | 3455u32 | 3456u32 | 3457u32 | 3458u32 | 3459u32 |
+        3460u32 | 3461u32 | 3462u32 | 3463u32 | 3464u32 | 3465u32 | 3466u32 | 3467u32 | 3468u32 |
+        3469u32 | 3470u32 | 3471u32 | 3472u32 | 3473u32 | 3474u32 | 3475u32 | 3476u32 | 3477u32 |
+        3478u32 | 3479u32 | 3480u32 | 3481u32 | 3482u32 | 3483u32 | 3484u32 | 3485u32 | 3486u32 |
+        3487u32 | 3488u32 | 3489u32 | 3490u32 | 3491u32 | 3492u32 | 3493u32 | 3494u32 | 3495u32 |
+        3496u32 | 3497u32 | 3498u32 | 3499u32 | 3500u32 | 3501u32 | 3502u32 | 3503u32 | 3504u32 |
+        3505u32 | 3506u32 | 3507u32 | 3508u32 | 3509u32 | 3510u32 | 3511u32 | 3512u32 | 3513u32 |
+        3514u32 | 3515u32 | 3516u32 | 3517u32 | 3518u32 | 3519u32 | 3520u32 | 3521u32 | 3522u32 |
+        3523u32 | 3524u32 | 3525u32 | 3526u32 | 3527u32 | 3528u32 | 3529u32 | 3530u32 | 3531u32 |
+        3532u32 | 3533u32 | 3534u32 | 3535u32 | 3536u32 | 3537u32 | 3538u32 | 3539u32 | 3540u32 |
+        3541u32 | 3542u32 | 3543u32 | 3544u32 | 3545u32 | 3546u32 | 3547u32 | 3548u32 | 3549u32 |
+        3550u32 | 3551u32 | 3552u32 | 3553u32 | 3554u32 | 3555u32 | 3556u32 | 3557u32 | 3558u32 |
+        3559u32 | 3560u32 | 3561u32 | 3562u32 | 3563u32 | 3564u32 | 3565u32 | 3566u32 | 3567u32 |
+        3568u32 | 3569u32 | 3570u32 | 3571u32 | 3572u32 | 3573u32 | 3574u32 | 3575u32 | 3576u32 |
+        3577u32 | 3578u32 | 3579u32 | 3580u32 | 3581u32 | 3582u32 | 3583u32 | 3584u32 | 3586u32 |
+        3588u32 | 3590u32 | 3592u32 | 3594u32 | 3596u32 | 3598u32 | 3600u32 | 3602u32 | 3604u32 |
+        3606u32 | 3608u32 | 3610u32 | 3612u32 | 3614u32 | 3616u32 | 3618u32 | 3620u32 | 3622u32 |
+        3624u32 | 3626u32 | 3628u32 | 3630u32 | 3632u32 | 3634u32 | 3636u32 | 3638u32 | 3640u32 |
+        3642u32 | 3644u32 | 3646u32 | 3648u32 | 3650u32 | 3652u32 | 3654u32 | 3656u32 | 3658u32 |
+        3660u32 | 3662u32 | 3664u32 | 3666u32 | 3668u32 | 3670u32 | 3672u32 | 3674u32 | 3676u32 |
+        3678u32 | 3680u32 | 3682u32 | 3684u32 | 3686u32 | 3688u32 | 3690u32 | 3692u32 | 3694u32 |
+        3696u32 | 3698u32 | 3700u32 | 3702u32 | 3704u32 | 3706u32 | 3708u32 | 3710u32 | 3712u32 |
+        3714u32 | 3716u32 | 3718u32 | 3720u32 | 3722u32 | 3724u32 | 3726u32 | 3728u32 | 3730u32 |
+        3732u32 | 3734u32 | 3736u32 | 3738u32 | 3740u32 | 3742u32 | 3744u32 | 3746u32 | 3748u32 |
+        3750u32 | 3752u32 | 3754u32 | 3756u32 | 3758u32 | 3760u32 | 3762u32 | 3764u32 | 3766u32 |
+        3768u32 | 3770u32 | 3772u32 | 3774u32 | 3776u32 | 3778u32 | 3780u32 | 3782u32 | 3784u32 |
+        3786u32 | 3788u32 | 3790u32 | 3792u32 | 3794u32 | 3796u32 | 3798u32 | 3800u32 | 3802u32 |
+        3804u32 | 3806u32 | 3808u32 | 3810u32 | 3812u32 | 3814u32 | 3816u32 | 3818u32 | 3820u32 |
+        3822u32 | 3824u32 | 3826u32 | 3828u32 | 3830u32 | 3832u32 | 3834u32 | 3836u32 | 3838u32 =>
+            a_unk_9(mut c, mut sys, mut ar),
+        48u32 | 56u32 => a_eor_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        49u32 => a_eor_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        50u32 => a_eor_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        51u32 => a_eor_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        52u32 | 60u32 => a_eor_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        53u32 => a_eor_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        54u32 | 58u32 | 62u32 => a_eor_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        55u32 => a_eor_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        64u32 | 72u32 => a_sub_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        65u32 => a_sub_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        66u32 | 74u32 => a_sub_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        67u32 => a_sub_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        68u32 | 76u32 => a_sub_reg_asr_imm_9(mut c, mut sys, mut ar),
+        69u32 => a_sub_reg_asr_reg_9(mut c, mut sys, mut ar),
+        70u32 | 78u32 => a_sub_reg_ror_imm_9(mut c, mut sys, mut ar),
+        71u32 => a_sub_reg_ror_reg_9(mut c, mut sys, mut ar),
+        75u32 | 203u32 => a_strh_post_imm_9(mut c, mut sys, mut ar),
+        77u32 | 205u32 => a_ldrd_post_imm_9(mut c, mut sys, mut ar),
+        79u32 | 207u32 => a_strd_post_imm_9(mut c, mut sys, mut ar),
+        80u32 | 88u32 => a_sub_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        81u32 => a_sub_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        82u32 | 90u32 => a_sub_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        83u32 => a_sub_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        84u32 | 92u32 => a_sub_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        85u32 => a_sub_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        86u32 | 94u32 => a_sub_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        87u32 => a_sub_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        91u32 | 219u32 => a_ldrh_post_imm_9(mut c, mut sys, mut ar),
+        93u32 | 221u32 => a_ldrsb_post_imm_9(mut c, mut sys, mut ar),
+        95u32 | 223u32 => a_ldrsh_post_imm_9(mut c, mut sys, mut ar),
+        96u32 | 104u32 => a_rsb_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        97u32 => a_rsb_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        98u32 | 106u32 => a_rsb_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        99u32 => a_rsb_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        100u32 | 108u32 => a_rsb_reg_asr_imm_9(mut c, mut sys, mut ar),
+        101u32 => a_rsb_reg_asr_reg_9(mut c, mut sys, mut ar),
+        102u32 | 110u32 => a_rsb_reg_ror_imm_9(mut c, mut sys, mut ar),
+        103u32 => a_rsb_reg_ror_reg_9(mut c, mut sys, mut ar),
+        112u32 | 120u32 => a_rsb_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        113u32 => a_rsb_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        114u32 | 122u32 => a_rsb_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        115u32 => a_rsb_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        116u32 | 124u32 => a_rsb_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        117u32 => a_rsb_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        118u32 | 126u32 => a_rsb_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        119u32 => a_rsb_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        128u32 | 136u32 => a_add_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        129u32 => a_add_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        130u32 | 138u32 => a_add_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        131u32 => a_add_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        132u32 | 140u32 => a_add_reg_asr_imm_9(mut c, mut sys, mut ar),
+        133u32 => a_add_reg_asr_reg_9(mut c, mut sys, mut ar),
+        134u32 | 142u32 => a_add_reg_ror_imm_9(mut c, mut sys, mut ar),
+        135u32 => a_add_reg_ror_reg_9(mut c, mut sys, mut ar),
+        137u32 | 153u32 => a_umull_9(mut c, mut sys, mut ar),
+        144u32 | 152u32 => a_add_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        145u32 => a_add_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        146u32 | 154u32 => a_add_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        147u32 => a_add_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        148u32 | 156u32 => a_add_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        149u32 => a_add_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        150u32 | 158u32 => a_add_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        151u32 => a_add_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        160u32 | 168u32 => a_adc_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        161u32 => a_adc_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        162u32 | 170u32 => a_adc_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        163u32 => a_adc_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        164u32 | 172u32 => a_adc_reg_asr_imm_9(mut c, mut sys, mut ar),
+        165u32 => a_adc_reg_asr_reg_9(mut c, mut sys, mut ar),
+        166u32 | 174u32 => a_adc_reg_ror_imm_9(mut c, mut sys, mut ar),
+        167u32 => a_adc_reg_ror_reg_9(mut c, mut sys, mut ar),
+        169u32 | 185u32 => a_umlal_9(mut c, mut sys, mut ar),
+        176u32 | 184u32 => a_adc_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        177u32 => a_adc_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        178u32 | 186u32 => a_adc_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        179u32 => a_adc_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        180u32 | 188u32 => a_adc_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        181u32 => a_adc_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        182u32 | 190u32 => a_adc_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        183u32 => a_adc_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        192u32 | 200u32 => a_sbc_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        193u32 => a_sbc_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        194u32 | 202u32 => a_sbc_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        195u32 => a_sbc_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        196u32 | 204u32 => a_sbc_reg_asr_imm_9(mut c, mut sys, mut ar),
+        197u32 => a_sbc_reg_asr_reg_9(mut c, mut sys, mut ar),
+        198u32 | 206u32 => a_sbc_reg_ror_imm_9(mut c, mut sys, mut ar),
+        199u32 => a_sbc_reg_ror_reg_9(mut c, mut sys, mut ar),
+        201u32 | 217u32 => a_smull_9(mut c, mut sys, mut ar),
+        208u32 | 216u32 => a_sbc_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        209u32 => a_sbc_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        210u32 | 218u32 => a_sbc_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        211u32 => a_sbc_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        212u32 | 220u32 => a_sbc_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        213u32 => a_sbc_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        214u32 | 222u32 => a_sbc_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        215u32 => a_sbc_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        224u32 | 232u32 => a_rsc_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        225u32 => a_rsc_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        226u32 | 234u32 => a_rsc_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        227u32 => a_rsc_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        228u32 | 236u32 => a_rsc_reg_asr_imm_9(mut c, mut sys, mut ar),
+        229u32 => a_rsc_reg_asr_reg_9(mut c, mut sys, mut ar),
+        230u32 | 238u32 => a_rsc_reg_ror_imm_9(mut c, mut sys, mut ar),
+        231u32 => a_rsc_reg_ror_reg_9(mut c, mut sys, mut ar),
+        233u32 | 249u32 => a_smlal_9(mut c, mut sys, mut ar),
+        240u32 | 248u32 => a_rsc_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        241u32 => a_rsc_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        242u32 | 250u32 => a_rsc_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        243u32 => a_rsc_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        244u32 | 252u32 => a_rsc_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        245u32 => a_rsc_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        246u32 | 254u32 => a_rsc_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        247u32 => a_rsc_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        256u32 | 320u32 => a_mrs_9(mut c, mut sys, mut ar),
+        261u32 => a_qadd_9(mut c, mut sys, mut ar),
+        264u32 | 266u32 | 268u32 | 270u32 => a_smlaxy_9(mut c, mut sys, mut ar),
+        265u32 => a_swp_9(mut c, mut sys, mut ar),
+        267u32 | 299u32 | 395u32 | 427u32 => a_strh_reg_9(mut c, mut sys, mut ar),
+        269u32 | 301u32 | 397u32 | 429u32 => a_ldrd_reg_9(mut c, mut sys, mut ar),
+        271u32 | 303u32 | 399u32 | 431u32 => a_strd_reg_9(mut c, mut sys, mut ar),
+        272u32 | 280u32 => a_tst_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        273u32 => a_tst_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        274u32 | 282u32 => a_tst_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        275u32 => a_tst_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        276u32 | 284u32 => a_tst_reg_asr_imm_9(mut c, mut sys, mut ar),
+        277u32 => a_tst_reg_asr_reg_9(mut c, mut sys, mut ar),
+        278u32 | 286u32 => a_tst_reg_ror_imm_9(mut c, mut sys, mut ar),
+        279u32 => a_tst_reg_ror_reg_9(mut c, mut sys, mut ar),
+        283u32 | 315u32 | 411u32 | 443u32 => a_ldrh_reg_9(mut c, mut sys, mut ar),
+        285u32 | 317u32 | 413u32 | 445u32 => a_ldrsb_reg_9(mut c, mut sys, mut ar),
+        287u32 | 319u32 | 415u32 | 447u32 => a_ldrsh_reg_9(mut c, mut sys, mut ar),
+        288u32 | 352u32 => a_msr_reg_9(mut c, mut sys, mut ar),
+        289u32 => a_bx_9(mut c, mut sys, mut ar),
+        291u32 => a_blx_reg_9(mut c, mut sys, mut ar),
+        293u32 => a_qsub_9(mut c, mut sys, mut ar),
+        296u32 | 300u32 => a_smlawy_9(mut c, mut sys, mut ar),
+        298u32 | 302u32 => a_smulwy_9(mut c, mut sys, mut ar),
+        304u32 | 312u32 => a_teq_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        305u32 => a_teq_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        306u32 | 314u32 => a_teq_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        307u32 => a_teq_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        308u32 | 316u32 => a_teq_reg_asr_imm_9(mut c, mut sys, mut ar),
+        309u32 => a_teq_reg_asr_reg_9(mut c, mut sys, mut ar),
+        310u32 | 318u32 => a_teq_reg_ror_imm_9(mut c, mut sys, mut ar),
+        311u32 => a_teq_reg_ror_reg_9(mut c, mut sys, mut ar),
+        325u32 => a_qdadd_9(mut c, mut sys, mut ar),
+        328u32 | 330u32 | 332u32 | 334u32 => a_smlalxy_9(mut c, mut sys, mut ar),
+        329u32 => a_swpb_9(mut c, mut sys, mut ar),
+        331u32 | 363u32 | 459u32 | 491u32 => a_strh_imm_9(mut c, mut sys, mut ar),
+        333u32 | 365u32 | 461u32 | 493u32 => a_ldrd_imm_9(mut c, mut sys, mut ar),
+        335u32 | 367u32 | 463u32 | 495u32 => a_strd_imm_9(mut c, mut sys, mut ar),
+        336u32 | 344u32 => a_cmp_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        337u32 => a_cmp_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        338u32 | 346u32 => a_cmp_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        339u32 => a_cmp_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        340u32 | 348u32 => a_cmp_reg_asr_imm_9(mut c, mut sys, mut ar),
+        341u32 => a_cmp_reg_asr_reg_9(mut c, mut sys, mut ar),
+        342u32 | 350u32 => a_cmp_reg_ror_imm_9(mut c, mut sys, mut ar),
+        343u32 => a_cmp_reg_ror_reg_9(mut c, mut sys, mut ar),
+        347u32 | 379u32 | 475u32 | 507u32 => a_ldrh_imm_9(mut c, mut sys, mut ar),
+        349u32 | 381u32 | 477u32 | 509u32 => a_ldrsb_imm_9(mut c, mut sys, mut ar),
+        351u32 | 383u32 | 479u32 | 511u32 => a_ldrsh_imm_9(mut c, mut sys, mut ar),
+        353u32 => a_clz_9(mut c, mut sys, mut ar),
+        357u32 => a_qdsub_9(mut c, mut sys, mut ar),
+        360u32 | 362u32 | 364u32 | 366u32 => a_smulxy_9(mut c, mut sys, mut ar),
+        368u32 | 376u32 => a_cmn_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        369u32 => a_cmn_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        370u32 | 378u32 => a_cmn_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        371u32 => a_cmn_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        372u32 | 380u32 => a_cmn_reg_asr_imm_9(mut c, mut sys, mut ar),
+        373u32 => a_cmn_reg_asr_reg_9(mut c, mut sys, mut ar),
+        374u32 | 382u32 => a_cmn_reg_ror_imm_9(mut c, mut sys, mut ar),
+        375u32 => a_cmn_reg_ror_reg_9(mut c, mut sys, mut ar),
+        384u32 | 392u32 => a_orr_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        385u32 => a_orr_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        386u32 | 394u32 => a_orr_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        387u32 => a_orr_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        388u32 | 396u32 => a_orr_reg_asr_imm_9(mut c, mut sys, mut ar),
+        389u32 => a_orr_reg_asr_reg_9(mut c, mut sys, mut ar),
+        390u32 | 398u32 => a_orr_reg_ror_imm_9(mut c, mut sys, mut ar),
+        391u32 => a_orr_reg_ror_reg_9(mut c, mut sys, mut ar),
+        400u32 | 408u32 => a_orr_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        401u32 => a_orr_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        402u32 | 410u32 => a_orr_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        403u32 => a_orr_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        404u32 | 412u32 => a_orr_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        405u32 => a_orr_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        406u32 | 414u32 => a_orr_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        407u32 => a_orr_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        416u32 | 424u32 => a_mov_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        417u32 => a_mov_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        418u32 | 426u32 => a_mov_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        419u32 => a_mov_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        420u32 | 428u32 => a_mov_reg_asr_imm_9(mut c, mut sys, mut ar),
+        421u32 => a_mov_reg_asr_reg_9(mut c, mut sys, mut ar),
+        422u32 | 430u32 => a_mov_reg_ror_imm_9(mut c, mut sys, mut ar),
+        423u32 => a_mov_reg_ror_reg_9(mut c, mut sys, mut ar),
+        432u32 | 440u32 => a_mov_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        433u32 => a_mov_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        434u32 | 442u32 => a_mov_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        435u32 => a_mov_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        436u32 | 444u32 => a_mov_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        437u32 => a_mov_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        438u32 | 446u32 => a_mov_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        439u32 => a_mov_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        448u32 | 456u32 => a_bic_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        449u32 => a_bic_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        450u32 | 458u32 => a_bic_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        451u32 => a_bic_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        452u32 | 460u32 => a_bic_reg_asr_imm_9(mut c, mut sys, mut ar),
+        453u32 => a_bic_reg_asr_reg_9(mut c, mut sys, mut ar),
+        454u32 | 462u32 => a_bic_reg_ror_imm_9(mut c, mut sys, mut ar),
+        455u32 => a_bic_reg_ror_reg_9(mut c, mut sys, mut ar),
+        464u32 | 472u32 => a_bic_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        465u32 => a_bic_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        466u32 | 474u32 => a_bic_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        467u32 => a_bic_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        468u32 | 476u32 => a_bic_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        469u32 => a_bic_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        470u32 | 478u32 => a_bic_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        471u32 => a_bic_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        480u32 | 488u32 => a_mvn_reg_lsl_imm_9(mut c, mut sys, mut ar),
+        481u32 => a_mvn_reg_lsl_reg_9(mut c, mut sys, mut ar),
+        482u32 | 490u32 => a_mvn_reg_lsr_imm_9(mut c, mut sys, mut ar),
+        483u32 => a_mvn_reg_lsr_reg_9(mut c, mut sys, mut ar),
+        484u32 | 492u32 => a_mvn_reg_asr_imm_9(mut c, mut sys, mut ar),
+        485u32 => a_mvn_reg_asr_reg_9(mut c, mut sys, mut ar),
+        486u32 | 494u32 => a_mvn_reg_ror_imm_9(mut c, mut sys, mut ar),
+        487u32 => a_mvn_reg_ror_reg_9(mut c, mut sys, mut ar),
+        496u32 | 504u32 => a_mvn_reg_lsl_imm_s_9(mut c, mut sys, mut ar),
+        497u32 => a_mvn_reg_lsl_reg_s_9(mut c, mut sys, mut ar),
+        498u32 | 506u32 => a_mvn_reg_lsr_imm_s_9(mut c, mut sys, mut ar),
+        499u32 => a_mvn_reg_lsr_reg_s_9(mut c, mut sys, mut ar),
+        500u32 | 508u32 => a_mvn_reg_asr_imm_s_9(mut c, mut sys, mut ar),
+        501u32 => a_mvn_reg_asr_reg_s_9(mut c, mut sys, mut ar),
+        502u32 | 510u32 => a_mvn_reg_ror_imm_s_9(mut c, mut sys, mut ar),
+        503u32 => a_mvn_reg_ror_reg_s_9(mut c, mut sys, mut ar),
+        512u32 | 513u32 | 514u32 | 515u32 | 516u32 | 517u32 | 518u32 | 519u32 | 520u32 | 521u32 |
+        522u32 | 523u32 | 524u32 | 525u32 | 526u32 | 527u32 =>
+            a_and_imm_9(mut c, mut sys, mut ar),
+        528u32 | 529u32 | 530u32 | 531u32 | 532u32 | 533u32 | 534u32 | 535u32 | 536u32 | 537u32 |
+        538u32 | 539u32 | 540u32 | 541u32 | 542u32 | 543u32 =>
+            a_and_imm_s_9(mut c, mut sys, mut ar),
+        544u32 | 545u32 | 546u32 | 547u32 | 548u32 | 549u32 | 550u32 | 551u32 | 552u32 | 553u32 |
+        554u32 | 555u32 | 556u32 | 557u32 | 558u32 | 559u32 =>
+            a_eor_imm_9(mut c, mut sys, mut ar),
+        560u32 | 561u32 | 562u32 | 563u32 | 564u32 | 565u32 | 566u32 | 567u32 | 568u32 | 569u32 |
+        570u32 | 571u32 | 572u32 | 573u32 | 574u32 | 575u32 =>
+            a_eor_imm_s_9(mut c, mut sys, mut ar),
+        576u32 | 577u32 | 578u32 | 579u32 | 580u32 | 581u32 | 582u32 | 583u32 | 584u32 | 585u32 |
+        586u32 | 587u32 | 588u32 | 589u32 | 590u32 | 591u32 =>
+            a_sub_imm_9(mut c, mut sys, mut ar),
+        592u32 | 593u32 | 594u32 | 595u32 | 596u32 | 597u32 | 598u32 | 599u32 | 600u32 | 601u32 |
+        602u32 | 603u32 | 604u32 | 605u32 | 606u32 | 607u32 =>
+            a_sub_imm_s_9(mut c, mut sys, mut ar),
+        608u32 | 609u32 | 610u32 | 611u32 | 612u32 | 613u32 | 614u32 | 615u32 | 616u32 | 617u32 |
+        618u32 | 619u32 | 620u32 | 621u32 | 622u32 | 623u32 =>
+            a_rsb_imm_9(mut c, mut sys, mut ar),
+        624u32 | 625u32 | 626u32 | 627u32 | 628u32 | 629u32 | 630u32 | 631u32 | 632u32 | 633u32 |
+        634u32 | 635u32 | 636u32 | 637u32 | 638u32 | 639u32 =>
+            a_rsb_imm_s_9(mut c, mut sys, mut ar),
+        640u32 | 641u32 | 642u32 | 643u32 | 644u32 | 645u32 | 646u32 | 647u32 | 648u32 | 649u32 |
+        650u32 | 651u32 | 652u32 | 653u32 | 654u32 | 655u32 =>
+            a_add_imm_9(mut c, mut sys, mut ar),
+        656u32 | 657u32 | 658u32 | 659u32 | 660u32 | 661u32 | 662u32 | 663u32 | 664u32 | 665u32 |
+        666u32 | 667u32 | 668u32 | 669u32 | 670u32 | 671u32 =>
+            a_add_imm_s_9(mut c, mut sys, mut ar),
+        672u32 | 673u32 | 674u32 | 675u32 | 676u32 | 677u32 | 678u32 | 679u32 | 680u32 | 681u32 |
+        682u32 | 683u32 | 684u32 | 685u32 | 686u32 | 687u32 =>
+            a_adc_imm_9(mut c, mut sys, mut ar),
+        688u32 | 689u32 | 690u32 | 691u32 | 692u32 | 693u32 | 694u32 | 695u32 | 696u32 | 697u32 |
+        698u32 | 699u32 | 700u32 | 701u32 | 702u32 | 703u32 =>
+            a_adc_imm_s_9(mut c, mut sys, mut ar),
+        704u32 | 705u32 | 706u32 | 707u32 | 708u32 | 709u32 | 710u32 | 711u32 | 712u32 | 713u32 |
+        714u32 | 715u32 | 716u32 | 717u32 | 718u32 | 719u32 =>
+            a_sbc_imm_9(mut c, mut sys, mut ar),
+        720u32 | 721u32 | 722u32 | 723u32 | 724u32 | 725u32 | 726u32 | 727u32 | 728u32 | 729u32 |
+        730u32 | 731u32 | 732u32 | 733u32 | 734u32 | 735u32 =>
+            a_sbc_imm_s_9(mut c, mut sys, mut ar),
+        736u32 | 737u32 | 738u32 | 739u32 | 740u32 | 741u32 | 742u32 | 743u32 | 744u32 | 745u32 |
+        746u32 | 747u32 | 748u32 | 749u32 | 750u32 | 751u32 =>
+            a_rsc_imm_9(mut c, mut sys, mut ar),
+        752u32 | 753u32 | 754u32 | 755u32 | 756u32 | 757u32 | 758u32 | 759u32 | 760u32 | 761u32 |
+        762u32 | 763u32 | 764u32 | 765u32 | 766u32 | 767u32 =>
+            a_rsc_imm_s_9(mut c, mut sys, mut ar),
+        784u32 | 785u32 | 786u32 | 787u32 | 788u32 | 789u32 | 790u32 | 791u32 | 792u32 | 793u32 |
+        794u32 | 795u32 | 796u32 | 797u32 | 798u32 | 799u32 =>
+            a_tst_imm_9(mut c, mut sys, mut ar),
+        800u32 | 801u32 | 802u32 | 803u32 | 804u32 | 805u32 | 806u32 | 807u32 | 808u32 | 809u32 |
+        810u32 | 811u32 | 812u32 | 813u32 | 814u32 | 815u32 | 864u32 | 865u32 | 866u32 | 867u32 |
+        868u32 | 869u32 | 870u32 | 871u32 | 872u32 | 873u32 | 874u32 | 875u32 | 876u32 | 877u32 |
+        878u32 | 879u32 =>
+            a_msr_imm_9(mut c, mut sys, mut ar),
+        816u32 | 817u32 | 818u32 | 819u32 | 820u32 | 821u32 | 822u32 | 823u32 | 824u32 | 825u32 |
+        826u32 | 827u32 | 828u32 | 829u32 | 830u32 | 831u32 =>
+            a_teq_imm_9(mut c, mut sys, mut ar),
+        848u32 | 849u32 | 850u32 | 851u32 | 852u32 | 853u32 | 854u32 | 855u32 | 856u32 | 857u32 |
+        858u32 | 859u32 | 860u32 | 861u32 | 862u32 | 863u32 =>
+            a_cmp_imm_9(mut c, mut sys, mut ar),
+        880u32 | 881u32 | 882u32 | 883u32 | 884u32 | 885u32 | 886u32 | 887u32 | 888u32 | 889u32 |
+        890u32 | 891u32 | 892u32 | 893u32 | 894u32 | 895u32 =>
+            a_cmn_imm_9(mut c, mut sys, mut ar),
+        896u32 | 897u32 | 898u32 | 899u32 | 900u32 | 901u32 | 902u32 | 903u32 | 904u32 | 905u32 |
+        906u32 | 907u32 | 908u32 | 909u32 | 910u32 | 911u32 =>
+            a_orr_imm_9(mut c, mut sys, mut ar),
+        912u32 | 913u32 | 914u32 | 915u32 | 916u32 | 917u32 | 918u32 | 919u32 | 920u32 | 921u32 |
+        922u32 | 923u32 | 924u32 | 925u32 | 926u32 | 927u32 =>
+            a_orr_imm_s_9(mut c, mut sys, mut ar),
+        928u32 | 929u32 | 930u32 | 931u32 | 932u32 | 933u32 | 934u32 | 935u32 | 936u32 | 937u32 |
+        938u32 | 939u32 | 940u32 | 941u32 | 942u32 | 943u32 =>
+            a_mov_imm_9(mut c, mut sys, mut ar),
+        944u32 | 945u32 | 946u32 | 947u32 | 948u32 | 949u32 | 950u32 | 951u32 | 952u32 | 953u32 |
+        954u32 | 955u32 | 956u32 | 957u32 | 958u32 | 959u32 =>
+            a_mov_imm_s_9(mut c, mut sys, mut ar),
+        960u32 | 961u32 | 962u32 | 963u32 | 964u32 | 965u32 | 966u32 | 967u32 | 968u32 | 969u32 |
+        970u32 | 971u32 | 972u32 | 973u32 | 974u32 | 975u32 =>
+            a_bic_imm_9(mut c, mut sys, mut ar),
+        976u32 | 977u32 | 978u32 | 979u32 | 980u32 | 981u32 | 982u32 | 983u32 | 984u32 | 985u32 |
+        986u32 | 987u32 | 988u32 | 989u32 | 990u32 | 991u32 =>
+            a_bic_imm_s_9(mut c, mut sys, mut ar),
+        992u32 | 993u32 | 994u32 | 995u32 | 996u32 | 997u32 | 998u32 | 999u32 | 1000u32 | 1001u32 |
+        1002u32 | 1003u32 | 1004u32 | 1005u32 | 1006u32 | 1007u32 =>
+            a_mvn_imm_9(mut c, mut sys, mut ar),
+        1008u32 | 1009u32 | 1010u32 | 1011u32 | 1012u32 | 1013u32 | 1014u32 | 1015u32 | 1016u32 |
+        1017u32 | 1018u32 | 1019u32 | 1020u32 | 1021u32 | 1022u32 | 1023u32 =>
+            a_mvn_imm_s_9(mut c, mut sys, mut ar),
+        1024u32 | 1025u32 | 1026u32 | 1027u32 | 1028u32 | 1029u32 | 1030u32 | 1031u32 | 1032u32 |
+        1033u32 | 1034u32 | 1035u32 | 1036u32 | 1037u32 | 1038u32 | 1039u32 | 1056u32 | 1057u32 |
+        1058u32 | 1059u32 | 1060u32 | 1061u32 | 1062u32 | 1063u32 | 1064u32 | 1065u32 | 1066u32 |
+        1067u32 | 1068u32 | 1069u32 | 1070u32 | 1071u32 | 1152u32 | 1153u32 | 1154u32 | 1155u32 |
+        1156u32 | 1157u32 | 1158u32 | 1159u32 | 1160u32 | 1161u32 | 1162u32 | 1163u32 | 1164u32 |
+        1165u32 | 1166u32 | 1167u32 | 1184u32 | 1185u32 | 1186u32 | 1187u32 | 1188u32 | 1189u32 |
+        1190u32 | 1191u32 | 1192u32 | 1193u32 | 1194u32 | 1195u32 | 1196u32 | 1197u32 | 1198u32 |
+        1199u32 =>
+            a_str_post_imm_9(mut c, mut sys, mut ar),
+        1040u32 | 1041u32 | 1042u32 | 1043u32 | 1044u32 | 1045u32 | 1046u32 | 1047u32 | 1048u32 |
+        1049u32 | 1050u32 | 1051u32 | 1052u32 | 1053u32 | 1054u32 | 1055u32 | 1072u32 | 1073u32 |
+        1074u32 | 1075u32 | 1076u32 | 1077u32 | 1078u32 | 1079u32 | 1080u32 | 1081u32 | 1082u32 |
+        1083u32 | 1084u32 | 1085u32 | 1086u32 | 1087u32 | 1168u32 | 1169u32 | 1170u32 | 1171u32 |
+        1172u32 | 1173u32 | 1174u32 | 1175u32 | 1176u32 | 1177u32 | 1178u32 | 1179u32 | 1180u32 |
+        1181u32 | 1182u32 | 1183u32 | 1200u32 | 1201u32 | 1202u32 | 1203u32 | 1204u32 | 1205u32 |
+        1206u32 | 1207u32 | 1208u32 | 1209u32 | 1210u32 | 1211u32 | 1212u32 | 1213u32 | 1214u32 |
+        1215u32 =>
+            a_ldr_post_imm_9(mut c, mut sys, mut ar),
+        1088u32 | 1089u32 | 1090u32 | 1091u32 | 1092u32 | 1093u32 | 1094u32 | 1095u32 | 1096u32 |
+        1097u32 | 1098u32 | 1099u32 | 1100u32 | 1101u32 | 1102u32 | 1103u32 | 1120u32 | 1121u32 |
+        1122u32 | 1123u32 | 1124u32 | 1125u32 | 1126u32 | 1127u32 | 1128u32 | 1129u32 | 1130u32 |
+        1131u32 | 1132u32 | 1133u32 | 1134u32 | 1135u32 | 1216u32 | 1217u32 | 1218u32 | 1219u32 |
+        1220u32 | 1221u32 | 1222u32 | 1223u32 | 1224u32 | 1225u32 | 1226u32 | 1227u32 | 1228u32 |
+        1229u32 | 1230u32 | 1231u32 | 1248u32 | 1249u32 | 1250u32 | 1251u32 | 1252u32 | 1253u32 |
+        1254u32 | 1255u32 | 1256u32 | 1257u32 | 1258u32 | 1259u32 | 1260u32 | 1261u32 | 1262u32 |
+        1263u32 =>
+            a_strb_post_imm_9(mut c, mut sys, mut ar),
+        1104u32 | 1105u32 | 1106u32 | 1107u32 | 1108u32 | 1109u32 | 1110u32 | 1111u32 | 1112u32 |
+        1113u32 | 1114u32 | 1115u32 | 1116u32 | 1117u32 | 1118u32 | 1119u32 | 1136u32 | 1137u32 |
+        1138u32 | 1139u32 | 1140u32 | 1141u32 | 1142u32 | 1143u32 | 1144u32 | 1145u32 | 1146u32 |
+        1147u32 | 1148u32 | 1149u32 | 1150u32 | 1151u32 | 1232u32 | 1233u32 | 1234u32 | 1235u32 |
+        1236u32 | 1237u32 | 1238u32 | 1239u32 | 1240u32 | 1241u32 | 1242u32 | 1243u32 | 1244u32 |
+        1245u32 | 1246u32 | 1247u32 | 1264u32 | 1265u32 | 1266u32 | 1267u32 | 1268u32 | 1269u32 |
+        1270u32 | 1271u32 | 1272u32 | 1273u32 | 1274u32 | 1275u32 | 1276u32 | 1277u32 | 1278u32 |
+        1279u32 =>
+            a_ldrb_post_imm_9(mut c, mut sys, mut ar),
+        1280u32 | 1281u32 | 1282u32 | 1283u32 | 1284u32 | 1285u32 | 1286u32 | 1287u32 | 1288u32 |
+        1289u32 | 1290u32 | 1291u32 | 1292u32 | 1293u32 | 1294u32 | 1295u32 | 1312u32 | 1313u32 |
+        1314u32 | 1315u32 | 1316u32 | 1317u32 | 1318u32 | 1319u32 | 1320u32 | 1321u32 | 1322u32 |
+        1323u32 | 1324u32 | 1325u32 | 1326u32 | 1327u32 | 1408u32 | 1409u32 | 1410u32 | 1411u32 |
+        1412u32 | 1413u32 | 1414u32 | 1415u32 | 1416u32 | 1417u32 | 1418u32 | 1419u32 | 1420u32 |
+        1421u32 | 1422u32 | 1423u32 | 1440u32 | 1441u32 | 1442u32 | 1443u32 | 1444u32 | 1445u32 |
+        1446u32 | 1447u32 | 1448u32 | 1449u32 | 1450u32 | 1451u32 | 1452u32 | 1453u32 | 1454u32 |
+        1455u32 =>
+            a_str_imm_9(mut c, mut sys, mut ar),
+        1296u32 | 1297u32 | 1298u32 | 1299u32 | 1300u32 | 1301u32 | 1302u32 | 1303u32 | 1304u32 |
+        1305u32 | 1306u32 | 1307u32 | 1308u32 | 1309u32 | 1310u32 | 1311u32 | 1328u32 | 1329u32 |
+        1330u32 | 1331u32 | 1332u32 | 1333u32 | 1334u32 | 1335u32 | 1336u32 | 1337u32 | 1338u32 |
+        1339u32 | 1340u32 | 1341u32 | 1342u32 | 1343u32 | 1424u32 | 1425u32 | 1426u32 | 1427u32 |
+        1428u32 | 1429u32 | 1430u32 | 1431u32 | 1432u32 | 1433u32 | 1434u32 | 1435u32 | 1436u32 |
+        1437u32 | 1438u32 | 1439u32 | 1456u32 | 1457u32 | 1458u32 | 1459u32 | 1460u32 | 1461u32 |
+        1462u32 | 1463u32 | 1464u32 | 1465u32 | 1466u32 | 1467u32 | 1468u32 | 1469u32 | 1470u32 |
+        1471u32 =>
+            a_ldr_imm_9(mut c, mut sys, mut ar),
+        1344u32 | 1345u32 | 1346u32 | 1347u32 | 1348u32 | 1349u32 | 1350u32 | 1351u32 | 1352u32 |
+        1353u32 | 1354u32 | 1355u32 | 1356u32 | 1357u32 | 1358u32 | 1359u32 | 1376u32 | 1377u32 |
+        1378u32 | 1379u32 | 1380u32 | 1381u32 | 1382u32 | 1383u32 | 1384u32 | 1385u32 | 1386u32 |
+        1387u32 | 1388u32 | 1389u32 | 1390u32 | 1391u32 | 1472u32 | 1473u32 | 1474u32 | 1475u32 |
+        1476u32 | 1477u32 | 1478u32 | 1479u32 | 1480u32 | 1481u32 | 1482u32 | 1483u32 | 1484u32 |
+        1485u32 | 1486u32 | 1487u32 | 1504u32 | 1505u32 | 1506u32 | 1507u32 | 1508u32 | 1509u32 |
+        1510u32 | 1511u32 | 1512u32 | 1513u32 | 1514u32 | 1515u32 | 1516u32 | 1517u32 | 1518u32 |
+        1519u32 =>
+            a_strb_imm_9(mut c, mut sys, mut ar),
+        1360u32 | 1361u32 | 1362u32 | 1363u32 | 1364u32 | 1365u32 | 1366u32 | 1367u32 | 1368u32 |
+        1369u32 | 1370u32 | 1371u32 | 1372u32 | 1373u32 | 1374u32 | 1375u32 | 1392u32 | 1393u32 |
+        1394u32 | 1395u32 | 1396u32 | 1397u32 | 1398u32 | 1399u32 | 1400u32 | 1401u32 | 1402u32 |
+        1403u32 | 1404u32 | 1405u32 | 1406u32 | 1407u32 | 1488u32 | 1489u32 | 1490u32 | 1491u32 |
+        1492u32 | 1493u32 | 1494u32 | 1495u32 | 1496u32 | 1497u32 | 1498u32 | 1499u32 | 1500u32 |
+        1501u32 | 1502u32 | 1503u32 | 1520u32 | 1521u32 | 1522u32 | 1523u32 | 1524u32 | 1525u32 |
+        1526u32 | 1527u32 | 1528u32 | 1529u32 | 1530u32 | 1531u32 | 1532u32 | 1533u32 | 1534u32 |
+        1535u32 =>
+            a_ldrb_imm_9(mut c, mut sys, mut ar),
+        1536u32 | 1544u32 | 1568u32 | 1576u32 | 1664u32 | 1672u32 | 1696u32 | 1704u32 =>
+            a_str_post_reg_lsl_9(mut c, mut sys, mut ar),
+        1538u32 | 1546u32 | 1570u32 | 1578u32 | 1666u32 | 1674u32 | 1698u32 | 1706u32 =>
+            a_str_post_reg_lsr_9(mut c, mut sys, mut ar),
+        1540u32 | 1548u32 | 1572u32 | 1580u32 | 1668u32 | 1676u32 | 1700u32 | 1708u32 =>
+            a_str_post_reg_asr_9(mut c, mut sys, mut ar),
+        1542u32 | 1550u32 | 1574u32 | 1582u32 | 1670u32 | 1678u32 | 1702u32 | 1710u32 =>
+            a_str_post_reg_ror_9(mut c, mut sys, mut ar),
+        1552u32 | 1560u32 | 1584u32 | 1592u32 | 1680u32 | 1688u32 | 1712u32 | 1720u32 =>
+            a_ldr_post_reg_lsl_9(mut c, mut sys, mut ar),
+        1554u32 | 1562u32 | 1586u32 | 1594u32 | 1682u32 | 1690u32 | 1714u32 | 1722u32 =>
+            a_ldr_post_reg_lsr_9(mut c, mut sys, mut ar),
+        1556u32 | 1564u32 | 1588u32 | 1596u32 | 1684u32 | 1692u32 | 1716u32 | 1724u32 =>
+            a_ldr_post_reg_asr_9(mut c, mut sys, mut ar),
+        1558u32 | 1566u32 | 1590u32 | 1598u32 | 1686u32 | 1694u32 | 1718u32 | 1726u32 =>
+            a_ldr_post_reg_ror_9(mut c, mut sys, mut ar),
+        1600u32 | 1608u32 | 1632u32 | 1640u32 | 1728u32 | 1736u32 | 1760u32 | 1768u32 =>
+            a_strb_post_reg_lsl_9(mut c, mut sys, mut ar),
+        1602u32 | 1610u32 | 1634u32 | 1642u32 | 1730u32 | 1738u32 | 1762u32 | 1770u32 =>
+            a_strb_post_reg_lsr_9(mut c, mut sys, mut ar),
+        1604u32 | 1612u32 | 1636u32 | 1644u32 | 1732u32 | 1740u32 | 1764u32 | 1772u32 =>
+            a_strb_post_reg_asr_9(mut c, mut sys, mut ar),
+        1606u32 | 1614u32 | 1638u32 | 1646u32 | 1734u32 | 1742u32 | 1766u32 | 1774u32 =>
+            a_strb_post_reg_ror_9(mut c, mut sys, mut ar),
+        1616u32 | 1624u32 | 1648u32 | 1656u32 | 1744u32 | 1752u32 | 1776u32 | 1784u32 =>
+            a_ldrb_post_reg_lsl_9(mut c, mut sys, mut ar),
+        1618u32 | 1626u32 | 1650u32 | 1658u32 | 1746u32 | 1754u32 | 1778u32 | 1786u32 =>
+            a_ldrb_post_reg_lsr_9(mut c, mut sys, mut ar),
+        1620u32 | 1628u32 | 1652u32 | 1660u32 | 1748u32 | 1756u32 | 1780u32 | 1788u32 =>
+            a_ldrb_post_reg_asr_9(mut c, mut sys, mut ar),
+        1622u32 | 1630u32 | 1654u32 | 1662u32 | 1750u32 | 1758u32 | 1782u32 | 1790u32 =>
+            a_ldrb_post_reg_ror_9(mut c, mut sys, mut ar),
+        1792u32 | 1800u32 | 1824u32 | 1832u32 | 1920u32 | 1928u32 | 1952u32 | 1960u32 =>
+            a_str_reg_lsl_9(mut c, mut sys, mut ar),
+        1794u32 | 1802u32 | 1826u32 | 1834u32 | 1922u32 | 1930u32 | 1954u32 | 1962u32 =>
+            a_str_reg_lsr_9(mut c, mut sys, mut ar),
+        1796u32 | 1804u32 | 1828u32 | 1836u32 | 1924u32 | 1932u32 | 1956u32 | 1964u32 =>
+            a_str_reg_asr_9(mut c, mut sys, mut ar),
+        1798u32 | 1806u32 | 1830u32 | 1838u32 | 1926u32 | 1934u32 | 1958u32 | 1966u32 =>
+            a_str_reg_ror_9(mut c, mut sys, mut ar),
+        1808u32 | 1816u32 | 1840u32 | 1848u32 | 1936u32 | 1944u32 | 1968u32 | 1976u32 =>
+            a_ldr_reg_lsl_9(mut c, mut sys, mut ar),
+        1810u32 | 1818u32 | 1842u32 | 1850u32 | 1938u32 | 1946u32 | 1970u32 | 1978u32 =>
+            a_ldr_reg_lsr_9(mut c, mut sys, mut ar),
+        1812u32 | 1820u32 | 1844u32 | 1852u32 | 1940u32 | 1948u32 | 1972u32 | 1980u32 =>
+            a_ldr_reg_asr_9(mut c, mut sys, mut ar),
+        1814u32 | 1822u32 | 1846u32 | 1854u32 | 1942u32 | 1950u32 | 1974u32 | 1982u32 =>
+            a_ldr_reg_ror_9(mut c, mut sys, mut ar),
+        1856u32 | 1864u32 | 1888u32 | 1896u32 | 1984u32 | 1992u32 | 2016u32 | 2024u32 =>
+            a_strb_reg_lsl_9(mut c, mut sys, mut ar),
+        1858u32 | 1866u32 | 1890u32 | 1898u32 | 1986u32 | 1994u32 | 2018u32 | 2026u32 =>
+            a_strb_reg_lsr_9(mut c, mut sys, mut ar),
+        1860u32 | 1868u32 | 1892u32 | 1900u32 | 1988u32 | 1996u32 | 2020u32 | 2028u32 =>
+            a_strb_reg_asr_9(mut c, mut sys, mut ar),
+        1862u32 | 1870u32 | 1894u32 | 1902u32 | 1990u32 | 1998u32 | 2022u32 | 2030u32 =>
+            a_strb_reg_ror_9(mut c, mut sys, mut ar),
+        1872u32 | 1880u32 | 1904u32 | 1912u32 | 2000u32 | 2008u32 | 2032u32 | 2040u32 =>
+            a_ldrb_reg_lsl_9(mut c, mut sys, mut ar),
+        1874u32 | 1882u32 | 1906u32 | 1914u32 | 2002u32 | 2010u32 | 2034u32 | 2042u32 =>
+            a_ldrb_reg_lsr_9(mut c, mut sys, mut ar),
+        1876u32 | 1884u32 | 1908u32 | 1916u32 | 2004u32 | 2012u32 | 2036u32 | 2044u32 =>
+            a_ldrb_reg_asr_9(mut c, mut sys, mut ar),
+        1878u32 | 1886u32 | 1910u32 | 1918u32 | 2006u32 | 2014u32 | 2038u32 | 2046u32 =>
+            a_ldrb_reg_ror_9(mut c, mut sys, mut ar),
+        2048u32 | 2049u32 | 2050u32 | 2051u32 | 2052u32 | 2053u32 | 2054u32 | 2055u32 | 2056u32 |
+        2057u32 | 2058u32 | 2059u32 | 2060u32 | 2061u32 | 2062u32 | 2063u32 | 2080u32 | 2081u32 |
+        2082u32 | 2083u32 | 2084u32 | 2085u32 | 2086u32 | 2087u32 | 2088u32 | 2089u32 | 2090u32 |
+        2091u32 | 2092u32 | 2093u32 | 2094u32 | 2095u32 | 2112u32 | 2113u32 | 2114u32 | 2115u32 |
+        2116u32 | 2117u32 | 2118u32 | 2119u32 | 2120u32 | 2121u32 | 2122u32 | 2123u32 | 2124u32 |
+        2125u32 | 2126u32 | 2127u32 | 2144u32 | 2145u32 | 2146u32 | 2147u32 | 2148u32 | 2149u32 |
+        2150u32 | 2151u32 | 2152u32 | 2153u32 | 2154u32 | 2155u32 | 2156u32 | 2157u32 | 2158u32 |
+        2159u32 | 2176u32 | 2177u32 | 2178u32 | 2179u32 | 2180u32 | 2181u32 | 2182u32 | 2183u32 |
+        2184u32 | 2185u32 | 2186u32 | 2187u32 | 2188u32 | 2189u32 | 2190u32 | 2191u32 | 2208u32 |
+        2209u32 | 2210u32 | 2211u32 | 2212u32 | 2213u32 | 2214u32 | 2215u32 | 2216u32 | 2217u32 |
+        2218u32 | 2219u32 | 2220u32 | 2221u32 | 2222u32 | 2223u32 | 2240u32 | 2241u32 | 2242u32 |
+        2243u32 | 2244u32 | 2245u32 | 2246u32 | 2247u32 | 2248u32 | 2249u32 | 2250u32 | 2251u32 |
+        2252u32 | 2253u32 | 2254u32 | 2255u32 | 2272u32 | 2273u32 | 2274u32 | 2275u32 | 2276u32 |
+        2277u32 | 2278u32 | 2279u32 | 2280u32 | 2281u32 | 2282u32 | 2283u32 | 2284u32 | 2285u32 |
+        2286u32 | 2287u32 | 2304u32 | 2305u32 | 2306u32 | 2307u32 | 2308u32 | 2309u32 | 2310u32 |
+        2311u32 | 2312u32 | 2313u32 | 2314u32 | 2315u32 | 2316u32 | 2317u32 | 2318u32 | 2319u32 |
+        2336u32 | 2337u32 | 2338u32 | 2339u32 | 2340u32 | 2341u32 | 2342u32 | 2343u32 | 2344u32 |
+        2345u32 | 2346u32 | 2347u32 | 2348u32 | 2349u32 | 2350u32 | 2351u32 | 2368u32 | 2369u32 |
+        2370u32 | 2371u32 | 2372u32 | 2373u32 | 2374u32 | 2375u32 | 2376u32 | 2377u32 | 2378u32 |
+        2379u32 | 2380u32 | 2381u32 | 2382u32 | 2383u32 | 2400u32 | 2401u32 | 2402u32 | 2403u32 |
+        2404u32 | 2405u32 | 2406u32 | 2407u32 | 2408u32 | 2409u32 | 2410u32 | 2411u32 | 2412u32 |
+        2413u32 | 2414u32 | 2415u32 | 2432u32 | 2433u32 | 2434u32 | 2435u32 | 2436u32 | 2437u32 |
+        2438u32 | 2439u32 | 2440u32 | 2441u32 | 2442u32 | 2443u32 | 2444u32 | 2445u32 | 2446u32 |
+        2447u32 | 2464u32 | 2465u32 | 2466u32 | 2467u32 | 2468u32 | 2469u32 | 2470u32 | 2471u32 |
+        2472u32 | 2473u32 | 2474u32 | 2475u32 | 2476u32 | 2477u32 | 2478u32 | 2479u32 | 2496u32 |
+        2497u32 | 2498u32 | 2499u32 | 2500u32 | 2501u32 | 2502u32 | 2503u32 | 2504u32 | 2505u32 |
+        2506u32 | 2507u32 | 2508u32 | 2509u32 | 2510u32 | 2511u32 | 2528u32 | 2529u32 | 2530u32 |
+        2531u32 | 2532u32 | 2533u32 | 2534u32 | 2535u32 | 2536u32 | 2537u32 | 2538u32 | 2539u32 |
+        2540u32 | 2541u32 | 2542u32 | 2543u32 =>
+            a_stm_9(mut c, mut sys, mut ar),
+        2064u32 | 2065u32 | 2066u32 | 2067u32 | 2068u32 | 2069u32 | 2070u32 | 2071u32 | 2072u32 |
+        2073u32 | 2074u32 | 2075u32 | 2076u32 | 2077u32 | 2078u32 | 2079u32 | 2096u32 | 2097u32 |
+        2098u32 | 2099u32 | 2100u32 | 2101u32 | 2102u32 | 2103u32 | 2104u32 | 2105u32 | 2106u32 |
+        2107u32 | 2108u32 | 2109u32 | 2110u32 | 2111u32 | 2128u32 | 2129u32 | 2130u32 | 2131u32 |
+        2132u32 | 2133u32 | 2134u32 | 2135u32 | 2136u32 | 2137u32 | 2138u32 | 2139u32 | 2140u32 |
+        2141u32 | 2142u32 | 2143u32 | 2160u32 | 2161u32 | 2162u32 | 2163u32 | 2164u32 | 2165u32 |
+        2166u32 | 2167u32 | 2168u32 | 2169u32 | 2170u32 | 2171u32 | 2172u32 | 2173u32 | 2174u32 |
+        2175u32 | 2192u32 | 2193u32 | 2194u32 | 2195u32 | 2196u32 | 2197u32 | 2198u32 | 2199u32 |
+        2200u32 | 2201u32 | 2202u32 | 2203u32 | 2204u32 | 2205u32 | 2206u32 | 2207u32 | 2224u32 |
+        2225u32 | 2226u32 | 2227u32 | 2228u32 | 2229u32 | 2230u32 | 2231u32 | 2232u32 | 2233u32 |
+        2234u32 | 2235u32 | 2236u32 | 2237u32 | 2238u32 | 2239u32 | 2256u32 | 2257u32 | 2258u32 |
+        2259u32 | 2260u32 | 2261u32 | 2262u32 | 2263u32 | 2264u32 | 2265u32 | 2266u32 | 2267u32 |
+        2268u32 | 2269u32 | 2270u32 | 2271u32 | 2288u32 | 2289u32 | 2290u32 | 2291u32 | 2292u32 |
+        2293u32 | 2294u32 | 2295u32 | 2296u32 | 2297u32 | 2298u32 | 2299u32 | 2300u32 | 2301u32 |
+        2302u32 | 2303u32 | 2320u32 | 2321u32 | 2322u32 | 2323u32 | 2324u32 | 2325u32 | 2326u32 |
+        2327u32 | 2328u32 | 2329u32 | 2330u32 | 2331u32 | 2332u32 | 2333u32 | 2334u32 | 2335u32 |
+        2352u32 | 2353u32 | 2354u32 | 2355u32 | 2356u32 | 2357u32 | 2358u32 | 2359u32 | 2360u32 |
+        2361u32 | 2362u32 | 2363u32 | 2364u32 | 2365u32 | 2366u32 | 2367u32 | 2384u32 | 2385u32 |
+        2386u32 | 2387u32 | 2388u32 | 2389u32 | 2390u32 | 2391u32 | 2392u32 | 2393u32 | 2394u32 |
+        2395u32 | 2396u32 | 2397u32 | 2398u32 | 2399u32 | 2416u32 | 2417u32 | 2418u32 | 2419u32 |
+        2420u32 | 2421u32 | 2422u32 | 2423u32 | 2424u32 | 2425u32 | 2426u32 | 2427u32 | 2428u32 |
+        2429u32 | 2430u32 | 2431u32 | 2448u32 | 2449u32 | 2450u32 | 2451u32 | 2452u32 | 2453u32 |
+        2454u32 | 2455u32 | 2456u32 | 2457u32 | 2458u32 | 2459u32 | 2460u32 | 2461u32 | 2462u32 |
+        2463u32 | 2480u32 | 2481u32 | 2482u32 | 2483u32 | 2484u32 | 2485u32 | 2486u32 | 2487u32 |
+        2488u32 | 2489u32 | 2490u32 | 2491u32 | 2492u32 | 2493u32 | 2494u32 | 2495u32 | 2512u32 |
+        2513u32 | 2514u32 | 2515u32 | 2516u32 | 2517u32 | 2518u32 | 2519u32 | 2520u32 | 2521u32 |
+        2522u32 | 2523u32 | 2524u32 | 2525u32 | 2526u32 | 2527u32 | 2544u32 | 2545u32 | 2546u32 |
+        2547u32 | 2548u32 | 2549u32 | 2550u32 | 2551u32 | 2552u32 | 2553u32 | 2554u32 | 2555u32 |
+        2556u32 | 2557u32 | 2558u32 | 2559u32 =>
+            a_ldm_9(mut c, mut sys, mut ar),
+        2560u32 | 2561u32 | 2562u32 | 2563u32 | 2564u32 | 2565u32 | 2566u32 | 2567u32 | 2568u32 |
+        2569u32 | 2570u32 | 2571u32 | 2572u32 | 2573u32 | 2574u32 | 2575u32 | 2576u32 | 2577u32 |
+        2578u32 | 2579u32 | 2580u32 | 2581u32 | 2582u32 | 2583u32 | 2584u32 | 2585u32 | 2586u32 |
+        2587u32 | 2588u32 | 2589u32 | 2590u32 | 2591u32 | 2592u32 | 2593u32 | 2594u32 | 2595u32 |
+        2596u32 | 2597u32 | 2598u32 | 2599u32 | 2600u32 | 2601u32 | 2602u32 | 2603u32 | 2604u32 |
+        2605u32 | 2606u32 | 2607u32 | 2608u32 | 2609u32 | 2610u32 | 2611u32 | 2612u32 | 2613u32 |
+        2614u32 | 2615u32 | 2616u32 | 2617u32 | 2618u32 | 2619u32 | 2620u32 | 2621u32 | 2622u32 |
+        2623u32 | 2624u32 | 2625u32 | 2626u32 | 2627u32 | 2628u32 | 2629u32 | 2630u32 | 2631u32 |
+        2632u32 | 2633u32 | 2634u32 | 2635u32 | 2636u32 | 2637u32 | 2638u32 | 2639u32 | 2640u32 |
+        2641u32 | 2642u32 | 2643u32 | 2644u32 | 2645u32 | 2646u32 | 2647u32 | 2648u32 | 2649u32 |
+        2650u32 | 2651u32 | 2652u32 | 2653u32 | 2654u32 | 2655u32 | 2656u32 | 2657u32 | 2658u32 |
+        2659u32 | 2660u32 | 2661u32 | 2662u32 | 2663u32 | 2664u32 | 2665u32 | 2666u32 | 2667u32 |
+        2668u32 | 2669u32 | 2670u32 | 2671u32 | 2672u32 | 2673u32 | 2674u32 | 2675u32 | 2676u32 |
+        2677u32 | 2678u32 | 2679u32 | 2680u32 | 2681u32 | 2682u32 | 2683u32 | 2684u32 | 2685u32 |
+        2686u32 | 2687u32 | 2688u32 | 2689u32 | 2690u32 | 2691u32 | 2692u32 | 2693u32 | 2694u32 |
+        2695u32 | 2696u32 | 2697u32 | 2698u32 | 2699u32 | 2700u32 | 2701u32 | 2702u32 | 2703u32 |
+        2704u32 | 2705u32 | 2706u32 | 2707u32 | 2708u32 | 2709u32 | 2710u32 | 2711u32 | 2712u32 |
+        2713u32 | 2714u32 | 2715u32 | 2716u32 | 2717u32 | 2718u32 | 2719u32 | 2720u32 | 2721u32 |
+        2722u32 | 2723u32 | 2724u32 | 2725u32 | 2726u32 | 2727u32 | 2728u32 | 2729u32 | 2730u32 |
+        2731u32 | 2732u32 | 2733u32 | 2734u32 | 2735u32 | 2736u32 | 2737u32 | 2738u32 | 2739u32 |
+        2740u32 | 2741u32 | 2742u32 | 2743u32 | 2744u32 | 2745u32 | 2746u32 | 2747u32 | 2748u32 |
+        2749u32 | 2750u32 | 2751u32 | 2752u32 | 2753u32 | 2754u32 | 2755u32 | 2756u32 | 2757u32 |
+        2758u32 | 2759u32 | 2760u32 | 2761u32 | 2762u32 | 2763u32 | 2764u32 | 2765u32 | 2766u32 |
+        2767u32 | 2768u32 | 2769u32 | 2770u32 | 2771u32 | 2772u32 | 2773u32 | 2774u32 | 2775u32 |
+        2776u32 | 2777u32 | 2778u32 | 2779u32 | 2780u32 | 2781u32 | 2782u32 | 2783u32 | 2784u32 |
+        2785u32 | 2786u32 | 2787u32 | 2788u32 | 2789u32 | 2790u32 | 2791u32 | 2792u32 | 2793u32 |
+        2794u32 | 2795u32 | 2796u32 | 2797u32 | 2798u32 | 2799u32 | 2800u32 | 2801u32 | 2802u32 |
+        2803u32 | 2804u32 | 2805u32 | 2806u32 | 2807u32 | 2808u32 | 2809u32 | 2810u32 | 2811u32 |
+        2812u32 | 2813u32 | 2814u32 | 2815u32 =>
+            a_b_9(mut c, mut sys, mut ar),
+        2816u32 | 2817u32 | 2818u32 | 2819u32 | 2820u32 | 2821u32 | 2822u32 | 2823u32 | 2824u32 |
+        2825u32 | 2826u32 | 2827u32 | 2828u32 | 2829u32 | 2830u32 | 2831u32 | 2832u32 | 2833u32 |
+        2834u32 | 2835u32 | 2836u32 | 2837u32 | 2838u32 | 2839u32 | 2840u32 | 2841u32 | 2842u32 |
+        2843u32 | 2844u32 | 2845u32 | 2846u32 | 2847u32 | 2848u32 | 2849u32 | 2850u32 | 2851u32 |
+        2852u32 | 2853u32 | 2854u32 | 2855u32 | 2856u32 | 2857u32 | 2858u32 | 2859u32 | 2860u32 |
+        2861u32 | 2862u32 | 2863u32 | 2864u32 | 2865u32 | 2866u32 | 2867u32 | 2868u32 | 2869u32 |
+        2870u32 | 2871u32 | 2872u32 | 2873u32 | 2874u32 | 2875u32 | 2876u32 | 2877u32 | 2878u32 |
+        2879u32 | 2880u32 | 2881u32 | 2882u32 | 2883u32 | 2884u32 | 2885u32 | 2886u32 | 2887u32 |
+        2888u32 | 2889u32 | 2890u32 | 2891u32 | 2892u32 | 2893u32 | 2894u32 | 2895u32 | 2896u32 |
+        2897u32 | 2898u32 | 2899u32 | 2900u32 | 2901u32 | 2902u32 | 2903u32 | 2904u32 | 2905u32 |
+        2906u32 | 2907u32 | 2908u32 | 2909u32 | 2910u32 | 2911u32 | 2912u32 | 2913u32 | 2914u32 |
+        2915u32 | 2916u32 | 2917u32 | 2918u32 | 2919u32 | 2920u32 | 2921u32 | 2922u32 | 2923u32 |
+        2924u32 | 2925u32 | 2926u32 | 2927u32 | 2928u32 | 2929u32 | 2930u32 | 2931u32 | 2932u32 |
+        2933u32 | 2934u32 | 2935u32 | 2936u32 | 2937u32 | 2938u32 | 2939u32 | 2940u32 | 2941u32 |
+        2942u32 | 2943u32 | 2944u32 | 2945u32 | 2946u32 | 2947u32 | 2948u32 | 2949u32 | 2950u32 |
+        2951u32 | 2952u32 | 2953u32 | 2954u32 | 2955u32 | 2956u32 | 2957u32 | 2958u32 | 2959u32 |
+        2960u32 | 2961u32 | 2962u32 | 2963u32 | 2964u32 | 2965u32 | 2966u32 | 2967u32 | 2968u32 |
+        2969u32 | 2970u32 | 2971u32 | 2972u32 | 2973u32 | 2974u32 | 2975u32 | 2976u32 | 2977u32 |
+        2978u32 | 2979u32 | 2980u32 | 2981u32 | 2982u32 | 2983u32 | 2984u32 | 2985u32 | 2986u32 |
+        2987u32 | 2988u32 | 2989u32 | 2990u32 | 2991u32 | 2992u32 | 2993u32 | 2994u32 | 2995u32 |
+        2996u32 | 2997u32 | 2998u32 | 2999u32 | 3000u32 | 3001u32 | 3002u32 | 3003u32 | 3004u32 |
+        3005u32 | 3006u32 | 3007u32 | 3008u32 | 3009u32 | 3010u32 | 3011u32 | 3012u32 | 3013u32 |
+        3014u32 | 3015u32 | 3016u32 | 3017u32 | 3018u32 | 3019u32 | 3020u32 | 3021u32 | 3022u32 |
+        3023u32 | 3024u32 | 3025u32 | 3026u32 | 3027u32 | 3028u32 | 3029u32 | 3030u32 | 3031u32 |
+        3032u32 | 3033u32 | 3034u32 | 3035u32 | 3036u32 | 3037u32 | 3038u32 | 3039u32 | 3040u32 |
+        3041u32 | 3042u32 | 3043u32 | 3044u32 | 3045u32 | 3046u32 | 3047u32 | 3048u32 | 3049u32 |
+        3050u32 | 3051u32 | 3052u32 | 3053u32 | 3054u32 | 3055u32 | 3056u32 | 3057u32 | 3058u32 |
+        3059u32 | 3060u32 | 3061u32 | 3062u32 | 3063u32 | 3064u32 | 3065u32 | 3066u32 | 3067u32 |
+        3068u32 | 3069u32 | 3070u32 | 3071u32 =>
+            a_bl_9(mut c, mut sys, mut ar),
+        3585u32 | 3587u32 | 3589u32 | 3591u32 | 3593u32 | 3595u32 | 3597u32 | 3599u32 | 3617u32 |
+        3619u32 | 3621u32 | 3623u32 | 3625u32 | 3627u32 | 3629u32 | 3631u32 | 3649u32 | 3651u32 |
+        3653u32 | 3655u32 | 3657u32 | 3659u32 | 3661u32 | 3663u32 | 3681u32 | 3683u32 | 3685u32 |
+        3687u32 | 3689u32 | 3691u32 | 3693u32 | 3695u32 | 3713u32 | 3715u32 | 3717u32 | 3719u32 |
+        3721u32 | 3723u32 | 3725u32 | 3727u32 | 3745u32 | 3747u32 | 3749u32 | 3751u32 | 3753u32 |
+        3755u32 | 3757u32 | 3759u32 | 3777u32 | 3779u32 | 3781u32 | 3783u32 | 3785u32 | 3787u32 |
+        3789u32 | 3791u32 | 3809u32 | 3811u32 | 3813u32 | 3815u32 | 3817u32 | 3819u32 | 3821u32 |
+        3823u32 =>
+            a_mcr_9(mut c, mut sys, mut ar),
+        3601u32 | 3603u32 | 3605u32 | 3607u32 | 3609u32 | 3611u32 | 3613u32 | 3615u32 | 3633u32 |
+        3635u32 | 3637u32 | 3639u32 | 3641u32 | 3643u32 | 3645u32 | 3647u32 | 3665u32 | 3667u32 |
+        3669u32 | 3671u32 | 3673u32 | 3675u32 | 3677u32 | 3679u32 | 3697u32 | 3699u32 | 3701u32 |
+        3703u32 | 3705u32 | 3707u32 | 3709u32 | 3711u32 | 3729u32 | 3731u32 | 3733u32 | 3735u32 |
+        3737u32 | 3739u32 | 3741u32 | 3743u32 | 3761u32 | 3763u32 | 3765u32 | 3767u32 | 3769u32 |
+        3771u32 | 3773u32 | 3775u32 | 3793u32 | 3795u32 | 3797u32 | 3799u32 | 3801u32 | 3803u32 |
+        3805u32 | 3807u32 | 3825u32 | 3827u32 | 3829u32 | 3831u32 | 3833u32 | 3835u32 | 3837u32 |
+        3839u32 =>
+            a_mrc_9(mut c, mut sys, mut ar),
+        _ => a_svc_9(mut c, mut sys, mut ar),
+    }
+}
+
+@inline(always)
+pub fn run_arm_7(index: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    match index & 4095u32 {
+        0u32 | 8u32 => a_and_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        1u32 => a_and_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        2u32 | 10u32 => a_and_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        3u32 => a_and_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        4u32 | 12u32 => a_and_reg_asr_imm_7(mut c, mut sys, mut ar),
+        5u32 => a_and_reg_asr_reg_7(mut c, mut sys, mut ar),
+        6u32 | 14u32 => a_and_reg_ror_imm_7(mut c, mut sys, mut ar),
+        7u32 => a_and_reg_ror_reg_7(mut c, mut sys, mut ar),
+        9u32 | 25u32 => a_mul_7(mut c, mut sys, mut ar),
+        11u32 | 139u32 => a_strh_post_reg_7(mut c, mut sys, mut ar),
+        13u32 | 141u32 => a_ldrd_post_reg_7(mut c, mut sys, mut ar),
+        15u32 | 143u32 => a_strd_post_reg_7(mut c, mut sys, mut ar),
+        16u32 | 24u32 => a_and_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        17u32 => a_and_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        18u32 | 26u32 => a_and_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        19u32 => a_and_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        20u32 | 28u32 => a_and_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        21u32 => a_and_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        22u32 | 30u32 => a_and_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        23u32 => a_and_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        27u32 | 155u32 => a_ldrh_post_reg_7(mut c, mut sys, mut ar),
+        29u32 | 157u32 => a_ldrsb_post_reg_7(mut c, mut sys, mut ar),
+        31u32 | 159u32 => a_ldrsh_post_reg_7(mut c, mut sys, mut ar),
+        32u32 | 40u32 => a_eor_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        33u32 => a_eor_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        34u32 | 42u32 => a_eor_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        35u32 => a_eor_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        36u32 | 44u32 => a_eor_reg_asr_imm_7(mut c, mut sys, mut ar),
+        37u32 => a_eor_reg_asr_reg_7(mut c, mut sys, mut ar),
+        38u32 | 46u32 => a_eor_reg_ror_imm_7(mut c, mut sys, mut ar),
+        39u32 => a_eor_reg_ror_reg_7(mut c, mut sys, mut ar),
+        41u32 | 57u32 => a_mla_7(mut c, mut sys, mut ar),
+        43u32 | 45u32 | 47u32 | 59u32 | 61u32 | 63u32 | 73u32 | 89u32 | 105u32 | 107u32 | 109u32 |
+        111u32 | 121u32 | 123u32 | 125u32 | 127u32 | 171u32 | 173u32 | 175u32 | 187u32 | 189u32 |
+        191u32 | 235u32 | 237u32 | 239u32 | 251u32 | 253u32 | 255u32 | 257u32 | 258u32 | 259u32 |
+        260u32 | 262u32 | 263u32 | 281u32 | 290u32 | 292u32 | 294u32 | 295u32 | 297u32 | 313u32 |
+        321u32 | 322u32 | 323u32 | 324u32 | 326u32 | 327u32 | 345u32 | 354u32 | 355u32 | 356u32 |
+        358u32 | 359u32 | 361u32 | 377u32 | 393u32 | 409u32 | 425u32 | 441u32 | 457u32 | 473u32 |
+        489u32 | 505u32 | 768u32 | 769u32 | 770u32 | 771u32 | 772u32 | 773u32 | 774u32 | 775u32 |
+        776u32 | 777u32 | 778u32 | 779u32 | 780u32 | 781u32 | 782u32 | 783u32 | 832u32 | 833u32 |
+        834u32 | 835u32 | 836u32 | 837u32 | 838u32 | 839u32 | 840u32 | 841u32 | 842u32 | 843u32 |
+        844u32 | 845u32 | 846u32 | 847u32 | 1537u32 | 1539u32 | 1541u32 | 1543u32 | 1545u32 |
+        1547u32 | 1549u32 | 1551u32 | 1553u32 | 1555u32 | 1557u32 | 1559u32 | 1561u32 | 1563u32 |
+        1565u32 | 1567u32 | 1569u32 | 1571u32 | 1573u32 | 1575u32 | 1577u32 | 1579u32 | 1581u32 |
+        1583u32 | 1585u32 | 1587u32 | 1589u32 | 1591u32 | 1593u32 | 1595u32 | 1597u32 | 1599u32 |
+        1601u32 | 1603u32 | 1605u32 | 1607u32 | 1609u32 | 1611u32 | 1613u32 | 1615u32 | 1617u32 |
+        1619u32 | 1621u32 | 1623u32 | 1625u32 | 1627u32 | 1629u32 | 1631u32 | 1633u32 | 1635u32 |
+        1637u32 | 1639u32 | 1641u32 | 1643u32 | 1645u32 | 1647u32 | 1649u32 | 1651u32 | 1653u32 |
+        1655u32 | 1657u32 | 1659u32 | 1661u32 | 1663u32 | 1665u32 | 1667u32 | 1669u32 | 1671u32 |
+        1673u32 | 1675u32 | 1677u32 | 1679u32 | 1681u32 | 1683u32 | 1685u32 | 1687u32 | 1689u32 |
+        1691u32 | 1693u32 | 1695u32 | 1697u32 | 1699u32 | 1701u32 | 1703u32 | 1705u32 | 1707u32 |
+        1709u32 | 1711u32 | 1713u32 | 1715u32 | 1717u32 | 1719u32 | 1721u32 | 1723u32 | 1725u32 |
+        1727u32 | 1729u32 | 1731u32 | 1733u32 | 1735u32 | 1737u32 | 1739u32 | 1741u32 | 1743u32 |
+        1745u32 | 1747u32 | 1749u32 | 1751u32 | 1753u32 | 1755u32 | 1757u32 | 1759u32 | 1761u32 |
+        1763u32 | 1765u32 | 1767u32 | 1769u32 | 1771u32 | 1773u32 | 1775u32 | 1777u32 | 1779u32 |
+        1781u32 | 1783u32 | 1785u32 | 1787u32 | 1789u32 | 1791u32 | 1793u32 | 1795u32 | 1797u32 |
+        1799u32 | 1801u32 | 1803u32 | 1805u32 | 1807u32 | 1809u32 | 1811u32 | 1813u32 | 1815u32 |
+        1817u32 | 1819u32 | 1821u32 | 1823u32 | 1825u32 | 1827u32 | 1829u32 | 1831u32 | 1833u32 |
+        1835u32 | 1837u32 | 1839u32 | 1841u32 | 1843u32 | 1845u32 | 1847u32 | 1849u32 | 1851u32 |
+        1853u32 | 1855u32 | 1857u32 | 1859u32 | 1861u32 | 1863u32 | 1865u32 | 1867u32 | 1869u32 |
+        1871u32 | 1873u32 | 1875u32 | 1877u32 | 1879u32 | 1881u32 | 1883u32 | 1885u32 | 1887u32 |
+        1889u32 | 1891u32 | 1893u32 | 1895u32 | 1897u32 | 1899u32 | 1901u32 | 1903u32 | 1905u32 |
+        1907u32 | 1909u32 | 1911u32 | 1913u32 | 1915u32 | 1917u32 | 1919u32 | 1921u32 | 1923u32 |
+        1925u32 | 1927u32 | 1929u32 | 1931u32 | 1933u32 | 1935u32 | 1937u32 | 1939u32 | 1941u32 |
+        1943u32 | 1945u32 | 1947u32 | 1949u32 | 1951u32 | 1953u32 | 1955u32 | 1957u32 | 1959u32 |
+        1961u32 | 1963u32 | 1965u32 | 1967u32 | 1969u32 | 1971u32 | 1973u32 | 1975u32 | 1977u32 |
+        1979u32 | 1981u32 | 1983u32 | 1985u32 | 1987u32 | 1989u32 | 1991u32 | 1993u32 | 1995u32 |
+        1997u32 | 1999u32 | 2001u32 | 2003u32 | 2005u32 | 2007u32 | 2009u32 | 2011u32 | 2013u32 |
+        2015u32 | 2017u32 | 2019u32 | 2021u32 | 2023u32 | 2025u32 | 2027u32 | 2029u32 | 2031u32 |
+        2033u32 | 2035u32 | 2037u32 | 2039u32 | 2041u32 | 2043u32 | 2045u32 | 2047u32 | 3072u32 |
+        3073u32 | 3074u32 | 3075u32 | 3076u32 | 3077u32 | 3078u32 | 3079u32 | 3080u32 | 3081u32 |
+        3082u32 | 3083u32 | 3084u32 | 3085u32 | 3086u32 | 3087u32 | 3088u32 | 3089u32 | 3090u32 |
+        3091u32 | 3092u32 | 3093u32 | 3094u32 | 3095u32 | 3096u32 | 3097u32 | 3098u32 | 3099u32 |
+        3100u32 | 3101u32 | 3102u32 | 3103u32 | 3104u32 | 3105u32 | 3106u32 | 3107u32 | 3108u32 |
+        3109u32 | 3110u32 | 3111u32 | 3112u32 | 3113u32 | 3114u32 | 3115u32 | 3116u32 | 3117u32 |
+        3118u32 | 3119u32 | 3120u32 | 3121u32 | 3122u32 | 3123u32 | 3124u32 | 3125u32 | 3126u32 |
+        3127u32 | 3128u32 | 3129u32 | 3130u32 | 3131u32 | 3132u32 | 3133u32 | 3134u32 | 3135u32 |
+        3136u32 | 3137u32 | 3138u32 | 3139u32 | 3140u32 | 3141u32 | 3142u32 | 3143u32 | 3144u32 |
+        3145u32 | 3146u32 | 3147u32 | 3148u32 | 3149u32 | 3150u32 | 3151u32 | 3152u32 | 3153u32 |
+        3154u32 | 3155u32 | 3156u32 | 3157u32 | 3158u32 | 3159u32 | 3160u32 | 3161u32 | 3162u32 |
+        3163u32 | 3164u32 | 3165u32 | 3166u32 | 3167u32 | 3168u32 | 3169u32 | 3170u32 | 3171u32 |
+        3172u32 | 3173u32 | 3174u32 | 3175u32 | 3176u32 | 3177u32 | 3178u32 | 3179u32 | 3180u32 |
+        3181u32 | 3182u32 | 3183u32 | 3184u32 | 3185u32 | 3186u32 | 3187u32 | 3188u32 | 3189u32 |
+        3190u32 | 3191u32 | 3192u32 | 3193u32 | 3194u32 | 3195u32 | 3196u32 | 3197u32 | 3198u32 |
+        3199u32 | 3200u32 | 3201u32 | 3202u32 | 3203u32 | 3204u32 | 3205u32 | 3206u32 | 3207u32 |
+        3208u32 | 3209u32 | 3210u32 | 3211u32 | 3212u32 | 3213u32 | 3214u32 | 3215u32 | 3216u32 |
+        3217u32 | 3218u32 | 3219u32 | 3220u32 | 3221u32 | 3222u32 | 3223u32 | 3224u32 | 3225u32 |
+        3226u32 | 3227u32 | 3228u32 | 3229u32 | 3230u32 | 3231u32 | 3232u32 | 3233u32 | 3234u32 |
+        3235u32 | 3236u32 | 3237u32 | 3238u32 | 3239u32 | 3240u32 | 3241u32 | 3242u32 | 3243u32 |
+        3244u32 | 3245u32 | 3246u32 | 3247u32 | 3248u32 | 3249u32 | 3250u32 | 3251u32 | 3252u32 |
+        3253u32 | 3254u32 | 3255u32 | 3256u32 | 3257u32 | 3258u32 | 3259u32 | 3260u32 | 3261u32 |
+        3262u32 | 3263u32 | 3264u32 | 3265u32 | 3266u32 | 3267u32 | 3268u32 | 3269u32 | 3270u32 |
+        3271u32 | 3272u32 | 3273u32 | 3274u32 | 3275u32 | 3276u32 | 3277u32 | 3278u32 | 3279u32 |
+        3280u32 | 3281u32 | 3282u32 | 3283u32 | 3284u32 | 3285u32 | 3286u32 | 3287u32 | 3288u32 |
+        3289u32 | 3290u32 | 3291u32 | 3292u32 | 3293u32 | 3294u32 | 3295u32 | 3296u32 | 3297u32 |
+        3298u32 | 3299u32 | 3300u32 | 3301u32 | 3302u32 | 3303u32 | 3304u32 | 3305u32 | 3306u32 |
+        3307u32 | 3308u32 | 3309u32 | 3310u32 | 3311u32 | 3312u32 | 3313u32 | 3314u32 | 3315u32 |
+        3316u32 | 3317u32 | 3318u32 | 3319u32 | 3320u32 | 3321u32 | 3322u32 | 3323u32 | 3324u32 |
+        3325u32 | 3326u32 | 3327u32 | 3328u32 | 3329u32 | 3330u32 | 3331u32 | 3332u32 | 3333u32 |
+        3334u32 | 3335u32 | 3336u32 | 3337u32 | 3338u32 | 3339u32 | 3340u32 | 3341u32 | 3342u32 |
+        3343u32 | 3344u32 | 3345u32 | 3346u32 | 3347u32 | 3348u32 | 3349u32 | 3350u32 | 3351u32 |
+        3352u32 | 3353u32 | 3354u32 | 3355u32 | 3356u32 | 3357u32 | 3358u32 | 3359u32 | 3360u32 |
+        3361u32 | 3362u32 | 3363u32 | 3364u32 | 3365u32 | 3366u32 | 3367u32 | 3368u32 | 3369u32 |
+        3370u32 | 3371u32 | 3372u32 | 3373u32 | 3374u32 | 3375u32 | 3376u32 | 3377u32 | 3378u32 |
+        3379u32 | 3380u32 | 3381u32 | 3382u32 | 3383u32 | 3384u32 | 3385u32 | 3386u32 | 3387u32 |
+        3388u32 | 3389u32 | 3390u32 | 3391u32 | 3392u32 | 3393u32 | 3394u32 | 3395u32 | 3396u32 |
+        3397u32 | 3398u32 | 3399u32 | 3400u32 | 3401u32 | 3402u32 | 3403u32 | 3404u32 | 3405u32 |
+        3406u32 | 3407u32 | 3408u32 | 3409u32 | 3410u32 | 3411u32 | 3412u32 | 3413u32 | 3414u32 |
+        3415u32 | 3416u32 | 3417u32 | 3418u32 | 3419u32 | 3420u32 | 3421u32 | 3422u32 | 3423u32 |
+        3424u32 | 3425u32 | 3426u32 | 3427u32 | 3428u32 | 3429u32 | 3430u32 | 3431u32 | 3432u32 |
+        3433u32 | 3434u32 | 3435u32 | 3436u32 | 3437u32 | 3438u32 | 3439u32 | 3440u32 | 3441u32 |
+        3442u32 | 3443u32 | 3444u32 | 3445u32 | 3446u32 | 3447u32 | 3448u32 | 3449u32 | 3450u32 |
+        3451u32 | 3452u32 | 3453u32 | 3454u32 | 3455u32 | 3456u32 | 3457u32 | 3458u32 | 3459u32 |
+        3460u32 | 3461u32 | 3462u32 | 3463u32 | 3464u32 | 3465u32 | 3466u32 | 3467u32 | 3468u32 |
+        3469u32 | 3470u32 | 3471u32 | 3472u32 | 3473u32 | 3474u32 | 3475u32 | 3476u32 | 3477u32 |
+        3478u32 | 3479u32 | 3480u32 | 3481u32 | 3482u32 | 3483u32 | 3484u32 | 3485u32 | 3486u32 |
+        3487u32 | 3488u32 | 3489u32 | 3490u32 | 3491u32 | 3492u32 | 3493u32 | 3494u32 | 3495u32 |
+        3496u32 | 3497u32 | 3498u32 | 3499u32 | 3500u32 | 3501u32 | 3502u32 | 3503u32 | 3504u32 |
+        3505u32 | 3506u32 | 3507u32 | 3508u32 | 3509u32 | 3510u32 | 3511u32 | 3512u32 | 3513u32 |
+        3514u32 | 3515u32 | 3516u32 | 3517u32 | 3518u32 | 3519u32 | 3520u32 | 3521u32 | 3522u32 |
+        3523u32 | 3524u32 | 3525u32 | 3526u32 | 3527u32 | 3528u32 | 3529u32 | 3530u32 | 3531u32 |
+        3532u32 | 3533u32 | 3534u32 | 3535u32 | 3536u32 | 3537u32 | 3538u32 | 3539u32 | 3540u32 |
+        3541u32 | 3542u32 | 3543u32 | 3544u32 | 3545u32 | 3546u32 | 3547u32 | 3548u32 | 3549u32 |
+        3550u32 | 3551u32 | 3552u32 | 3553u32 | 3554u32 | 3555u32 | 3556u32 | 3557u32 | 3558u32 |
+        3559u32 | 3560u32 | 3561u32 | 3562u32 | 3563u32 | 3564u32 | 3565u32 | 3566u32 | 3567u32 |
+        3568u32 | 3569u32 | 3570u32 | 3571u32 | 3572u32 | 3573u32 | 3574u32 | 3575u32 | 3576u32 |
+        3577u32 | 3578u32 | 3579u32 | 3580u32 | 3581u32 | 3582u32 | 3583u32 | 3584u32 | 3586u32 |
+        3588u32 | 3590u32 | 3592u32 | 3594u32 | 3596u32 | 3598u32 | 3600u32 | 3602u32 | 3604u32 |
+        3606u32 | 3608u32 | 3610u32 | 3612u32 | 3614u32 | 3616u32 | 3618u32 | 3620u32 | 3622u32 |
+        3624u32 | 3626u32 | 3628u32 | 3630u32 | 3632u32 | 3634u32 | 3636u32 | 3638u32 | 3640u32 |
+        3642u32 | 3644u32 | 3646u32 | 3648u32 | 3650u32 | 3652u32 | 3654u32 | 3656u32 | 3658u32 |
+        3660u32 | 3662u32 | 3664u32 | 3666u32 | 3668u32 | 3670u32 | 3672u32 | 3674u32 | 3676u32 |
+        3678u32 | 3680u32 | 3682u32 | 3684u32 | 3686u32 | 3688u32 | 3690u32 | 3692u32 | 3694u32 |
+        3696u32 | 3698u32 | 3700u32 | 3702u32 | 3704u32 | 3706u32 | 3708u32 | 3710u32 | 3712u32 |
+        3714u32 | 3716u32 | 3718u32 | 3720u32 | 3722u32 | 3724u32 | 3726u32 | 3728u32 | 3730u32 |
+        3732u32 | 3734u32 | 3736u32 | 3738u32 | 3740u32 | 3742u32 | 3744u32 | 3746u32 | 3748u32 |
+        3750u32 | 3752u32 | 3754u32 | 3756u32 | 3758u32 | 3760u32 | 3762u32 | 3764u32 | 3766u32 |
+        3768u32 | 3770u32 | 3772u32 | 3774u32 | 3776u32 | 3778u32 | 3780u32 | 3782u32 | 3784u32 |
+        3786u32 | 3788u32 | 3790u32 | 3792u32 | 3794u32 | 3796u32 | 3798u32 | 3800u32 | 3802u32 |
+        3804u32 | 3806u32 | 3808u32 | 3810u32 | 3812u32 | 3814u32 | 3816u32 | 3818u32 | 3820u32 |
+        3822u32 | 3824u32 | 3826u32 | 3828u32 | 3830u32 | 3832u32 | 3834u32 | 3836u32 | 3838u32 =>
+            a_unk_7(mut c, mut sys, mut ar),
+        48u32 | 56u32 => a_eor_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        49u32 => a_eor_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        50u32 => a_eor_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        51u32 => a_eor_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        52u32 | 60u32 => a_eor_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        53u32 => a_eor_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        54u32 | 58u32 | 62u32 => a_eor_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        55u32 => a_eor_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        64u32 | 72u32 => a_sub_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        65u32 => a_sub_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        66u32 | 74u32 => a_sub_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        67u32 => a_sub_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        68u32 | 76u32 => a_sub_reg_asr_imm_7(mut c, mut sys, mut ar),
+        69u32 => a_sub_reg_asr_reg_7(mut c, mut sys, mut ar),
+        70u32 | 78u32 => a_sub_reg_ror_imm_7(mut c, mut sys, mut ar),
+        71u32 => a_sub_reg_ror_reg_7(mut c, mut sys, mut ar),
+        75u32 | 203u32 => a_strh_post_imm_7(mut c, mut sys, mut ar),
+        77u32 | 205u32 => a_ldrd_post_imm_7(mut c, mut sys, mut ar),
+        79u32 | 207u32 => a_strd_post_imm_7(mut c, mut sys, mut ar),
+        80u32 | 88u32 => a_sub_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        81u32 => a_sub_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        82u32 | 90u32 => a_sub_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        83u32 => a_sub_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        84u32 | 92u32 => a_sub_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        85u32 => a_sub_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        86u32 | 94u32 => a_sub_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        87u32 => a_sub_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        91u32 | 219u32 => a_ldrh_post_imm_7(mut c, mut sys, mut ar),
+        93u32 | 221u32 => a_ldrsb_post_imm_7(mut c, mut sys, mut ar),
+        95u32 | 223u32 => a_ldrsh_post_imm_7(mut c, mut sys, mut ar),
+        96u32 | 104u32 => a_rsb_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        97u32 => a_rsb_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        98u32 | 106u32 => a_rsb_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        99u32 => a_rsb_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        100u32 | 108u32 => a_rsb_reg_asr_imm_7(mut c, mut sys, mut ar),
+        101u32 => a_rsb_reg_asr_reg_7(mut c, mut sys, mut ar),
+        102u32 | 110u32 => a_rsb_reg_ror_imm_7(mut c, mut sys, mut ar),
+        103u32 => a_rsb_reg_ror_reg_7(mut c, mut sys, mut ar),
+        112u32 | 120u32 => a_rsb_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        113u32 => a_rsb_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        114u32 | 122u32 => a_rsb_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        115u32 => a_rsb_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        116u32 | 124u32 => a_rsb_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        117u32 => a_rsb_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        118u32 | 126u32 => a_rsb_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        119u32 => a_rsb_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        128u32 | 136u32 => a_add_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        129u32 => a_add_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        130u32 | 138u32 => a_add_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        131u32 => a_add_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        132u32 | 140u32 => a_add_reg_asr_imm_7(mut c, mut sys, mut ar),
+        133u32 => a_add_reg_asr_reg_7(mut c, mut sys, mut ar),
+        134u32 | 142u32 => a_add_reg_ror_imm_7(mut c, mut sys, mut ar),
+        135u32 => a_add_reg_ror_reg_7(mut c, mut sys, mut ar),
+        137u32 | 153u32 => a_umull_7(mut c, mut sys, mut ar),
+        144u32 | 152u32 => a_add_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        145u32 => a_add_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        146u32 | 154u32 => a_add_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        147u32 => a_add_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        148u32 | 156u32 => a_add_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        149u32 => a_add_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        150u32 | 158u32 => a_add_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        151u32 => a_add_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        160u32 | 168u32 => a_adc_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        161u32 => a_adc_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        162u32 | 170u32 => a_adc_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        163u32 => a_adc_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        164u32 | 172u32 => a_adc_reg_asr_imm_7(mut c, mut sys, mut ar),
+        165u32 => a_adc_reg_asr_reg_7(mut c, mut sys, mut ar),
+        166u32 | 174u32 => a_adc_reg_ror_imm_7(mut c, mut sys, mut ar),
+        167u32 => a_adc_reg_ror_reg_7(mut c, mut sys, mut ar),
+        169u32 | 185u32 => a_umlal_7(mut c, mut sys, mut ar),
+        176u32 | 184u32 => a_adc_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        177u32 => a_adc_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        178u32 | 186u32 => a_adc_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        179u32 => a_adc_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        180u32 | 188u32 => a_adc_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        181u32 => a_adc_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        182u32 | 190u32 => a_adc_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        183u32 => a_adc_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        192u32 | 200u32 => a_sbc_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        193u32 => a_sbc_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        194u32 | 202u32 => a_sbc_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        195u32 => a_sbc_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        196u32 | 204u32 => a_sbc_reg_asr_imm_7(mut c, mut sys, mut ar),
+        197u32 => a_sbc_reg_asr_reg_7(mut c, mut sys, mut ar),
+        198u32 | 206u32 => a_sbc_reg_ror_imm_7(mut c, mut sys, mut ar),
+        199u32 => a_sbc_reg_ror_reg_7(mut c, mut sys, mut ar),
+        201u32 | 217u32 => a_smull_7(mut c, mut sys, mut ar),
+        208u32 | 216u32 => a_sbc_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        209u32 => a_sbc_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        210u32 | 218u32 => a_sbc_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        211u32 => a_sbc_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        212u32 | 220u32 => a_sbc_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        213u32 => a_sbc_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        214u32 | 222u32 => a_sbc_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        215u32 => a_sbc_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        224u32 | 232u32 => a_rsc_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        225u32 => a_rsc_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        226u32 | 234u32 => a_rsc_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        227u32 => a_rsc_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        228u32 | 236u32 => a_rsc_reg_asr_imm_7(mut c, mut sys, mut ar),
+        229u32 => a_rsc_reg_asr_reg_7(mut c, mut sys, mut ar),
+        230u32 | 238u32 => a_rsc_reg_ror_imm_7(mut c, mut sys, mut ar),
+        231u32 => a_rsc_reg_ror_reg_7(mut c, mut sys, mut ar),
+        233u32 | 249u32 => a_smlal_7(mut c, mut sys, mut ar),
+        240u32 | 248u32 => a_rsc_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        241u32 => a_rsc_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        242u32 | 250u32 => a_rsc_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        243u32 => a_rsc_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        244u32 | 252u32 => a_rsc_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        245u32 => a_rsc_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        246u32 | 254u32 => a_rsc_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        247u32 => a_rsc_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        256u32 | 320u32 => a_mrs_7(mut c, mut sys, mut ar),
+        261u32 => a_qadd_7(mut c, mut sys, mut ar),
+        264u32 | 266u32 | 268u32 | 270u32 => a_smlaxy_7(mut c, mut sys, mut ar),
+        265u32 => a_swp_7(mut c, mut sys, mut ar),
+        267u32 | 299u32 | 395u32 | 427u32 => a_strh_reg_7(mut c, mut sys, mut ar),
+        269u32 | 301u32 | 397u32 | 429u32 => a_ldrd_reg_7(mut c, mut sys, mut ar),
+        271u32 | 303u32 | 399u32 | 431u32 => a_strd_reg_7(mut c, mut sys, mut ar),
+        272u32 | 280u32 => a_tst_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        273u32 => a_tst_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        274u32 | 282u32 => a_tst_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        275u32 => a_tst_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        276u32 | 284u32 => a_tst_reg_asr_imm_7(mut c, mut sys, mut ar),
+        277u32 => a_tst_reg_asr_reg_7(mut c, mut sys, mut ar),
+        278u32 | 286u32 => a_tst_reg_ror_imm_7(mut c, mut sys, mut ar),
+        279u32 => a_tst_reg_ror_reg_7(mut c, mut sys, mut ar),
+        283u32 | 315u32 | 411u32 | 443u32 => a_ldrh_reg_7(mut c, mut sys, mut ar),
+        285u32 | 317u32 | 413u32 | 445u32 => a_ldrsb_reg_7(mut c, mut sys, mut ar),
+        287u32 | 319u32 | 415u32 | 447u32 => a_ldrsh_reg_7(mut c, mut sys, mut ar),
+        288u32 | 352u32 => a_msr_reg_7(mut c, mut sys, mut ar),
+        289u32 => a_bx_7(mut c, mut sys, mut ar),
+        291u32 => a_blx_reg_7(mut c, mut sys, mut ar),
+        293u32 => a_qsub_7(mut c, mut sys, mut ar),
+        296u32 | 300u32 => a_smlawy_7(mut c, mut sys, mut ar),
+        298u32 | 302u32 => a_smulwy_7(mut c, mut sys, mut ar),
+        304u32 | 312u32 => a_teq_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        305u32 => a_teq_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        306u32 | 314u32 => a_teq_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        307u32 => a_teq_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        308u32 | 316u32 => a_teq_reg_asr_imm_7(mut c, mut sys, mut ar),
+        309u32 => a_teq_reg_asr_reg_7(mut c, mut sys, mut ar),
+        310u32 | 318u32 => a_teq_reg_ror_imm_7(mut c, mut sys, mut ar),
+        311u32 => a_teq_reg_ror_reg_7(mut c, mut sys, mut ar),
+        325u32 => a_qdadd_7(mut c, mut sys, mut ar),
+        328u32 | 330u32 | 332u32 | 334u32 => a_smlalxy_7(mut c, mut sys, mut ar),
+        329u32 => a_swpb_7(mut c, mut sys, mut ar),
+        331u32 | 363u32 | 459u32 | 491u32 => a_strh_imm_7(mut c, mut sys, mut ar),
+        333u32 | 365u32 | 461u32 | 493u32 => a_ldrd_imm_7(mut c, mut sys, mut ar),
+        335u32 | 367u32 | 463u32 | 495u32 => a_strd_imm_7(mut c, mut sys, mut ar),
+        336u32 | 344u32 => a_cmp_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        337u32 => a_cmp_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        338u32 | 346u32 => a_cmp_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        339u32 => a_cmp_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        340u32 | 348u32 => a_cmp_reg_asr_imm_7(mut c, mut sys, mut ar),
+        341u32 => a_cmp_reg_asr_reg_7(mut c, mut sys, mut ar),
+        342u32 | 350u32 => a_cmp_reg_ror_imm_7(mut c, mut sys, mut ar),
+        343u32 => a_cmp_reg_ror_reg_7(mut c, mut sys, mut ar),
+        347u32 | 379u32 | 475u32 | 507u32 => a_ldrh_imm_7(mut c, mut sys, mut ar),
+        349u32 | 381u32 | 477u32 | 509u32 => a_ldrsb_imm_7(mut c, mut sys, mut ar),
+        351u32 | 383u32 | 479u32 | 511u32 => a_ldrsh_imm_7(mut c, mut sys, mut ar),
+        353u32 => a_clz_7(mut c, mut sys, mut ar),
+        357u32 => a_qdsub_7(mut c, mut sys, mut ar),
+        360u32 | 362u32 | 364u32 | 366u32 => a_smulxy_7(mut c, mut sys, mut ar),
+        368u32 | 376u32 => a_cmn_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        369u32 => a_cmn_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        370u32 | 378u32 => a_cmn_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        371u32 => a_cmn_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        372u32 | 380u32 => a_cmn_reg_asr_imm_7(mut c, mut sys, mut ar),
+        373u32 => a_cmn_reg_asr_reg_7(mut c, mut sys, mut ar),
+        374u32 | 382u32 => a_cmn_reg_ror_imm_7(mut c, mut sys, mut ar),
+        375u32 => a_cmn_reg_ror_reg_7(mut c, mut sys, mut ar),
+        384u32 | 392u32 => a_orr_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        385u32 => a_orr_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        386u32 | 394u32 => a_orr_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        387u32 => a_orr_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        388u32 | 396u32 => a_orr_reg_asr_imm_7(mut c, mut sys, mut ar),
+        389u32 => a_orr_reg_asr_reg_7(mut c, mut sys, mut ar),
+        390u32 | 398u32 => a_orr_reg_ror_imm_7(mut c, mut sys, mut ar),
+        391u32 => a_orr_reg_ror_reg_7(mut c, mut sys, mut ar),
+        400u32 | 408u32 => a_orr_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        401u32 => a_orr_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        402u32 | 410u32 => a_orr_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        403u32 => a_orr_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        404u32 | 412u32 => a_orr_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        405u32 => a_orr_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        406u32 | 414u32 => a_orr_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        407u32 => a_orr_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        416u32 | 424u32 => a_mov_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        417u32 => a_mov_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        418u32 | 426u32 => a_mov_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        419u32 => a_mov_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        420u32 | 428u32 => a_mov_reg_asr_imm_7(mut c, mut sys, mut ar),
+        421u32 => a_mov_reg_asr_reg_7(mut c, mut sys, mut ar),
+        422u32 | 430u32 => a_mov_reg_ror_imm_7(mut c, mut sys, mut ar),
+        423u32 => a_mov_reg_ror_reg_7(mut c, mut sys, mut ar),
+        432u32 | 440u32 => a_mov_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        433u32 => a_mov_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        434u32 | 442u32 => a_mov_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        435u32 => a_mov_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        436u32 | 444u32 => a_mov_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        437u32 => a_mov_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        438u32 | 446u32 => a_mov_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        439u32 => a_mov_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        448u32 | 456u32 => a_bic_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        449u32 => a_bic_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        450u32 | 458u32 => a_bic_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        451u32 => a_bic_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        452u32 | 460u32 => a_bic_reg_asr_imm_7(mut c, mut sys, mut ar),
+        453u32 => a_bic_reg_asr_reg_7(mut c, mut sys, mut ar),
+        454u32 | 462u32 => a_bic_reg_ror_imm_7(mut c, mut sys, mut ar),
+        455u32 => a_bic_reg_ror_reg_7(mut c, mut sys, mut ar),
+        464u32 | 472u32 => a_bic_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        465u32 => a_bic_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        466u32 | 474u32 => a_bic_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        467u32 => a_bic_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        468u32 | 476u32 => a_bic_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        469u32 => a_bic_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        470u32 | 478u32 => a_bic_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        471u32 => a_bic_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        480u32 | 488u32 => a_mvn_reg_lsl_imm_7(mut c, mut sys, mut ar),
+        481u32 => a_mvn_reg_lsl_reg_7(mut c, mut sys, mut ar),
+        482u32 | 490u32 => a_mvn_reg_lsr_imm_7(mut c, mut sys, mut ar),
+        483u32 => a_mvn_reg_lsr_reg_7(mut c, mut sys, mut ar),
+        484u32 | 492u32 => a_mvn_reg_asr_imm_7(mut c, mut sys, mut ar),
+        485u32 => a_mvn_reg_asr_reg_7(mut c, mut sys, mut ar),
+        486u32 | 494u32 => a_mvn_reg_ror_imm_7(mut c, mut sys, mut ar),
+        487u32 => a_mvn_reg_ror_reg_7(mut c, mut sys, mut ar),
+        496u32 | 504u32 => a_mvn_reg_lsl_imm_s_7(mut c, mut sys, mut ar),
+        497u32 => a_mvn_reg_lsl_reg_s_7(mut c, mut sys, mut ar),
+        498u32 | 506u32 => a_mvn_reg_lsr_imm_s_7(mut c, mut sys, mut ar),
+        499u32 => a_mvn_reg_lsr_reg_s_7(mut c, mut sys, mut ar),
+        500u32 | 508u32 => a_mvn_reg_asr_imm_s_7(mut c, mut sys, mut ar),
+        501u32 => a_mvn_reg_asr_reg_s_7(mut c, mut sys, mut ar),
+        502u32 | 510u32 => a_mvn_reg_ror_imm_s_7(mut c, mut sys, mut ar),
+        503u32 => a_mvn_reg_ror_reg_s_7(mut c, mut sys, mut ar),
+        512u32 | 513u32 | 514u32 | 515u32 | 516u32 | 517u32 | 518u32 | 519u32 | 520u32 | 521u32 |
+        522u32 | 523u32 | 524u32 | 525u32 | 526u32 | 527u32 =>
+            a_and_imm_7(mut c, mut sys, mut ar),
+        528u32 | 529u32 | 530u32 | 531u32 | 532u32 | 533u32 | 534u32 | 535u32 | 536u32 | 537u32 |
+        538u32 | 539u32 | 540u32 | 541u32 | 542u32 | 543u32 =>
+            a_and_imm_s_7(mut c, mut sys, mut ar),
+        544u32 | 545u32 | 546u32 | 547u32 | 548u32 | 549u32 | 550u32 | 551u32 | 552u32 | 553u32 |
+        554u32 | 555u32 | 556u32 | 557u32 | 558u32 | 559u32 =>
+            a_eor_imm_7(mut c, mut sys, mut ar),
+        560u32 | 561u32 | 562u32 | 563u32 | 564u32 | 565u32 | 566u32 | 567u32 | 568u32 | 569u32 |
+        570u32 | 571u32 | 572u32 | 573u32 | 574u32 | 575u32 =>
+            a_eor_imm_s_7(mut c, mut sys, mut ar),
+        576u32 | 577u32 | 578u32 | 579u32 | 580u32 | 581u32 | 582u32 | 583u32 | 584u32 | 585u32 |
+        586u32 | 587u32 | 588u32 | 589u32 | 590u32 | 591u32 =>
+            a_sub_imm_7(mut c, mut sys, mut ar),
+        592u32 | 593u32 | 594u32 | 595u32 | 596u32 | 597u32 | 598u32 | 599u32 | 600u32 | 601u32 |
+        602u32 | 603u32 | 604u32 | 605u32 | 606u32 | 607u32 =>
+            a_sub_imm_s_7(mut c, mut sys, mut ar),
+        608u32 | 609u32 | 610u32 | 611u32 | 612u32 | 613u32 | 614u32 | 615u32 | 616u32 | 617u32 |
+        618u32 | 619u32 | 620u32 | 621u32 | 622u32 | 623u32 =>
+            a_rsb_imm_7(mut c, mut sys, mut ar),
+        624u32 | 625u32 | 626u32 | 627u32 | 628u32 | 629u32 | 630u32 | 631u32 | 632u32 | 633u32 |
+        634u32 | 635u32 | 636u32 | 637u32 | 638u32 | 639u32 =>
+            a_rsb_imm_s_7(mut c, mut sys, mut ar),
+        640u32 | 641u32 | 642u32 | 643u32 | 644u32 | 645u32 | 646u32 | 647u32 | 648u32 | 649u32 |
+        650u32 | 651u32 | 652u32 | 653u32 | 654u32 | 655u32 =>
+            a_add_imm_7(mut c, mut sys, mut ar),
+        656u32 | 657u32 | 658u32 | 659u32 | 660u32 | 661u32 | 662u32 | 663u32 | 664u32 | 665u32 |
+        666u32 | 667u32 | 668u32 | 669u32 | 670u32 | 671u32 =>
+            a_add_imm_s_7(mut c, mut sys, mut ar),
+        672u32 | 673u32 | 674u32 | 675u32 | 676u32 | 677u32 | 678u32 | 679u32 | 680u32 | 681u32 |
+        682u32 | 683u32 | 684u32 | 685u32 | 686u32 | 687u32 =>
+            a_adc_imm_7(mut c, mut sys, mut ar),
+        688u32 | 689u32 | 690u32 | 691u32 | 692u32 | 693u32 | 694u32 | 695u32 | 696u32 | 697u32 |
+        698u32 | 699u32 | 700u32 | 701u32 | 702u32 | 703u32 =>
+            a_adc_imm_s_7(mut c, mut sys, mut ar),
+        704u32 | 705u32 | 706u32 | 707u32 | 708u32 | 709u32 | 710u32 | 711u32 | 712u32 | 713u32 |
+        714u32 | 715u32 | 716u32 | 717u32 | 718u32 | 719u32 =>
+            a_sbc_imm_7(mut c, mut sys, mut ar),
+        720u32 | 721u32 | 722u32 | 723u32 | 724u32 | 725u32 | 726u32 | 727u32 | 728u32 | 729u32 |
+        730u32 | 731u32 | 732u32 | 733u32 | 734u32 | 735u32 =>
+            a_sbc_imm_s_7(mut c, mut sys, mut ar),
+        736u32 | 737u32 | 738u32 | 739u32 | 740u32 | 741u32 | 742u32 | 743u32 | 744u32 | 745u32 |
+        746u32 | 747u32 | 748u32 | 749u32 | 750u32 | 751u32 =>
+            a_rsc_imm_7(mut c, mut sys, mut ar),
+        752u32 | 753u32 | 754u32 | 755u32 | 756u32 | 757u32 | 758u32 | 759u32 | 760u32 | 761u32 |
+        762u32 | 763u32 | 764u32 | 765u32 | 766u32 | 767u32 =>
+            a_rsc_imm_s_7(mut c, mut sys, mut ar),
+        784u32 | 785u32 | 786u32 | 787u32 | 788u32 | 789u32 | 790u32 | 791u32 | 792u32 | 793u32 |
+        794u32 | 795u32 | 796u32 | 797u32 | 798u32 | 799u32 =>
+            a_tst_imm_7(mut c, mut sys, mut ar),
+        800u32 | 801u32 | 802u32 | 803u32 | 804u32 | 805u32 | 806u32 | 807u32 | 808u32 | 809u32 |
+        810u32 | 811u32 | 812u32 | 813u32 | 814u32 | 815u32 | 864u32 | 865u32 | 866u32 | 867u32 |
+        868u32 | 869u32 | 870u32 | 871u32 | 872u32 | 873u32 | 874u32 | 875u32 | 876u32 | 877u32 |
+        878u32 | 879u32 =>
+            a_msr_imm_7(mut c, mut sys, mut ar),
+        816u32 | 817u32 | 818u32 | 819u32 | 820u32 | 821u32 | 822u32 | 823u32 | 824u32 | 825u32 |
+        826u32 | 827u32 | 828u32 | 829u32 | 830u32 | 831u32 =>
+            a_teq_imm_7(mut c, mut sys, mut ar),
+        848u32 | 849u32 | 850u32 | 851u32 | 852u32 | 853u32 | 854u32 | 855u32 | 856u32 | 857u32 |
+        858u32 | 859u32 | 860u32 | 861u32 | 862u32 | 863u32 =>
+            a_cmp_imm_7(mut c, mut sys, mut ar),
+        880u32 | 881u32 | 882u32 | 883u32 | 884u32 | 885u32 | 886u32 | 887u32 | 888u32 | 889u32 |
+        890u32 | 891u32 | 892u32 | 893u32 | 894u32 | 895u32 =>
+            a_cmn_imm_7(mut c, mut sys, mut ar),
+        896u32 | 897u32 | 898u32 | 899u32 | 900u32 | 901u32 | 902u32 | 903u32 | 904u32 | 905u32 |
+        906u32 | 907u32 | 908u32 | 909u32 | 910u32 | 911u32 =>
+            a_orr_imm_7(mut c, mut sys, mut ar),
+        912u32 | 913u32 | 914u32 | 915u32 | 916u32 | 917u32 | 918u32 | 919u32 | 920u32 | 921u32 |
+        922u32 | 923u32 | 924u32 | 925u32 | 926u32 | 927u32 =>
+            a_orr_imm_s_7(mut c, mut sys, mut ar),
+        928u32 | 929u32 | 930u32 | 931u32 | 932u32 | 933u32 | 934u32 | 935u32 | 936u32 | 937u32 |
+        938u32 | 939u32 | 940u32 | 941u32 | 942u32 | 943u32 =>
+            a_mov_imm_7(mut c, mut sys, mut ar),
+        944u32 | 945u32 | 946u32 | 947u32 | 948u32 | 949u32 | 950u32 | 951u32 | 952u32 | 953u32 |
+        954u32 | 955u32 | 956u32 | 957u32 | 958u32 | 959u32 =>
+            a_mov_imm_s_7(mut c, mut sys, mut ar),
+        960u32 | 961u32 | 962u32 | 963u32 | 964u32 | 965u32 | 966u32 | 967u32 | 968u32 | 969u32 |
+        970u32 | 971u32 | 972u32 | 973u32 | 974u32 | 975u32 =>
+            a_bic_imm_7(mut c, mut sys, mut ar),
+        976u32 | 977u32 | 978u32 | 979u32 | 980u32 | 981u32 | 982u32 | 983u32 | 984u32 | 985u32 |
+        986u32 | 987u32 | 988u32 | 989u32 | 990u32 | 991u32 =>
+            a_bic_imm_s_7(mut c, mut sys, mut ar),
+        992u32 | 993u32 | 994u32 | 995u32 | 996u32 | 997u32 | 998u32 | 999u32 | 1000u32 | 1001u32 |
+        1002u32 | 1003u32 | 1004u32 | 1005u32 | 1006u32 | 1007u32 =>
+            a_mvn_imm_7(mut c, mut sys, mut ar),
+        1008u32 | 1009u32 | 1010u32 | 1011u32 | 1012u32 | 1013u32 | 1014u32 | 1015u32 | 1016u32 |
+        1017u32 | 1018u32 | 1019u32 | 1020u32 | 1021u32 | 1022u32 | 1023u32 =>
+            a_mvn_imm_s_7(mut c, mut sys, mut ar),
+        1024u32 | 1025u32 | 1026u32 | 1027u32 | 1028u32 | 1029u32 | 1030u32 | 1031u32 | 1032u32 |
+        1033u32 | 1034u32 | 1035u32 | 1036u32 | 1037u32 | 1038u32 | 1039u32 | 1056u32 | 1057u32 |
+        1058u32 | 1059u32 | 1060u32 | 1061u32 | 1062u32 | 1063u32 | 1064u32 | 1065u32 | 1066u32 |
+        1067u32 | 1068u32 | 1069u32 | 1070u32 | 1071u32 | 1152u32 | 1153u32 | 1154u32 | 1155u32 |
+        1156u32 | 1157u32 | 1158u32 | 1159u32 | 1160u32 | 1161u32 | 1162u32 | 1163u32 | 1164u32 |
+        1165u32 | 1166u32 | 1167u32 | 1184u32 | 1185u32 | 1186u32 | 1187u32 | 1188u32 | 1189u32 |
+        1190u32 | 1191u32 | 1192u32 | 1193u32 | 1194u32 | 1195u32 | 1196u32 | 1197u32 | 1198u32 |
+        1199u32 =>
+            a_str_post_imm_7(mut c, mut sys, mut ar),
+        1040u32 | 1041u32 | 1042u32 | 1043u32 | 1044u32 | 1045u32 | 1046u32 | 1047u32 | 1048u32 |
+        1049u32 | 1050u32 | 1051u32 | 1052u32 | 1053u32 | 1054u32 | 1055u32 | 1072u32 | 1073u32 |
+        1074u32 | 1075u32 | 1076u32 | 1077u32 | 1078u32 | 1079u32 | 1080u32 | 1081u32 | 1082u32 |
+        1083u32 | 1084u32 | 1085u32 | 1086u32 | 1087u32 | 1168u32 | 1169u32 | 1170u32 | 1171u32 |
+        1172u32 | 1173u32 | 1174u32 | 1175u32 | 1176u32 | 1177u32 | 1178u32 | 1179u32 | 1180u32 |
+        1181u32 | 1182u32 | 1183u32 | 1200u32 | 1201u32 | 1202u32 | 1203u32 | 1204u32 | 1205u32 |
+        1206u32 | 1207u32 | 1208u32 | 1209u32 | 1210u32 | 1211u32 | 1212u32 | 1213u32 | 1214u32 |
+        1215u32 =>
+            a_ldr_post_imm_7(mut c, mut sys, mut ar),
+        1088u32 | 1089u32 | 1090u32 | 1091u32 | 1092u32 | 1093u32 | 1094u32 | 1095u32 | 1096u32 |
+        1097u32 | 1098u32 | 1099u32 | 1100u32 | 1101u32 | 1102u32 | 1103u32 | 1120u32 | 1121u32 |
+        1122u32 | 1123u32 | 1124u32 | 1125u32 | 1126u32 | 1127u32 | 1128u32 | 1129u32 | 1130u32 |
+        1131u32 | 1132u32 | 1133u32 | 1134u32 | 1135u32 | 1216u32 | 1217u32 | 1218u32 | 1219u32 |
+        1220u32 | 1221u32 | 1222u32 | 1223u32 | 1224u32 | 1225u32 | 1226u32 | 1227u32 | 1228u32 |
+        1229u32 | 1230u32 | 1231u32 | 1248u32 | 1249u32 | 1250u32 | 1251u32 | 1252u32 | 1253u32 |
+        1254u32 | 1255u32 | 1256u32 | 1257u32 | 1258u32 | 1259u32 | 1260u32 | 1261u32 | 1262u32 |
+        1263u32 =>
+            a_strb_post_imm_7(mut c, mut sys, mut ar),
+        1104u32 | 1105u32 | 1106u32 | 1107u32 | 1108u32 | 1109u32 | 1110u32 | 1111u32 | 1112u32 |
+        1113u32 | 1114u32 | 1115u32 | 1116u32 | 1117u32 | 1118u32 | 1119u32 | 1136u32 | 1137u32 |
+        1138u32 | 1139u32 | 1140u32 | 1141u32 | 1142u32 | 1143u32 | 1144u32 | 1145u32 | 1146u32 |
+        1147u32 | 1148u32 | 1149u32 | 1150u32 | 1151u32 | 1232u32 | 1233u32 | 1234u32 | 1235u32 |
+        1236u32 | 1237u32 | 1238u32 | 1239u32 | 1240u32 | 1241u32 | 1242u32 | 1243u32 | 1244u32 |
+        1245u32 | 1246u32 | 1247u32 | 1264u32 | 1265u32 | 1266u32 | 1267u32 | 1268u32 | 1269u32 |
+        1270u32 | 1271u32 | 1272u32 | 1273u32 | 1274u32 | 1275u32 | 1276u32 | 1277u32 | 1278u32 |
+        1279u32 =>
+            a_ldrb_post_imm_7(mut c, mut sys, mut ar),
+        1280u32 | 1281u32 | 1282u32 | 1283u32 | 1284u32 | 1285u32 | 1286u32 | 1287u32 | 1288u32 |
+        1289u32 | 1290u32 | 1291u32 | 1292u32 | 1293u32 | 1294u32 | 1295u32 | 1312u32 | 1313u32 |
+        1314u32 | 1315u32 | 1316u32 | 1317u32 | 1318u32 | 1319u32 | 1320u32 | 1321u32 | 1322u32 |
+        1323u32 | 1324u32 | 1325u32 | 1326u32 | 1327u32 | 1408u32 | 1409u32 | 1410u32 | 1411u32 |
+        1412u32 | 1413u32 | 1414u32 | 1415u32 | 1416u32 | 1417u32 | 1418u32 | 1419u32 | 1420u32 |
+        1421u32 | 1422u32 | 1423u32 | 1440u32 | 1441u32 | 1442u32 | 1443u32 | 1444u32 | 1445u32 |
+        1446u32 | 1447u32 | 1448u32 | 1449u32 | 1450u32 | 1451u32 | 1452u32 | 1453u32 | 1454u32 |
+        1455u32 =>
+            a_str_imm_7(mut c, mut sys, mut ar),
+        1296u32 | 1297u32 | 1298u32 | 1299u32 | 1300u32 | 1301u32 | 1302u32 | 1303u32 | 1304u32 |
+        1305u32 | 1306u32 | 1307u32 | 1308u32 | 1309u32 | 1310u32 | 1311u32 | 1328u32 | 1329u32 |
+        1330u32 | 1331u32 | 1332u32 | 1333u32 | 1334u32 | 1335u32 | 1336u32 | 1337u32 | 1338u32 |
+        1339u32 | 1340u32 | 1341u32 | 1342u32 | 1343u32 | 1424u32 | 1425u32 | 1426u32 | 1427u32 |
+        1428u32 | 1429u32 | 1430u32 | 1431u32 | 1432u32 | 1433u32 | 1434u32 | 1435u32 | 1436u32 |
+        1437u32 | 1438u32 | 1439u32 | 1456u32 | 1457u32 | 1458u32 | 1459u32 | 1460u32 | 1461u32 |
+        1462u32 | 1463u32 | 1464u32 | 1465u32 | 1466u32 | 1467u32 | 1468u32 | 1469u32 | 1470u32 |
+        1471u32 =>
+            a_ldr_imm_7(mut c, mut sys, mut ar),
+        1344u32 | 1345u32 | 1346u32 | 1347u32 | 1348u32 | 1349u32 | 1350u32 | 1351u32 | 1352u32 |
+        1353u32 | 1354u32 | 1355u32 | 1356u32 | 1357u32 | 1358u32 | 1359u32 | 1376u32 | 1377u32 |
+        1378u32 | 1379u32 | 1380u32 | 1381u32 | 1382u32 | 1383u32 | 1384u32 | 1385u32 | 1386u32 |
+        1387u32 | 1388u32 | 1389u32 | 1390u32 | 1391u32 | 1472u32 | 1473u32 | 1474u32 | 1475u32 |
+        1476u32 | 1477u32 | 1478u32 | 1479u32 | 1480u32 | 1481u32 | 1482u32 | 1483u32 | 1484u32 |
+        1485u32 | 1486u32 | 1487u32 | 1504u32 | 1505u32 | 1506u32 | 1507u32 | 1508u32 | 1509u32 |
+        1510u32 | 1511u32 | 1512u32 | 1513u32 | 1514u32 | 1515u32 | 1516u32 | 1517u32 | 1518u32 |
+        1519u32 =>
+            a_strb_imm_7(mut c, mut sys, mut ar),
+        1360u32 | 1361u32 | 1362u32 | 1363u32 | 1364u32 | 1365u32 | 1366u32 | 1367u32 | 1368u32 |
+        1369u32 | 1370u32 | 1371u32 | 1372u32 | 1373u32 | 1374u32 | 1375u32 | 1392u32 | 1393u32 |
+        1394u32 | 1395u32 | 1396u32 | 1397u32 | 1398u32 | 1399u32 | 1400u32 | 1401u32 | 1402u32 |
+        1403u32 | 1404u32 | 1405u32 | 1406u32 | 1407u32 | 1488u32 | 1489u32 | 1490u32 | 1491u32 |
+        1492u32 | 1493u32 | 1494u32 | 1495u32 | 1496u32 | 1497u32 | 1498u32 | 1499u32 | 1500u32 |
+        1501u32 | 1502u32 | 1503u32 | 1520u32 | 1521u32 | 1522u32 | 1523u32 | 1524u32 | 1525u32 |
+        1526u32 | 1527u32 | 1528u32 | 1529u32 | 1530u32 | 1531u32 | 1532u32 | 1533u32 | 1534u32 |
+        1535u32 =>
+            a_ldrb_imm_7(mut c, mut sys, mut ar),
+        1536u32 | 1544u32 | 1568u32 | 1576u32 | 1664u32 | 1672u32 | 1696u32 | 1704u32 =>
+            a_str_post_reg_lsl_7(mut c, mut sys, mut ar),
+        1538u32 | 1546u32 | 1570u32 | 1578u32 | 1666u32 | 1674u32 | 1698u32 | 1706u32 =>
+            a_str_post_reg_lsr_7(mut c, mut sys, mut ar),
+        1540u32 | 1548u32 | 1572u32 | 1580u32 | 1668u32 | 1676u32 | 1700u32 | 1708u32 =>
+            a_str_post_reg_asr_7(mut c, mut sys, mut ar),
+        1542u32 | 1550u32 | 1574u32 | 1582u32 | 1670u32 | 1678u32 | 1702u32 | 1710u32 =>
+            a_str_post_reg_ror_7(mut c, mut sys, mut ar),
+        1552u32 | 1560u32 | 1584u32 | 1592u32 | 1680u32 | 1688u32 | 1712u32 | 1720u32 =>
+            a_ldr_post_reg_lsl_7(mut c, mut sys, mut ar),
+        1554u32 | 1562u32 | 1586u32 | 1594u32 | 1682u32 | 1690u32 | 1714u32 | 1722u32 =>
+            a_ldr_post_reg_lsr_7(mut c, mut sys, mut ar),
+        1556u32 | 1564u32 | 1588u32 | 1596u32 | 1684u32 | 1692u32 | 1716u32 | 1724u32 =>
+            a_ldr_post_reg_asr_7(mut c, mut sys, mut ar),
+        1558u32 | 1566u32 | 1590u32 | 1598u32 | 1686u32 | 1694u32 | 1718u32 | 1726u32 =>
+            a_ldr_post_reg_ror_7(mut c, mut sys, mut ar),
+        1600u32 | 1608u32 | 1632u32 | 1640u32 | 1728u32 | 1736u32 | 1760u32 | 1768u32 =>
+            a_strb_post_reg_lsl_7(mut c, mut sys, mut ar),
+        1602u32 | 1610u32 | 1634u32 | 1642u32 | 1730u32 | 1738u32 | 1762u32 | 1770u32 =>
+            a_strb_post_reg_lsr_7(mut c, mut sys, mut ar),
+        1604u32 | 1612u32 | 1636u32 | 1644u32 | 1732u32 | 1740u32 | 1764u32 | 1772u32 =>
+            a_strb_post_reg_asr_7(mut c, mut sys, mut ar),
+        1606u32 | 1614u32 | 1638u32 | 1646u32 | 1734u32 | 1742u32 | 1766u32 | 1774u32 =>
+            a_strb_post_reg_ror_7(mut c, mut sys, mut ar),
+        1616u32 | 1624u32 | 1648u32 | 1656u32 | 1744u32 | 1752u32 | 1776u32 | 1784u32 =>
+            a_ldrb_post_reg_lsl_7(mut c, mut sys, mut ar),
+        1618u32 | 1626u32 | 1650u32 | 1658u32 | 1746u32 | 1754u32 | 1778u32 | 1786u32 =>
+            a_ldrb_post_reg_lsr_7(mut c, mut sys, mut ar),
+        1620u32 | 1628u32 | 1652u32 | 1660u32 | 1748u32 | 1756u32 | 1780u32 | 1788u32 =>
+            a_ldrb_post_reg_asr_7(mut c, mut sys, mut ar),
+        1622u32 | 1630u32 | 1654u32 | 1662u32 | 1750u32 | 1758u32 | 1782u32 | 1790u32 =>
+            a_ldrb_post_reg_ror_7(mut c, mut sys, mut ar),
+        1792u32 | 1800u32 | 1824u32 | 1832u32 | 1920u32 | 1928u32 | 1952u32 | 1960u32 =>
+            a_str_reg_lsl_7(mut c, mut sys, mut ar),
+        1794u32 | 1802u32 | 1826u32 | 1834u32 | 1922u32 | 1930u32 | 1954u32 | 1962u32 =>
+            a_str_reg_lsr_7(mut c, mut sys, mut ar),
+        1796u32 | 1804u32 | 1828u32 | 1836u32 | 1924u32 | 1932u32 | 1956u32 | 1964u32 =>
+            a_str_reg_asr_7(mut c, mut sys, mut ar),
+        1798u32 | 1806u32 | 1830u32 | 1838u32 | 1926u32 | 1934u32 | 1958u32 | 1966u32 =>
+            a_str_reg_ror_7(mut c, mut sys, mut ar),
+        1808u32 | 1816u32 | 1840u32 | 1848u32 | 1936u32 | 1944u32 | 1968u32 | 1976u32 =>
+            a_ldr_reg_lsl_7(mut c, mut sys, mut ar),
+        1810u32 | 1818u32 | 1842u32 | 1850u32 | 1938u32 | 1946u32 | 1970u32 | 1978u32 =>
+            a_ldr_reg_lsr_7(mut c, mut sys, mut ar),
+        1812u32 | 1820u32 | 1844u32 | 1852u32 | 1940u32 | 1948u32 | 1972u32 | 1980u32 =>
+            a_ldr_reg_asr_7(mut c, mut sys, mut ar),
+        1814u32 | 1822u32 | 1846u32 | 1854u32 | 1942u32 | 1950u32 | 1974u32 | 1982u32 =>
+            a_ldr_reg_ror_7(mut c, mut sys, mut ar),
+        1856u32 | 1864u32 | 1888u32 | 1896u32 | 1984u32 | 1992u32 | 2016u32 | 2024u32 =>
+            a_strb_reg_lsl_7(mut c, mut sys, mut ar),
+        1858u32 | 1866u32 | 1890u32 | 1898u32 | 1986u32 | 1994u32 | 2018u32 | 2026u32 =>
+            a_strb_reg_lsr_7(mut c, mut sys, mut ar),
+        1860u32 | 1868u32 | 1892u32 | 1900u32 | 1988u32 | 1996u32 | 2020u32 | 2028u32 =>
+            a_strb_reg_asr_7(mut c, mut sys, mut ar),
+        1862u32 | 1870u32 | 1894u32 | 1902u32 | 1990u32 | 1998u32 | 2022u32 | 2030u32 =>
+            a_strb_reg_ror_7(mut c, mut sys, mut ar),
+        1872u32 | 1880u32 | 1904u32 | 1912u32 | 2000u32 | 2008u32 | 2032u32 | 2040u32 =>
+            a_ldrb_reg_lsl_7(mut c, mut sys, mut ar),
+        1874u32 | 1882u32 | 1906u32 | 1914u32 | 2002u32 | 2010u32 | 2034u32 | 2042u32 =>
+            a_ldrb_reg_lsr_7(mut c, mut sys, mut ar),
+        1876u32 | 1884u32 | 1908u32 | 1916u32 | 2004u32 | 2012u32 | 2036u32 | 2044u32 =>
+            a_ldrb_reg_asr_7(mut c, mut sys, mut ar),
+        1878u32 | 1886u32 | 1910u32 | 1918u32 | 2006u32 | 2014u32 | 2038u32 | 2046u32 =>
+            a_ldrb_reg_ror_7(mut c, mut sys, mut ar),
+        2048u32 | 2049u32 | 2050u32 | 2051u32 | 2052u32 | 2053u32 | 2054u32 | 2055u32 | 2056u32 |
+        2057u32 | 2058u32 | 2059u32 | 2060u32 | 2061u32 | 2062u32 | 2063u32 | 2080u32 | 2081u32 |
+        2082u32 | 2083u32 | 2084u32 | 2085u32 | 2086u32 | 2087u32 | 2088u32 | 2089u32 | 2090u32 |
+        2091u32 | 2092u32 | 2093u32 | 2094u32 | 2095u32 | 2112u32 | 2113u32 | 2114u32 | 2115u32 |
+        2116u32 | 2117u32 | 2118u32 | 2119u32 | 2120u32 | 2121u32 | 2122u32 | 2123u32 | 2124u32 |
+        2125u32 | 2126u32 | 2127u32 | 2144u32 | 2145u32 | 2146u32 | 2147u32 | 2148u32 | 2149u32 |
+        2150u32 | 2151u32 | 2152u32 | 2153u32 | 2154u32 | 2155u32 | 2156u32 | 2157u32 | 2158u32 |
+        2159u32 | 2176u32 | 2177u32 | 2178u32 | 2179u32 | 2180u32 | 2181u32 | 2182u32 | 2183u32 |
+        2184u32 | 2185u32 | 2186u32 | 2187u32 | 2188u32 | 2189u32 | 2190u32 | 2191u32 | 2208u32 |
+        2209u32 | 2210u32 | 2211u32 | 2212u32 | 2213u32 | 2214u32 | 2215u32 | 2216u32 | 2217u32 |
+        2218u32 | 2219u32 | 2220u32 | 2221u32 | 2222u32 | 2223u32 | 2240u32 | 2241u32 | 2242u32 |
+        2243u32 | 2244u32 | 2245u32 | 2246u32 | 2247u32 | 2248u32 | 2249u32 | 2250u32 | 2251u32 |
+        2252u32 | 2253u32 | 2254u32 | 2255u32 | 2272u32 | 2273u32 | 2274u32 | 2275u32 | 2276u32 |
+        2277u32 | 2278u32 | 2279u32 | 2280u32 | 2281u32 | 2282u32 | 2283u32 | 2284u32 | 2285u32 |
+        2286u32 | 2287u32 | 2304u32 | 2305u32 | 2306u32 | 2307u32 | 2308u32 | 2309u32 | 2310u32 |
+        2311u32 | 2312u32 | 2313u32 | 2314u32 | 2315u32 | 2316u32 | 2317u32 | 2318u32 | 2319u32 |
+        2336u32 | 2337u32 | 2338u32 | 2339u32 | 2340u32 | 2341u32 | 2342u32 | 2343u32 | 2344u32 |
+        2345u32 | 2346u32 | 2347u32 | 2348u32 | 2349u32 | 2350u32 | 2351u32 | 2368u32 | 2369u32 |
+        2370u32 | 2371u32 | 2372u32 | 2373u32 | 2374u32 | 2375u32 | 2376u32 | 2377u32 | 2378u32 |
+        2379u32 | 2380u32 | 2381u32 | 2382u32 | 2383u32 | 2400u32 | 2401u32 | 2402u32 | 2403u32 |
+        2404u32 | 2405u32 | 2406u32 | 2407u32 | 2408u32 | 2409u32 | 2410u32 | 2411u32 | 2412u32 |
+        2413u32 | 2414u32 | 2415u32 | 2432u32 | 2433u32 | 2434u32 | 2435u32 | 2436u32 | 2437u32 |
+        2438u32 | 2439u32 | 2440u32 | 2441u32 | 2442u32 | 2443u32 | 2444u32 | 2445u32 | 2446u32 |
+        2447u32 | 2464u32 | 2465u32 | 2466u32 | 2467u32 | 2468u32 | 2469u32 | 2470u32 | 2471u32 |
+        2472u32 | 2473u32 | 2474u32 | 2475u32 | 2476u32 | 2477u32 | 2478u32 | 2479u32 | 2496u32 |
+        2497u32 | 2498u32 | 2499u32 | 2500u32 | 2501u32 | 2502u32 | 2503u32 | 2504u32 | 2505u32 |
+        2506u32 | 2507u32 | 2508u32 | 2509u32 | 2510u32 | 2511u32 | 2528u32 | 2529u32 | 2530u32 |
+        2531u32 | 2532u32 | 2533u32 | 2534u32 | 2535u32 | 2536u32 | 2537u32 | 2538u32 | 2539u32 |
+        2540u32 | 2541u32 | 2542u32 | 2543u32 =>
+            a_stm_7(mut c, mut sys, mut ar),
+        2064u32 | 2065u32 | 2066u32 | 2067u32 | 2068u32 | 2069u32 | 2070u32 | 2071u32 | 2072u32 |
+        2073u32 | 2074u32 | 2075u32 | 2076u32 | 2077u32 | 2078u32 | 2079u32 | 2096u32 | 2097u32 |
+        2098u32 | 2099u32 | 2100u32 | 2101u32 | 2102u32 | 2103u32 | 2104u32 | 2105u32 | 2106u32 |
+        2107u32 | 2108u32 | 2109u32 | 2110u32 | 2111u32 | 2128u32 | 2129u32 | 2130u32 | 2131u32 |
+        2132u32 | 2133u32 | 2134u32 | 2135u32 | 2136u32 | 2137u32 | 2138u32 | 2139u32 | 2140u32 |
+        2141u32 | 2142u32 | 2143u32 | 2160u32 | 2161u32 | 2162u32 | 2163u32 | 2164u32 | 2165u32 |
+        2166u32 | 2167u32 | 2168u32 | 2169u32 | 2170u32 | 2171u32 | 2172u32 | 2173u32 | 2174u32 |
+        2175u32 | 2192u32 | 2193u32 | 2194u32 | 2195u32 | 2196u32 | 2197u32 | 2198u32 | 2199u32 |
+        2200u32 | 2201u32 | 2202u32 | 2203u32 | 2204u32 | 2205u32 | 2206u32 | 2207u32 | 2224u32 |
+        2225u32 | 2226u32 | 2227u32 | 2228u32 | 2229u32 | 2230u32 | 2231u32 | 2232u32 | 2233u32 |
+        2234u32 | 2235u32 | 2236u32 | 2237u32 | 2238u32 | 2239u32 | 2256u32 | 2257u32 | 2258u32 |
+        2259u32 | 2260u32 | 2261u32 | 2262u32 | 2263u32 | 2264u32 | 2265u32 | 2266u32 | 2267u32 |
+        2268u32 | 2269u32 | 2270u32 | 2271u32 | 2288u32 | 2289u32 | 2290u32 | 2291u32 | 2292u32 |
+        2293u32 | 2294u32 | 2295u32 | 2296u32 | 2297u32 | 2298u32 | 2299u32 | 2300u32 | 2301u32 |
+        2302u32 | 2303u32 | 2320u32 | 2321u32 | 2322u32 | 2323u32 | 2324u32 | 2325u32 | 2326u32 |
+        2327u32 | 2328u32 | 2329u32 | 2330u32 | 2331u32 | 2332u32 | 2333u32 | 2334u32 | 2335u32 |
+        2352u32 | 2353u32 | 2354u32 | 2355u32 | 2356u32 | 2357u32 | 2358u32 | 2359u32 | 2360u32 |
+        2361u32 | 2362u32 | 2363u32 | 2364u32 | 2365u32 | 2366u32 | 2367u32 | 2384u32 | 2385u32 |
+        2386u32 | 2387u32 | 2388u32 | 2389u32 | 2390u32 | 2391u32 | 2392u32 | 2393u32 | 2394u32 |
+        2395u32 | 2396u32 | 2397u32 | 2398u32 | 2399u32 | 2416u32 | 2417u32 | 2418u32 | 2419u32 |
+        2420u32 | 2421u32 | 2422u32 | 2423u32 | 2424u32 | 2425u32 | 2426u32 | 2427u32 | 2428u32 |
+        2429u32 | 2430u32 | 2431u32 | 2448u32 | 2449u32 | 2450u32 | 2451u32 | 2452u32 | 2453u32 |
+        2454u32 | 2455u32 | 2456u32 | 2457u32 | 2458u32 | 2459u32 | 2460u32 | 2461u32 | 2462u32 |
+        2463u32 | 2480u32 | 2481u32 | 2482u32 | 2483u32 | 2484u32 | 2485u32 | 2486u32 | 2487u32 |
+        2488u32 | 2489u32 | 2490u32 | 2491u32 | 2492u32 | 2493u32 | 2494u32 | 2495u32 | 2512u32 |
+        2513u32 | 2514u32 | 2515u32 | 2516u32 | 2517u32 | 2518u32 | 2519u32 | 2520u32 | 2521u32 |
+        2522u32 | 2523u32 | 2524u32 | 2525u32 | 2526u32 | 2527u32 | 2544u32 | 2545u32 | 2546u32 |
+        2547u32 | 2548u32 | 2549u32 | 2550u32 | 2551u32 | 2552u32 | 2553u32 | 2554u32 | 2555u32 |
+        2556u32 | 2557u32 | 2558u32 | 2559u32 =>
+            a_ldm_7(mut c, mut sys, mut ar),
+        2560u32 | 2561u32 | 2562u32 | 2563u32 | 2564u32 | 2565u32 | 2566u32 | 2567u32 | 2568u32 |
+        2569u32 | 2570u32 | 2571u32 | 2572u32 | 2573u32 | 2574u32 | 2575u32 | 2576u32 | 2577u32 |
+        2578u32 | 2579u32 | 2580u32 | 2581u32 | 2582u32 | 2583u32 | 2584u32 | 2585u32 | 2586u32 |
+        2587u32 | 2588u32 | 2589u32 | 2590u32 | 2591u32 | 2592u32 | 2593u32 | 2594u32 | 2595u32 |
+        2596u32 | 2597u32 | 2598u32 | 2599u32 | 2600u32 | 2601u32 | 2602u32 | 2603u32 | 2604u32 |
+        2605u32 | 2606u32 | 2607u32 | 2608u32 | 2609u32 | 2610u32 | 2611u32 | 2612u32 | 2613u32 |
+        2614u32 | 2615u32 | 2616u32 | 2617u32 | 2618u32 | 2619u32 | 2620u32 | 2621u32 | 2622u32 |
+        2623u32 | 2624u32 | 2625u32 | 2626u32 | 2627u32 | 2628u32 | 2629u32 | 2630u32 | 2631u32 |
+        2632u32 | 2633u32 | 2634u32 | 2635u32 | 2636u32 | 2637u32 | 2638u32 | 2639u32 | 2640u32 |
+        2641u32 | 2642u32 | 2643u32 | 2644u32 | 2645u32 | 2646u32 | 2647u32 | 2648u32 | 2649u32 |
+        2650u32 | 2651u32 | 2652u32 | 2653u32 | 2654u32 | 2655u32 | 2656u32 | 2657u32 | 2658u32 |
+        2659u32 | 2660u32 | 2661u32 | 2662u32 | 2663u32 | 2664u32 | 2665u32 | 2666u32 | 2667u32 |
+        2668u32 | 2669u32 | 2670u32 | 2671u32 | 2672u32 | 2673u32 | 2674u32 | 2675u32 | 2676u32 |
+        2677u32 | 2678u32 | 2679u32 | 2680u32 | 2681u32 | 2682u32 | 2683u32 | 2684u32 | 2685u32 |
+        2686u32 | 2687u32 | 2688u32 | 2689u32 | 2690u32 | 2691u32 | 2692u32 | 2693u32 | 2694u32 |
+        2695u32 | 2696u32 | 2697u32 | 2698u32 | 2699u32 | 2700u32 | 2701u32 | 2702u32 | 2703u32 |
+        2704u32 | 2705u32 | 2706u32 | 2707u32 | 2708u32 | 2709u32 | 2710u32 | 2711u32 | 2712u32 |
+        2713u32 | 2714u32 | 2715u32 | 2716u32 | 2717u32 | 2718u32 | 2719u32 | 2720u32 | 2721u32 |
+        2722u32 | 2723u32 | 2724u32 | 2725u32 | 2726u32 | 2727u32 | 2728u32 | 2729u32 | 2730u32 |
+        2731u32 | 2732u32 | 2733u32 | 2734u32 | 2735u32 | 2736u32 | 2737u32 | 2738u32 | 2739u32 |
+        2740u32 | 2741u32 | 2742u32 | 2743u32 | 2744u32 | 2745u32 | 2746u32 | 2747u32 | 2748u32 |
+        2749u32 | 2750u32 | 2751u32 | 2752u32 | 2753u32 | 2754u32 | 2755u32 | 2756u32 | 2757u32 |
+        2758u32 | 2759u32 | 2760u32 | 2761u32 | 2762u32 | 2763u32 | 2764u32 | 2765u32 | 2766u32 |
+        2767u32 | 2768u32 | 2769u32 | 2770u32 | 2771u32 | 2772u32 | 2773u32 | 2774u32 | 2775u32 |
+        2776u32 | 2777u32 | 2778u32 | 2779u32 | 2780u32 | 2781u32 | 2782u32 | 2783u32 | 2784u32 |
+        2785u32 | 2786u32 | 2787u32 | 2788u32 | 2789u32 | 2790u32 | 2791u32 | 2792u32 | 2793u32 |
+        2794u32 | 2795u32 | 2796u32 | 2797u32 | 2798u32 | 2799u32 | 2800u32 | 2801u32 | 2802u32 |
+        2803u32 | 2804u32 | 2805u32 | 2806u32 | 2807u32 | 2808u32 | 2809u32 | 2810u32 | 2811u32 |
+        2812u32 | 2813u32 | 2814u32 | 2815u32 =>
+            a_b_7(mut c, mut sys, mut ar),
+        2816u32 | 2817u32 | 2818u32 | 2819u32 | 2820u32 | 2821u32 | 2822u32 | 2823u32 | 2824u32 |
+        2825u32 | 2826u32 | 2827u32 | 2828u32 | 2829u32 | 2830u32 | 2831u32 | 2832u32 | 2833u32 |
+        2834u32 | 2835u32 | 2836u32 | 2837u32 | 2838u32 | 2839u32 | 2840u32 | 2841u32 | 2842u32 |
+        2843u32 | 2844u32 | 2845u32 | 2846u32 | 2847u32 | 2848u32 | 2849u32 | 2850u32 | 2851u32 |
+        2852u32 | 2853u32 | 2854u32 | 2855u32 | 2856u32 | 2857u32 | 2858u32 | 2859u32 | 2860u32 |
+        2861u32 | 2862u32 | 2863u32 | 2864u32 | 2865u32 | 2866u32 | 2867u32 | 2868u32 | 2869u32 |
+        2870u32 | 2871u32 | 2872u32 | 2873u32 | 2874u32 | 2875u32 | 2876u32 | 2877u32 | 2878u32 |
+        2879u32 | 2880u32 | 2881u32 | 2882u32 | 2883u32 | 2884u32 | 2885u32 | 2886u32 | 2887u32 |
+        2888u32 | 2889u32 | 2890u32 | 2891u32 | 2892u32 | 2893u32 | 2894u32 | 2895u32 | 2896u32 |
+        2897u32 | 2898u32 | 2899u32 | 2900u32 | 2901u32 | 2902u32 | 2903u32 | 2904u32 | 2905u32 |
+        2906u32 | 2907u32 | 2908u32 | 2909u32 | 2910u32 | 2911u32 | 2912u32 | 2913u32 | 2914u32 |
+        2915u32 | 2916u32 | 2917u32 | 2918u32 | 2919u32 | 2920u32 | 2921u32 | 2922u32 | 2923u32 |
+        2924u32 | 2925u32 | 2926u32 | 2927u32 | 2928u32 | 2929u32 | 2930u32 | 2931u32 | 2932u32 |
+        2933u32 | 2934u32 | 2935u32 | 2936u32 | 2937u32 | 2938u32 | 2939u32 | 2940u32 | 2941u32 |
+        2942u32 | 2943u32 | 2944u32 | 2945u32 | 2946u32 | 2947u32 | 2948u32 | 2949u32 | 2950u32 |
+        2951u32 | 2952u32 | 2953u32 | 2954u32 | 2955u32 | 2956u32 | 2957u32 | 2958u32 | 2959u32 |
+        2960u32 | 2961u32 | 2962u32 | 2963u32 | 2964u32 | 2965u32 | 2966u32 | 2967u32 | 2968u32 |
+        2969u32 | 2970u32 | 2971u32 | 2972u32 | 2973u32 | 2974u32 | 2975u32 | 2976u32 | 2977u32 |
+        2978u32 | 2979u32 | 2980u32 | 2981u32 | 2982u32 | 2983u32 | 2984u32 | 2985u32 | 2986u32 |
+        2987u32 | 2988u32 | 2989u32 | 2990u32 | 2991u32 | 2992u32 | 2993u32 | 2994u32 | 2995u32 |
+        2996u32 | 2997u32 | 2998u32 | 2999u32 | 3000u32 | 3001u32 | 3002u32 | 3003u32 | 3004u32 |
+        3005u32 | 3006u32 | 3007u32 | 3008u32 | 3009u32 | 3010u32 | 3011u32 | 3012u32 | 3013u32 |
+        3014u32 | 3015u32 | 3016u32 | 3017u32 | 3018u32 | 3019u32 | 3020u32 | 3021u32 | 3022u32 |
+        3023u32 | 3024u32 | 3025u32 | 3026u32 | 3027u32 | 3028u32 | 3029u32 | 3030u32 | 3031u32 |
+        3032u32 | 3033u32 | 3034u32 | 3035u32 | 3036u32 | 3037u32 | 3038u32 | 3039u32 | 3040u32 |
+        3041u32 | 3042u32 | 3043u32 | 3044u32 | 3045u32 | 3046u32 | 3047u32 | 3048u32 | 3049u32 |
+        3050u32 | 3051u32 | 3052u32 | 3053u32 | 3054u32 | 3055u32 | 3056u32 | 3057u32 | 3058u32 |
+        3059u32 | 3060u32 | 3061u32 | 3062u32 | 3063u32 | 3064u32 | 3065u32 | 3066u32 | 3067u32 |
+        3068u32 | 3069u32 | 3070u32 | 3071u32 =>
+            a_bl_7(mut c, mut sys, mut ar),
+        3585u32 | 3587u32 | 3589u32 | 3591u32 | 3593u32 | 3595u32 | 3597u32 | 3599u32 | 3617u32 |
+        3619u32 | 3621u32 | 3623u32 | 3625u32 | 3627u32 | 3629u32 | 3631u32 | 3649u32 | 3651u32 |
+        3653u32 | 3655u32 | 3657u32 | 3659u32 | 3661u32 | 3663u32 | 3681u32 | 3683u32 | 3685u32 |
+        3687u32 | 3689u32 | 3691u32 | 3693u32 | 3695u32 | 3713u32 | 3715u32 | 3717u32 | 3719u32 |
+        3721u32 | 3723u32 | 3725u32 | 3727u32 | 3745u32 | 3747u32 | 3749u32 | 3751u32 | 3753u32 |
+        3755u32 | 3757u32 | 3759u32 | 3777u32 | 3779u32 | 3781u32 | 3783u32 | 3785u32 | 3787u32 |
+        3789u32 | 3791u32 | 3809u32 | 3811u32 | 3813u32 | 3815u32 | 3817u32 | 3819u32 | 3821u32 |
+        3823u32 =>
+            a_mcr_7(mut c, mut sys, mut ar),
+        3601u32 | 3603u32 | 3605u32 | 3607u32 | 3609u32 | 3611u32 | 3613u32 | 3615u32 | 3633u32 |
+        3635u32 | 3637u32 | 3639u32 | 3641u32 | 3643u32 | 3645u32 | 3647u32 | 3665u32 | 3667u32 |
+        3669u32 | 3671u32 | 3673u32 | 3675u32 | 3677u32 | 3679u32 | 3697u32 | 3699u32 | 3701u32 |
+        3703u32 | 3705u32 | 3707u32 | 3709u32 | 3711u32 | 3729u32 | 3731u32 | 3733u32 | 3735u32 |
+        3737u32 | 3739u32 | 3741u32 | 3743u32 | 3761u32 | 3763u32 | 3765u32 | 3767u32 | 3769u32 |
+        3771u32 | 3773u32 | 3775u32 | 3793u32 | 3795u32 | 3797u32 | 3799u32 | 3801u32 | 3803u32 |
+        3805u32 | 3807u32 | 3825u32 | 3827u32 | 3829u32 | 3831u32 | 3833u32 | 3835u32 | 3837u32 |
+        3839u32 =>
+            a_mrc_7(mut c, mut sys, mut ar),
+        _ => a_svc_7(mut c, mut sys, mut ar),
+    }
+}
+
+@inline(always)
+pub fn run_thumb_9(index: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    match index & 1023u32 {
+        0u32 | 1u32 | 2u32 | 3u32 | 4u32 | 5u32 | 6u32 | 7u32 | 8u32 | 9u32 | 10u32 | 11u32 |
+        12u32 | 13u32 | 14u32 | 15u32 | 16u32 | 17u32 | 18u32 | 19u32 | 20u32 | 21u32 | 22u32 |
+        23u32 | 24u32 | 25u32 | 26u32 | 27u32 | 28u32 | 29u32 | 30u32 | 31u32 =>
+            t_lsl_imm_9(mut c, mut sys, mut ar),
+        32u32 | 33u32 | 34u32 | 35u32 | 36u32 | 37u32 | 38u32 | 39u32 | 40u32 | 41u32 | 42u32 |
+        43u32 | 44u32 | 45u32 | 46u32 | 47u32 | 48u32 | 49u32 | 50u32 | 51u32 | 52u32 | 53u32 |
+        54u32 | 55u32 | 56u32 | 57u32 | 58u32 | 59u32 | 60u32 | 61u32 | 62u32 | 63u32 =>
+            t_lsr_imm_9(mut c, mut sys, mut ar),
+        64u32 | 65u32 | 66u32 | 67u32 | 68u32 | 69u32 | 70u32 | 71u32 | 72u32 | 73u32 | 74u32 |
+        75u32 | 76u32 | 77u32 | 78u32 | 79u32 | 80u32 | 81u32 | 82u32 | 83u32 | 84u32 | 85u32 |
+        86u32 | 87u32 | 88u32 | 89u32 | 90u32 | 91u32 | 92u32 | 93u32 | 94u32 | 95u32 =>
+            t_asr_imm_9(mut c, mut sys, mut ar),
+        96u32 | 97u32 | 98u32 | 99u32 | 100u32 | 101u32 | 102u32 | 103u32 =>
+            t_add_reg__9(mut c, mut sys, mut ar),
+        104u32 | 105u32 | 106u32 | 107u32 | 108u32 | 109u32 | 110u32 | 111u32 =>
+            t_sub_reg__9(mut c, mut sys, mut ar),
+        112u32 | 113u32 | 114u32 | 115u32 | 116u32 | 117u32 | 118u32 | 119u32 =>
+            t_add_imm__9(mut c, mut sys, mut ar),
+        120u32 | 121u32 | 122u32 | 123u32 | 124u32 | 125u32 | 126u32 | 127u32 =>
+            t_sub_imm__9(mut c, mut sys, mut ar),
+        128u32 | 129u32 | 130u32 | 131u32 | 132u32 | 133u32 | 134u32 | 135u32 | 136u32 | 137u32 |
+        138u32 | 139u32 | 140u32 | 141u32 | 142u32 | 143u32 | 144u32 | 145u32 | 146u32 | 147u32 |
+        148u32 | 149u32 | 150u32 | 151u32 | 152u32 | 153u32 | 154u32 | 155u32 | 156u32 | 157u32 |
+        158u32 | 159u32 =>
+            t_mov_imm_9(mut c, mut sys, mut ar),
+        160u32 | 161u32 | 162u32 | 163u32 | 164u32 | 165u32 | 166u32 | 167u32 | 168u32 | 169u32 |
+        170u32 | 171u32 | 172u32 | 173u32 | 174u32 | 175u32 | 176u32 | 177u32 | 178u32 | 179u32 |
+        180u32 | 181u32 | 182u32 | 183u32 | 184u32 | 185u32 | 186u32 | 187u32 | 188u32 | 189u32 |
+        190u32 | 191u32 =>
+            t_cmp_imm_9(mut c, mut sys, mut ar),
+        192u32 | 193u32 | 194u32 | 195u32 | 196u32 | 197u32 | 198u32 | 199u32 | 200u32 | 201u32 |
+        202u32 | 203u32 | 204u32 | 205u32 | 206u32 | 207u32 | 208u32 | 209u32 | 210u32 | 211u32 |
+        212u32 | 213u32 | 214u32 | 215u32 | 216u32 | 217u32 | 218u32 | 219u32 | 220u32 | 221u32 |
+        222u32 | 223u32 =>
+            t_add_imm_9(mut c, mut sys, mut ar),
+        224u32 | 225u32 | 226u32 | 227u32 | 228u32 | 229u32 | 230u32 | 231u32 | 232u32 | 233u32 |
+        234u32 | 235u32 | 236u32 | 237u32 | 238u32 | 239u32 | 240u32 | 241u32 | 242u32 | 243u32 |
+        244u32 | 245u32 | 246u32 | 247u32 | 248u32 | 249u32 | 250u32 | 251u32 | 252u32 | 253u32 |
+        254u32 | 255u32 =>
+            t_sub_imm_9(mut c, mut sys, mut ar),
+        256u32 => t_and_reg_9(mut c, mut sys, mut ar),
+        257u32 => t_eor_reg_9(mut c, mut sys, mut ar),
+        258u32 => t_lsl_reg_9(mut c, mut sys, mut ar),
+        259u32 => t_lsr_reg_9(mut c, mut sys, mut ar),
+        260u32 => t_asr_reg_9(mut c, mut sys, mut ar),
+        261u32 => t_adc_reg_9(mut c, mut sys, mut ar),
+        262u32 => t_sbc_reg_9(mut c, mut sys, mut ar),
+        263u32 => t_ror_reg_9(mut c, mut sys, mut ar),
+        264u32 => t_tst_reg_9(mut c, mut sys, mut ar),
+        265u32 => t_neg_reg_9(mut c, mut sys, mut ar),
+        266u32 => t_cmp_reg_9(mut c, mut sys, mut ar),
+        267u32 => t_cmn_reg_9(mut c, mut sys, mut ar),
+        268u32 => t_orr_reg_9(mut c, mut sys, mut ar),
+        269u32 => t_mul_reg_9(mut c, mut sys, mut ar),
+        270u32 => t_bic_reg_9(mut c, mut sys, mut ar),
+        271u32 => t_mvn_reg_9(mut c, mut sys, mut ar),
+        272u32 | 273u32 | 274u32 | 275u32 => t_add_hireg_9(mut c, mut sys, mut ar),
+        276u32 | 277u32 | 278u32 | 279u32 => t_cmp_hireg_9(mut c, mut sys, mut ar),
+        280u32 | 281u32 | 282u32 | 283u32 => t_mov_hireg_9(mut c, mut sys, mut ar),
+        284u32 | 285u32 => t_bx_9(mut c, mut sys, mut ar),
+        286u32 | 287u32 => t_blx_reg_9(mut c, mut sys, mut ar),
+        288u32 | 289u32 | 290u32 | 291u32 | 292u32 | 293u32 | 294u32 | 295u32 | 296u32 | 297u32 |
+        298u32 | 299u32 | 300u32 | 301u32 | 302u32 | 303u32 | 304u32 | 305u32 | 306u32 | 307u32 |
+        308u32 | 309u32 | 310u32 | 311u32 | 312u32 | 313u32 | 314u32 | 315u32 | 316u32 | 317u32 |
+        318u32 | 319u32 =>
+            t_ldr_pcrel_9(mut c, mut sys, mut ar),
+        320u32 | 321u32 | 322u32 | 323u32 | 324u32 | 325u32 | 326u32 | 327u32 =>
+            t_str_reg_9(mut c, mut sys, mut ar),
+        328u32 | 329u32 | 330u32 | 331u32 | 332u32 | 333u32 | 334u32 | 335u32 =>
+            t_strh_reg_9(mut c, mut sys, mut ar),
+        336u32 | 337u32 | 338u32 | 339u32 | 340u32 | 341u32 | 342u32 | 343u32 =>
+            t_strb_reg_9(mut c, mut sys, mut ar),
+        344u32 | 345u32 | 346u32 | 347u32 | 348u32 | 349u32 | 350u32 | 351u32 =>
+            t_ldrsb_reg_9(mut c, mut sys, mut ar),
+        352u32 | 353u32 | 354u32 | 355u32 | 356u32 | 357u32 | 358u32 | 359u32 =>
+            t_ldr_reg_9(mut c, mut sys, mut ar),
+        360u32 | 361u32 | 362u32 | 363u32 | 364u32 | 365u32 | 366u32 | 367u32 =>
+            t_ldrh_reg_9(mut c, mut sys, mut ar),
+        368u32 | 369u32 | 370u32 | 371u32 | 372u32 | 373u32 | 374u32 | 375u32 =>
+            t_ldrb_reg_9(mut c, mut sys, mut ar),
+        376u32 | 377u32 | 378u32 | 379u32 | 380u32 | 381u32 | 382u32 | 383u32 =>
+            t_ldrsh_reg_9(mut c, mut sys, mut ar),
+        384u32 | 385u32 | 386u32 | 387u32 | 388u32 | 389u32 | 390u32 | 391u32 | 392u32 | 393u32 |
+        394u32 | 395u32 | 396u32 | 397u32 | 398u32 | 399u32 | 400u32 | 401u32 | 402u32 | 403u32 |
+        404u32 | 405u32 | 406u32 | 407u32 | 408u32 | 409u32 | 410u32 | 411u32 | 412u32 | 413u32 |
+        414u32 | 415u32 =>
+            t_str_imm_9(mut c, mut sys, mut ar),
+        416u32 | 417u32 | 418u32 | 419u32 | 420u32 | 421u32 | 422u32 | 423u32 | 424u32 | 425u32 |
+        426u32 | 427u32 | 428u32 | 429u32 | 430u32 | 431u32 | 432u32 | 433u32 | 434u32 | 435u32 |
+        436u32 | 437u32 | 438u32 | 439u32 | 440u32 | 441u32 | 442u32 | 443u32 | 444u32 | 445u32 |
+        446u32 | 447u32 =>
+            t_ldr_imm_9(mut c, mut sys, mut ar),
+        448u32 | 449u32 | 450u32 | 451u32 | 452u32 | 453u32 | 454u32 | 455u32 | 456u32 | 457u32 |
+        458u32 | 459u32 | 460u32 | 461u32 | 462u32 | 463u32 | 464u32 | 465u32 | 466u32 | 467u32 |
+        468u32 | 469u32 | 470u32 | 471u32 | 472u32 | 473u32 | 474u32 | 475u32 | 476u32 | 477u32 |
+        478u32 | 479u32 =>
+            t_strb_imm_9(mut c, mut sys, mut ar),
+        480u32 | 481u32 | 482u32 | 483u32 | 484u32 | 485u32 | 486u32 | 487u32 | 488u32 | 489u32 |
+        490u32 | 491u32 | 492u32 | 493u32 | 494u32 | 495u32 | 496u32 | 497u32 | 498u32 | 499u32 |
+        500u32 | 501u32 | 502u32 | 503u32 | 504u32 | 505u32 | 506u32 | 507u32 | 508u32 | 509u32 |
+        510u32 | 511u32 =>
+            t_ldrb_imm_9(mut c, mut sys, mut ar),
+        512u32 | 513u32 | 514u32 | 515u32 | 516u32 | 517u32 | 518u32 | 519u32 | 520u32 | 521u32 |
+        522u32 | 523u32 | 524u32 | 525u32 | 526u32 | 527u32 | 528u32 | 529u32 | 530u32 | 531u32 |
+        532u32 | 533u32 | 534u32 | 535u32 | 536u32 | 537u32 | 538u32 | 539u32 | 540u32 | 541u32 |
+        542u32 | 543u32 =>
+            t_strh_imm_9(mut c, mut sys, mut ar),
+        544u32 | 545u32 | 546u32 | 547u32 | 548u32 | 549u32 | 550u32 | 551u32 | 552u32 | 553u32 |
+        554u32 | 555u32 | 556u32 | 557u32 | 558u32 | 559u32 | 560u32 | 561u32 | 562u32 | 563u32 |
+        564u32 | 565u32 | 566u32 | 567u32 | 568u32 | 569u32 | 570u32 | 571u32 | 572u32 | 573u32 |
+        574u32 | 575u32 =>
+            t_ldrh_imm_9(mut c, mut sys, mut ar),
+        576u32 | 577u32 | 578u32 | 579u32 | 580u32 | 581u32 | 582u32 | 583u32 | 584u32 | 585u32 |
+        586u32 | 587u32 | 588u32 | 589u32 | 590u32 | 591u32 | 592u32 | 593u32 | 594u32 | 595u32 |
+        596u32 | 597u32 | 598u32 | 599u32 | 600u32 | 601u32 | 602u32 | 603u32 | 604u32 | 605u32 |
+        606u32 | 607u32 =>
+            t_str_sprel_9(mut c, mut sys, mut ar),
+        608u32 | 609u32 | 610u32 | 611u32 | 612u32 | 613u32 | 614u32 | 615u32 | 616u32 | 617u32 |
+        618u32 | 619u32 | 620u32 | 621u32 | 622u32 | 623u32 | 624u32 | 625u32 | 626u32 | 627u32 |
+        628u32 | 629u32 | 630u32 | 631u32 | 632u32 | 633u32 | 634u32 | 635u32 | 636u32 | 637u32 |
+        638u32 | 639u32 =>
+            t_ldr_sprel_9(mut c, mut sys, mut ar),
+        640u32 | 641u32 | 642u32 | 643u32 | 644u32 | 645u32 | 646u32 | 647u32 | 648u32 | 649u32 |
+        650u32 | 651u32 | 652u32 | 653u32 | 654u32 | 655u32 | 656u32 | 657u32 | 658u32 | 659u32 |
+        660u32 | 661u32 | 662u32 | 663u32 | 664u32 | 665u32 | 666u32 | 667u32 | 668u32 | 669u32 |
+        670u32 | 671u32 =>
+            t_add_pcrel_9(mut c, mut sys, mut ar),
+        672u32 | 673u32 | 674u32 | 675u32 | 676u32 | 677u32 | 678u32 | 679u32 | 680u32 | 681u32 |
+        682u32 | 683u32 | 684u32 | 685u32 | 686u32 | 687u32 | 688u32 | 689u32 | 690u32 | 691u32 |
+        692u32 | 693u32 | 694u32 | 695u32 | 696u32 | 697u32 | 698u32 | 699u32 | 700u32 | 701u32 |
+        702u32 | 703u32 =>
+            t_add_sprel_9(mut c, mut sys, mut ar),
+        704u32 | 705u32 | 706u32 | 707u32 => t_add_sp_9(mut c, mut sys, mut ar),
+        708u32 | 709u32 | 710u32 | 711u32 | 712u32 | 713u32 | 714u32 | 715u32 | 716u32 | 717u32 |
+        718u32 | 719u32 | 728u32 | 729u32 | 730u32 | 731u32 | 732u32 | 733u32 | 734u32 | 735u32 |
+        736u32 | 737u32 | 738u32 | 739u32 | 740u32 | 741u32 | 742u32 | 743u32 | 744u32 | 745u32 |
+        746u32 | 747u32 | 748u32 | 749u32 | 750u32 | 751u32 | 760u32 | 761u32 | 762u32 | 763u32 |
+        764u32 | 765u32 | 766u32 | 767u32 | 888u32 | 889u32 | 890u32 | 891u32 =>
+            t_unk_9(mut c, mut sys, mut ar),
+        720u32 | 721u32 | 722u32 | 723u32 | 724u32 | 725u32 | 726u32 | 727u32 =>
+            t_push_9(mut c, mut sys, mut ar),
+        752u32 | 753u32 | 754u32 | 755u32 | 756u32 | 757u32 | 758u32 | 759u32 =>
+            t_pop_9(mut c, mut sys, mut ar),
+        768u32 | 769u32 | 770u32 | 771u32 | 772u32 | 773u32 | 774u32 | 775u32 | 776u32 | 777u32 |
+        778u32 | 779u32 | 780u32 | 781u32 | 782u32 | 783u32 | 784u32 | 785u32 | 786u32 | 787u32 |
+        788u32 | 789u32 | 790u32 | 791u32 | 792u32 | 793u32 | 794u32 | 795u32 | 796u32 | 797u32 |
+        798u32 | 799u32 =>
+            t_stmia_9(mut c, mut sys, mut ar),
+        800u32 | 801u32 | 802u32 | 803u32 | 804u32 | 805u32 | 806u32 | 807u32 | 808u32 | 809u32 |
+        810u32 | 811u32 | 812u32 | 813u32 | 814u32 | 815u32 | 816u32 | 817u32 | 818u32 | 819u32 |
+        820u32 | 821u32 | 822u32 | 823u32 | 824u32 | 825u32 | 826u32 | 827u32 | 828u32 | 829u32 |
+        830u32 | 831u32 =>
+            t_ldmia_9(mut c, mut sys, mut ar),
+        832u32 | 833u32 | 834u32 | 835u32 | 836u32 | 837u32 | 838u32 | 839u32 | 840u32 | 841u32 |
+        842u32 | 843u32 | 844u32 | 845u32 | 846u32 | 847u32 | 848u32 | 849u32 | 850u32 | 851u32 |
+        852u32 | 853u32 | 854u32 | 855u32 | 856u32 | 857u32 | 858u32 | 859u32 | 860u32 | 861u32 |
+        862u32 | 863u32 | 864u32 | 865u32 | 866u32 | 867u32 | 868u32 | 869u32 | 870u32 | 871u32 |
+        872u32 | 873u32 | 874u32 | 875u32 | 876u32 | 877u32 | 878u32 | 879u32 | 880u32 | 881u32 |
+        882u32 | 883u32 | 884u32 | 885u32 | 886u32 | 887u32 =>
+            t_bcond_9(mut c, mut sys, mut ar),
+        892u32 | 893u32 | 894u32 | 895u32 => t_svc_9(mut c, mut sys, mut ar),
+        896u32 | 897u32 | 898u32 | 899u32 | 900u32 | 901u32 | 902u32 | 903u32 | 904u32 | 905u32 |
+        906u32 | 907u32 | 908u32 | 909u32 | 910u32 | 911u32 | 912u32 | 913u32 | 914u32 | 915u32 |
+        916u32 | 917u32 | 918u32 | 919u32 | 920u32 | 921u32 | 922u32 | 923u32 | 924u32 | 925u32 |
+        926u32 | 927u32 =>
+            t_b_9(mut c, mut sys, mut ar),
+        960u32 | 961u32 | 962u32 | 963u32 | 964u32 | 965u32 | 966u32 | 967u32 | 968u32 | 969u32 |
+        970u32 | 971u32 | 972u32 | 973u32 | 974u32 | 975u32 | 976u32 | 977u32 | 978u32 | 979u32 |
+        980u32 | 981u32 | 982u32 | 983u32 | 984u32 | 985u32 | 986u32 | 987u32 | 988u32 | 989u32 |
+        990u32 | 991u32 =>
+            t_bl_long_1_9(mut c, mut sys, mut ar),
+        _ => t_bl_long_2_9(mut c, mut sys, mut ar),
+    }
+}
+
+@inline(always)
+pub fn run_thumb_7(index: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    match index & 1023u32 {
+        0u32 | 1u32 | 2u32 | 3u32 | 4u32 | 5u32 | 6u32 | 7u32 | 8u32 | 9u32 | 10u32 | 11u32 |
+        12u32 | 13u32 | 14u32 | 15u32 | 16u32 | 17u32 | 18u32 | 19u32 | 20u32 | 21u32 | 22u32 |
+        23u32 | 24u32 | 25u32 | 26u32 | 27u32 | 28u32 | 29u32 | 30u32 | 31u32 =>
+            t_lsl_imm_7(mut c, mut sys, mut ar),
+        32u32 | 33u32 | 34u32 | 35u32 | 36u32 | 37u32 | 38u32 | 39u32 | 40u32 | 41u32 | 42u32 |
+        43u32 | 44u32 | 45u32 | 46u32 | 47u32 | 48u32 | 49u32 | 50u32 | 51u32 | 52u32 | 53u32 |
+        54u32 | 55u32 | 56u32 | 57u32 | 58u32 | 59u32 | 60u32 | 61u32 | 62u32 | 63u32 =>
+            t_lsr_imm_7(mut c, mut sys, mut ar),
+        64u32 | 65u32 | 66u32 | 67u32 | 68u32 | 69u32 | 70u32 | 71u32 | 72u32 | 73u32 | 74u32 |
+        75u32 | 76u32 | 77u32 | 78u32 | 79u32 | 80u32 | 81u32 | 82u32 | 83u32 | 84u32 | 85u32 |
+        86u32 | 87u32 | 88u32 | 89u32 | 90u32 | 91u32 | 92u32 | 93u32 | 94u32 | 95u32 =>
+            t_asr_imm_7(mut c, mut sys, mut ar),
+        96u32 | 97u32 | 98u32 | 99u32 | 100u32 | 101u32 | 102u32 | 103u32 =>
+            t_add_reg__7(mut c, mut sys, mut ar),
+        104u32 | 105u32 | 106u32 | 107u32 | 108u32 | 109u32 | 110u32 | 111u32 =>
+            t_sub_reg__7(mut c, mut sys, mut ar),
+        112u32 | 113u32 | 114u32 | 115u32 | 116u32 | 117u32 | 118u32 | 119u32 =>
+            t_add_imm__7(mut c, mut sys, mut ar),
+        120u32 | 121u32 | 122u32 | 123u32 | 124u32 | 125u32 | 126u32 | 127u32 =>
+            t_sub_imm__7(mut c, mut sys, mut ar),
+        128u32 | 129u32 | 130u32 | 131u32 | 132u32 | 133u32 | 134u32 | 135u32 | 136u32 | 137u32 |
+        138u32 | 139u32 | 140u32 | 141u32 | 142u32 | 143u32 | 144u32 | 145u32 | 146u32 | 147u32 |
+        148u32 | 149u32 | 150u32 | 151u32 | 152u32 | 153u32 | 154u32 | 155u32 | 156u32 | 157u32 |
+        158u32 | 159u32 =>
+            t_mov_imm_7(mut c, mut sys, mut ar),
+        160u32 | 161u32 | 162u32 | 163u32 | 164u32 | 165u32 | 166u32 | 167u32 | 168u32 | 169u32 |
+        170u32 | 171u32 | 172u32 | 173u32 | 174u32 | 175u32 | 176u32 | 177u32 | 178u32 | 179u32 |
+        180u32 | 181u32 | 182u32 | 183u32 | 184u32 | 185u32 | 186u32 | 187u32 | 188u32 | 189u32 |
+        190u32 | 191u32 =>
+            t_cmp_imm_7(mut c, mut sys, mut ar),
+        192u32 | 193u32 | 194u32 | 195u32 | 196u32 | 197u32 | 198u32 | 199u32 | 200u32 | 201u32 |
+        202u32 | 203u32 | 204u32 | 205u32 | 206u32 | 207u32 | 208u32 | 209u32 | 210u32 | 211u32 |
+        212u32 | 213u32 | 214u32 | 215u32 | 216u32 | 217u32 | 218u32 | 219u32 | 220u32 | 221u32 |
+        222u32 | 223u32 =>
+            t_add_imm_7(mut c, mut sys, mut ar),
+        224u32 | 225u32 | 226u32 | 227u32 | 228u32 | 229u32 | 230u32 | 231u32 | 232u32 | 233u32 |
+        234u32 | 235u32 | 236u32 | 237u32 | 238u32 | 239u32 | 240u32 | 241u32 | 242u32 | 243u32 |
+        244u32 | 245u32 | 246u32 | 247u32 | 248u32 | 249u32 | 250u32 | 251u32 | 252u32 | 253u32 |
+        254u32 | 255u32 =>
+            t_sub_imm_7(mut c, mut sys, mut ar),
+        256u32 => t_and_reg_7(mut c, mut sys, mut ar),
+        257u32 => t_eor_reg_7(mut c, mut sys, mut ar),
+        258u32 => t_lsl_reg_7(mut c, mut sys, mut ar),
+        259u32 => t_lsr_reg_7(mut c, mut sys, mut ar),
+        260u32 => t_asr_reg_7(mut c, mut sys, mut ar),
+        261u32 => t_adc_reg_7(mut c, mut sys, mut ar),
+        262u32 => t_sbc_reg_7(mut c, mut sys, mut ar),
+        263u32 => t_ror_reg_7(mut c, mut sys, mut ar),
+        264u32 => t_tst_reg_7(mut c, mut sys, mut ar),
+        265u32 => t_neg_reg_7(mut c, mut sys, mut ar),
+        266u32 => t_cmp_reg_7(mut c, mut sys, mut ar),
+        267u32 => t_cmn_reg_7(mut c, mut sys, mut ar),
+        268u32 => t_orr_reg_7(mut c, mut sys, mut ar),
+        269u32 => t_mul_reg_7(mut c, mut sys, mut ar),
+        270u32 => t_bic_reg_7(mut c, mut sys, mut ar),
+        271u32 => t_mvn_reg_7(mut c, mut sys, mut ar),
+        272u32 | 273u32 | 274u32 | 275u32 => t_add_hireg_7(mut c, mut sys, mut ar),
+        276u32 | 277u32 | 278u32 | 279u32 => t_cmp_hireg_7(mut c, mut sys, mut ar),
+        280u32 | 281u32 | 282u32 | 283u32 => t_mov_hireg_7(mut c, mut sys, mut ar),
+        284u32 | 285u32 => t_bx_7(mut c, mut sys, mut ar),
+        286u32 | 287u32 => t_blx_reg_7(mut c, mut sys, mut ar),
+        288u32 | 289u32 | 290u32 | 291u32 | 292u32 | 293u32 | 294u32 | 295u32 | 296u32 | 297u32 |
+        298u32 | 299u32 | 300u32 | 301u32 | 302u32 | 303u32 | 304u32 | 305u32 | 306u32 | 307u32 |
+        308u32 | 309u32 | 310u32 | 311u32 | 312u32 | 313u32 | 314u32 | 315u32 | 316u32 | 317u32 |
+        318u32 | 319u32 =>
+            t_ldr_pcrel_7(mut c, mut sys, mut ar),
+        320u32 | 321u32 | 322u32 | 323u32 | 324u32 | 325u32 | 326u32 | 327u32 =>
+            t_str_reg_7(mut c, mut sys, mut ar),
+        328u32 | 329u32 | 330u32 | 331u32 | 332u32 | 333u32 | 334u32 | 335u32 =>
+            t_strh_reg_7(mut c, mut sys, mut ar),
+        336u32 | 337u32 | 338u32 | 339u32 | 340u32 | 341u32 | 342u32 | 343u32 =>
+            t_strb_reg_7(mut c, mut sys, mut ar),
+        344u32 | 345u32 | 346u32 | 347u32 | 348u32 | 349u32 | 350u32 | 351u32 =>
+            t_ldrsb_reg_7(mut c, mut sys, mut ar),
+        352u32 | 353u32 | 354u32 | 355u32 | 356u32 | 357u32 | 358u32 | 359u32 =>
+            t_ldr_reg_7(mut c, mut sys, mut ar),
+        360u32 | 361u32 | 362u32 | 363u32 | 364u32 | 365u32 | 366u32 | 367u32 =>
+            t_ldrh_reg_7(mut c, mut sys, mut ar),
+        368u32 | 369u32 | 370u32 | 371u32 | 372u32 | 373u32 | 374u32 | 375u32 =>
+            t_ldrb_reg_7(mut c, mut sys, mut ar),
+        376u32 | 377u32 | 378u32 | 379u32 | 380u32 | 381u32 | 382u32 | 383u32 =>
+            t_ldrsh_reg_7(mut c, mut sys, mut ar),
+        384u32 | 385u32 | 386u32 | 387u32 | 388u32 | 389u32 | 390u32 | 391u32 | 392u32 | 393u32 |
+        394u32 | 395u32 | 396u32 | 397u32 | 398u32 | 399u32 | 400u32 | 401u32 | 402u32 | 403u32 |
+        404u32 | 405u32 | 406u32 | 407u32 | 408u32 | 409u32 | 410u32 | 411u32 | 412u32 | 413u32 |
+        414u32 | 415u32 =>
+            t_str_imm_7(mut c, mut sys, mut ar),
+        416u32 | 417u32 | 418u32 | 419u32 | 420u32 | 421u32 | 422u32 | 423u32 | 424u32 | 425u32 |
+        426u32 | 427u32 | 428u32 | 429u32 | 430u32 | 431u32 | 432u32 | 433u32 | 434u32 | 435u32 |
+        436u32 | 437u32 | 438u32 | 439u32 | 440u32 | 441u32 | 442u32 | 443u32 | 444u32 | 445u32 |
+        446u32 | 447u32 =>
+            t_ldr_imm_7(mut c, mut sys, mut ar),
+        448u32 | 449u32 | 450u32 | 451u32 | 452u32 | 453u32 | 454u32 | 455u32 | 456u32 | 457u32 |
+        458u32 | 459u32 | 460u32 | 461u32 | 462u32 | 463u32 | 464u32 | 465u32 | 466u32 | 467u32 |
+        468u32 | 469u32 | 470u32 | 471u32 | 472u32 | 473u32 | 474u32 | 475u32 | 476u32 | 477u32 |
+        478u32 | 479u32 =>
+            t_strb_imm_7(mut c, mut sys, mut ar),
+        480u32 | 481u32 | 482u32 | 483u32 | 484u32 | 485u32 | 486u32 | 487u32 | 488u32 | 489u32 |
+        490u32 | 491u32 | 492u32 | 493u32 | 494u32 | 495u32 | 496u32 | 497u32 | 498u32 | 499u32 |
+        500u32 | 501u32 | 502u32 | 503u32 | 504u32 | 505u32 | 506u32 | 507u32 | 508u32 | 509u32 |
+        510u32 | 511u32 =>
+            t_ldrb_imm_7(mut c, mut sys, mut ar),
+        512u32 | 513u32 | 514u32 | 515u32 | 516u32 | 517u32 | 518u32 | 519u32 | 520u32 | 521u32 |
+        522u32 | 523u32 | 524u32 | 525u32 | 526u32 | 527u32 | 528u32 | 529u32 | 530u32 | 531u32 |
+        532u32 | 533u32 | 534u32 | 535u32 | 536u32 | 537u32 | 538u32 | 539u32 | 540u32 | 541u32 |
+        542u32 | 543u32 =>
+            t_strh_imm_7(mut c, mut sys, mut ar),
+        544u32 | 545u32 | 546u32 | 547u32 | 548u32 | 549u32 | 550u32 | 551u32 | 552u32 | 553u32 |
+        554u32 | 555u32 | 556u32 | 557u32 | 558u32 | 559u32 | 560u32 | 561u32 | 562u32 | 563u32 |
+        564u32 | 565u32 | 566u32 | 567u32 | 568u32 | 569u32 | 570u32 | 571u32 | 572u32 | 573u32 |
+        574u32 | 575u32 =>
+            t_ldrh_imm_7(mut c, mut sys, mut ar),
+        576u32 | 577u32 | 578u32 | 579u32 | 580u32 | 581u32 | 582u32 | 583u32 | 584u32 | 585u32 |
+        586u32 | 587u32 | 588u32 | 589u32 | 590u32 | 591u32 | 592u32 | 593u32 | 594u32 | 595u32 |
+        596u32 | 597u32 | 598u32 | 599u32 | 600u32 | 601u32 | 602u32 | 603u32 | 604u32 | 605u32 |
+        606u32 | 607u32 =>
+            t_str_sprel_7(mut c, mut sys, mut ar),
+        608u32 | 609u32 | 610u32 | 611u32 | 612u32 | 613u32 | 614u32 | 615u32 | 616u32 | 617u32 |
+        618u32 | 619u32 | 620u32 | 621u32 | 622u32 | 623u32 | 624u32 | 625u32 | 626u32 | 627u32 |
+        628u32 | 629u32 | 630u32 | 631u32 | 632u32 | 633u32 | 634u32 | 635u32 | 636u32 | 637u32 |
+        638u32 | 639u32 =>
+            t_ldr_sprel_7(mut c, mut sys, mut ar),
+        640u32 | 641u32 | 642u32 | 643u32 | 644u32 | 645u32 | 646u32 | 647u32 | 648u32 | 649u32 |
+        650u32 | 651u32 | 652u32 | 653u32 | 654u32 | 655u32 | 656u32 | 657u32 | 658u32 | 659u32 |
+        660u32 | 661u32 | 662u32 | 663u32 | 664u32 | 665u32 | 666u32 | 667u32 | 668u32 | 669u32 |
+        670u32 | 671u32 =>
+            t_add_pcrel_7(mut c, mut sys, mut ar),
+        672u32 | 673u32 | 674u32 | 675u32 | 676u32 | 677u32 | 678u32 | 679u32 | 680u32 | 681u32 |
+        682u32 | 683u32 | 684u32 | 685u32 | 686u32 | 687u32 | 688u32 | 689u32 | 690u32 | 691u32 |
+        692u32 | 693u32 | 694u32 | 695u32 | 696u32 | 697u32 | 698u32 | 699u32 | 700u32 | 701u32 |
+        702u32 | 703u32 =>
+            t_add_sprel_7(mut c, mut sys, mut ar),
+        704u32 | 705u32 | 706u32 | 707u32 => t_add_sp_7(mut c, mut sys, mut ar),
+        708u32 | 709u32 | 710u32 | 711u32 | 712u32 | 713u32 | 714u32 | 715u32 | 716u32 | 717u32 |
+        718u32 | 719u32 | 728u32 | 729u32 | 730u32 | 731u32 | 732u32 | 733u32 | 734u32 | 735u32 |
+        736u32 | 737u32 | 738u32 | 739u32 | 740u32 | 741u32 | 742u32 | 743u32 | 744u32 | 745u32 |
+        746u32 | 747u32 | 748u32 | 749u32 | 750u32 | 751u32 | 760u32 | 761u32 | 762u32 | 763u32 |
+        764u32 | 765u32 | 766u32 | 767u32 | 888u32 | 889u32 | 890u32 | 891u32 =>
+            t_unk_7(mut c, mut sys, mut ar),
+        720u32 | 721u32 | 722u32 | 723u32 | 724u32 | 725u32 | 726u32 | 727u32 =>
+            t_push_7(mut c, mut sys, mut ar),
+        752u32 | 753u32 | 754u32 | 755u32 | 756u32 | 757u32 | 758u32 | 759u32 =>
+            t_pop_7(mut c, mut sys, mut ar),
+        768u32 | 769u32 | 770u32 | 771u32 | 772u32 | 773u32 | 774u32 | 775u32 | 776u32 | 777u32 |
+        778u32 | 779u32 | 780u32 | 781u32 | 782u32 | 783u32 | 784u32 | 785u32 | 786u32 | 787u32 |
+        788u32 | 789u32 | 790u32 | 791u32 | 792u32 | 793u32 | 794u32 | 795u32 | 796u32 | 797u32 |
+        798u32 | 799u32 =>
+            t_stmia_7(mut c, mut sys, mut ar),
+        800u32 | 801u32 | 802u32 | 803u32 | 804u32 | 805u32 | 806u32 | 807u32 | 808u32 | 809u32 |
+        810u32 | 811u32 | 812u32 | 813u32 | 814u32 | 815u32 | 816u32 | 817u32 | 818u32 | 819u32 |
+        820u32 | 821u32 | 822u32 | 823u32 | 824u32 | 825u32 | 826u32 | 827u32 | 828u32 | 829u32 |
+        830u32 | 831u32 =>
+            t_ldmia_7(mut c, mut sys, mut ar),
+        832u32 | 833u32 | 834u32 | 835u32 | 836u32 | 837u32 | 838u32 | 839u32 | 840u32 | 841u32 |
+        842u32 | 843u32 | 844u32 | 845u32 | 846u32 | 847u32 | 848u32 | 849u32 | 850u32 | 851u32 |
+        852u32 | 853u32 | 854u32 | 855u32 | 856u32 | 857u32 | 858u32 | 859u32 | 860u32 | 861u32 |
+        862u32 | 863u32 | 864u32 | 865u32 | 866u32 | 867u32 | 868u32 | 869u32 | 870u32 | 871u32 |
+        872u32 | 873u32 | 874u32 | 875u32 | 876u32 | 877u32 | 878u32 | 879u32 | 880u32 | 881u32 |
+        882u32 | 883u32 | 884u32 | 885u32 | 886u32 | 887u32 =>
+            t_bcond_7(mut c, mut sys, mut ar),
+        892u32 | 893u32 | 894u32 | 895u32 => t_svc_7(mut c, mut sys, mut ar),
+        896u32 | 897u32 | 898u32 | 899u32 | 900u32 | 901u32 | 902u32 | 903u32 | 904u32 | 905u32 |
+        906u32 | 907u32 | 908u32 | 909u32 | 910u32 | 911u32 | 912u32 | 913u32 | 914u32 | 915u32 |
+        916u32 | 917u32 | 918u32 | 919u32 | 920u32 | 921u32 | 922u32 | 923u32 | 924u32 | 925u32 |
+        926u32 | 927u32 =>
+            t_b_7(mut c, mut sys, mut ar),
+        960u32 | 961u32 | 962u32 | 963u32 | 964u32 | 965u32 | 966u32 | 967u32 | 968u32 | 969u32 |
+        970u32 | 971u32 | 972u32 | 973u32 | 974u32 | 975u32 | 976u32 | 977u32 | 978u32 | 979u32 |
+        980u32 | 981u32 | 982u32 | 983u32 | 984u32 | 985u32 | 986u32 | 987u32 | 988u32 | 989u32 |
+        990u32 | 991u32 =>
+            t_bl_long_1_7(mut c, mut sys, mut ar),
+        _ => t_bl_long_2_7(mut c, mut sys, mut ar),
+    }
+}

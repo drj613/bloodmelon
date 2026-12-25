@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARM.cpp, ARM.h). Copyright 2016-2026 melonDS team.
+
+/// One processor: registers, flags, mode banks and exceptions.
+namespace nds;
+
+pub struct Cpu {
+    num: u32 = 0,                // ARM9 or ARM7
+
+    // working copies of `sys.guest.lines[num]`
+    ts: u64 = 0,
+    target: u64 = 0,
+    halted: u32 = 0,
+    irq: u32 = 0,
+    // within a turn: `kick` sets `target` to 0 and keeps it in `saved`
+    kicked: bool = false,
+    saved: u64 = 0,
+    cycles: i32 = 0,
+
+    r: [u32; 16] = [0u32; 16],
+    cpsr: u32 = 0xD3,
+    r_fiq: [u32; 8] = [0u32; 8],
+    r_svc: [u32; 3] = [0u32; 3],
+    r_abt: [u32; 3] = [0u32; 3],
+    r_irq: [u32; 3] = [0u32; 3],
+    r_und: [u32; 3] = [0u32; 3],
+    cur: u32 = 0,                // the instruction running
+    next0: u32 = 0,
+    next1: u32 = 0,
+    exc_base: u32 = 0,
+
+    code_region: u32 = 0,        // ARM7
+    code_cycles: i32 = 0,        // ARM9: of the last fetch. ARM7: index into BUS_TIMES7
+    data_region: u32 = 0,
+    data_cycles: i32 = 0,
+    region_code_cycles: i32 = 0, // ARM9
+    // ARM9 direct code memory, from the last jump into another 16 MiB region
+    code_kind: u32 = 0,          // CODE_*
+    code_base: u64 = 0,
+    code_mask: u32 = 0,
+
+    // derived: rebuilt by `rederive`
+    user_map: bool = false,      // ARM9 protection map in use
+    tag: u32 = 1,                // low bits of an ARM9 translation cache key
+    win_lo: u32 = 0xFFFF_FFFF,   // sequential fetches at or above this come from main RAM
+    cc_seq: i32 = 0,
+    cc_line: i32 = 0,
+}
+
+pub const FLAG_T: u32 = 0x20
+pub const FLAG_I: u32 = 0x80
+pub const FLAG_C: u32 = 0x2000_0000
+pub const FLAG_Q: u32 = 0x0800_0000
+
+pub const RAISED_UNDEFINED: u32 = 1
+pub const RAISED_SWI: u32 = 2
+pub const RAISED_DATA_ABORT: u32 = 4
+pub const RAISED_PREFETCH_ABORT: u32 = 8
+
+/// Bit `n` of entry `cond` says whether the condition holds when NZCV is `n`.
+const COND: [u16; 16] = [
+    0xF0F0u16, 0x0F0Fu16, 0xCCCCu16, 0x3333u16, 0xFF00u16, 0x00FFu16, 0xAAAAu16, 0x5555u16,
+    0x0C0Cu16, 0xF3F3u16, 0xAA55u16, 0x55AAu16, 0x0A05u16, 0xF5FAu16, 0xFFFFu16, 0x0000u16,
+]
+
+@overflow(wrap)
+@inline(always)
+pub fn check_cond(cpsr: u32, cond: u32) -> bool {
+    (COND[(cond & 15u32).to_u64()].to_u32() >> (cpsr >> 28u32)) & 1u32 != 0u32
+}
+
+/// Ends the inner loop after the instruction that is running.
+@cold
+pub fn kick(mut c: Cpu) {
+    if c.kicked { return }
+    c.kicked = true
+    c.saved = c.target
+    c.target = 0u64
+}
+
+@inline(always)
+pub fn set_c(mut c: Cpu, v: bool) {
+    if v { c.cpsr |= FLAG_C } else { c.cpsr &= ~FLAG_C }
+}
+
+@inline(always)
+pub fn set_nz(mut c: Cpu, n: bool, z: bool) {
+    let v: u32 = c.cpsr & ~0xC000_0000u32
+    let nb: u32 = if n { 0x8000_0000u32 } else { 0u32 }
+    let zb: u32 = if z { 0x4000_0000u32 } else { 0u32 }
+    c.cpsr = v | nb | zb
+}
+
+@inline(always)
+pub fn set_nzcv(mut c: Cpu, n: bool, z: bool, cf: bool, vf: bool) {
+    let v: u32 = c.cpsr & ~0xF000_0000u32
+    let nb: u32 = if n { 0x8000_0000u32 } else { 0u32 }
+    let zb: u32 = if z { 0x4000_0000u32 } else { 0u32 }
+    let cb: u32 = if cf { 0x2000_0000u32 } else { 0u32 }
+    let vb: u32 = if vf { 0x1000_0000u32 } else { 0u32 }
+    c.cpsr = v | nb | zb | cb | vb
+}
+
+@overflow(wrap)
+pub fn carry_add(a: u32, b: u32) -> bool { (0xFFFF_FFFFu32 - a) < b }
+
+pub fn carry_sub(a: u32, b: u32) -> bool { a >= b }
+
+@overflow(wrap)
+pub fn ovf_add(a: u32, b: u32) -> bool {
+    let res: u32 = a + b
+    ((~(a ^ b)) & (a ^ res)) >> 31u32 != 0u32
+}
+
+@overflow(wrap)
+pub fn ovf_sub(a: u32, b: u32) -> bool {
+    let res: u32 = a - b
+    ((a ^ b) & (a ^ res)) >> 31u32 != 0u32
+}
+
+@overflow(wrap)
+pub fn ovf_adc(a: u32, b: u32, carry: u32) -> bool {
+    let full: i64 = a.to_i32().to_i64() + b.to_i32().to_i64() + carry.to_u64().to_i64()
+    let res: u32 = a + b + carry
+    res.to_i32().to_i64() != full
+}
+
+@overflow(wrap)
+pub fn ovf_sbc(a: u32, b: u32, carry: u32) -> bool {
+    let full: i64 = a.to_i32().to_i64() - b.to_i32().to_i64() - carry.to_u64().to_i64()
+    let res: u32 = a - b - carry
+    res.to_i32().to_i64() != full
+}
+
+fn swap_r(mut c: Cpu, reg: u64, mode: u32, slot: u64) {
+    let a: u32 = c.r[reg]
+    match mode {
+        0x11u32 => { let b: u32 = c.r_fiq[slot]; c.r[reg] = b; c.r_fiq[slot] = a },
+        0x12u32 => { let b: u32 = c.r_irq[slot]; c.r[reg] = b; c.r_irq[slot] = a },
+        0x13u32 => { let b: u32 = c.r_svc[slot]; c.r[reg] = b; c.r_svc[slot] = a },
+        0x17u32 => { let b: u32 = c.r_abt[slot]; c.r[reg] = b; c.r_abt[slot] = a },
+        _ => { let b: u32 = c.r_und[slot]; c.r[reg] = b; c.r_und[slot] = a },
+    }
+}
+
+fn swap_bank(mut c: Cpu, mode: u32) {
+    match mode {
+        0x11u32 => {
+            swap_r(mut c, 8u64, mode, 0u64)
+            swap_r(mut c, 9u64, mode, 1u64)
+            swap_r(mut c, 10u64, mode, 2u64)
+            swap_r(mut c, 11u64, mode, 3u64)
+            swap_r(mut c, 12u64, mode, 4u64)
+            swap_r(mut c, 13u64, mode, 5u64)
+            swap_r(mut c, 14u64, mode, 6u64)
+        },
+        0x12u32 | 0x13u32 | 0x17u32 | 0x1Bu32 => {
+            swap_r(mut c, 13u64, mode, 0u64)
+            swap_r(mut c, 14u64, mode, 1u64)
+        },
+        _ => {},
+    }
+}
+
+/// Swaps the banked registers. `phony`: a block transfer of the user registers, which
+/// leaves the protection map as it is.
+pub fn update_mode(mut c: Cpu, oldmode: u32, newmode: u32, phony: bool) {
+    if (oldmode & 0x1Fu32) == (newmode & 0x1Fu32) { return }
+    swap_bank(mut c, oldmode & 0x1Fu32)
+    swap_bank(mut c, newmode & 0x1Fu32)
+    if !phony && c.num == ARM9 { set_map(mut c, (newmode & 0x1Fu32) == 0x10u32) }
+}
+
+pub fn set_map(mut c: Cpu, user: bool) {
+    c.user_map = user
+    c.tag = if user { 3u32 } else { 1u32 }
+}
+
+pub fn restore_cpsr(mut c: Cpu) {
+    let old: u32 = c.cpsr
+    let mode: u32 = c.cpsr & 0x1Fu32
+    match mode {
+        0x11u32 => c.cpsr = c.r_fiq[7u64],
+        0x12u32 => c.cpsr = c.r_irq[2u64],
+        0x13u32 => c.cpsr = c.r_svc[2u64],
+        0x14u32 | 0x15u32 | 0x16u32 | 0x17u32 => c.cpsr = c.r_abt[2u64],
+        0x18u32 | 0x19u32 | 0x1Au32 | 0x1Bu32 => c.cpsr = c.r_und[2u64],
+        _ => {},
+    }
+    c.cpsr |= 0x10u32
+    update_mode(mut c, old, c.cpsr, false)
+}
+
+/// Enters `mode` with the low byte of CPSR cleared by `clear`; returns the old CPSR.
+@overflow(wrap)
+@inline(always)
+fn enter_exception(mut c: Cpu, clear: u32, mode: u32) -> u32 {
+    let old: u32 = c.cpsr
+    c.cpsr &= ~clear
+    c.cpsr |= mode
+    update_mode(mut c, old, c.cpsr, false)
+    old
+}
+
+@overflow(wrap)
+pub fn trigger_irq(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    if (c.cpsr & FLAG_I) != 0u32 { return }
+    let old: u32 = enter_exception(mut c, 0xFFu32, 0xD2u32)
+    c.r_irq[2u64] = old
+    c.r[14u64] = c.r[15u64] + (if (old & FLAG_T) != 0u32 { 2u32 } else { 0u32 })
+    jump_to(num, mut c, mut sys, mut ar, c.exc_base + 0x18u32, false)
+}
+
+@overflow(wrap)
+pub fn prefetch_abort(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    sys.host.raised[num.to_u64()] |= RAISED_PREFETCH_ABORT
+    let old: u32 = enter_exception(mut c, 0xBFu32, 0x97u32)
+    if (pu_bits(c, ar, c.exc_base) & PU_EXECUTE) == 0u8 {
+        sys.guest.bad_vector = true
+        c.target = 0u64
+        c.saved = 0u64
+        return
+    }
+    c.r_abt[2u64] = old
+    c.r[14u64] = c.r[15u64] + (if (old & FLAG_T) != 0u32 { 2u32 } else { 0u32 })
+    jump_to(num, mut c, mut sys, mut ar, c.exc_base + 0x0Cu32, false)
+}
+
+@overflow(wrap)
+pub fn data_abort(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    sys.host.raised[num.to_u64()] |= RAISED_DATA_ABORT
+    let old: u32 = enter_exception(mut c, 0xBFu32, 0x97u32)
+    c.r_abt[2u64] = old
+    c.r[14u64] = c.r[15u64] + (if (old & FLAG_T) != 0u32 { 4u32 } else { 0u32 })
+    jump_to(num, mut c, mut sys, mut ar, c.exc_base + 0x10u32, false)
+}
+
+/// `UNK` for both instruction sets: `back` is 4 for ARM and 2 for Thumb.
+@overflow(wrap)
+pub fn undefined(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, back: u32) {
+    sys.host.raised[num.to_u64()] |= RAISED_UNDEFINED
+    let old: u32 = enter_exception(mut c, 0xBFu32, 0x9Bu32)
+    c.r_und[2u64] = old
+    c.r[14u64] = c.r[15u64] - back
+    jump_to(num, mut c, mut sys, mut ar, c.exc_base + 0x04u32, false)
+}
+
+@overflow(wrap)
+pub fn software_interrupt(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, back: u32) {
+    sys.host.raised[num.to_u64()] |= RAISED_SWI
+    let old: u32 = enter_exception(mut c, 0xBFu32, 0x93u32)
+    c.r_svc[2u64] = old
+    c.r[14u64] = c.r[15u64] - back
+    jump_to(num, mut c, mut sys, mut ar, c.exc_base + 0x08u32, false)
+}

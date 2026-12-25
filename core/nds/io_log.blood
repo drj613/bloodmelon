@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Test-only stand-in for the devices: `io_read` and `io_write` answered from a log of the
+/// reference's run (tools/refcore). Each access must match the next record; the changes the
+/// reference made during it follow it. Devices replace this file.
+namespace nds;
+
+/// A record: kind, CPU, argument and flags as bytes, then u32 address, u64 timestamp and
+/// u64 value. The header holds the magic, the record size, the version, the first frame and
+/// each CPU's count of traced instructions.
+pub const REC: u64 = 24
+pub const LOG_HEADER: u64 = 40
+const LOG_MAGIC: u64 = 0x3147_4F4C_524F_4352     // "RCORLOG1"
+
+pub const K_TURN: u8 = 1
+pub const K_END: u8 = 2
+pub const K_READ: u8 = 3
+pub const K_WRITE: u8 = 4
+pub const K_SET: u8 = 5
+pub const K_RAMW: u8 = 6
+pub const K_FRAME: u8 = 7
+
+pub struct IoLog {
+    bytes: Vec<u8>,
+    pos: u64 = 0,
+    check: bool = true,       // compare widths, addresses, times and values
+    open_bus: bool = false,   // no log: reads give 0 and writes go nowhere
+    fail: u32 = 0,            // FAIL_*, the first one
+    fail_expected: u64 = 0,
+    fail_got: u64 = 0,
+}
+
+pub fn IoLog.new() -> IoLog { IoLog { bytes: Vec.new() } }
+
+pub const FAIL_LOG_END: u32 = 1
+pub const FAIL_KIND: u32 = 2
+pub const FAIL_WIDTH: u32 = 3
+pub const FAIL_ADDR: u32 = 4
+pub const FAIL_TS: u32 = 5
+pub const FAIL_VALUE: u32 = 6
+pub const FAIL_FIELD: u32 = 7
+pub const FAIL_HALT: u32 = 8
+pub const FAIL_TURN_TS: u32 = 9
+pub const FAIL_END_TS: u32 = 10
+pub const FAIL_END_COUNT: u32 = 11
+pub const FAIL_FRAME: u32 = 12
+pub const FAIL_BAD_VECTOR: u32 = 13
+
+pub fn fail_name(f: u32) -> str {
+    match f {
+        FAIL_LOG_END => "log ends inside a frame",
+        FAIL_KIND => "record kind or CPU",
+        FAIL_WIDTH => "access width",
+        FAIL_ADDR => "access address",
+        FAIL_TS => "CPU timestamp at an access",
+        FAIL_VALUE => "value written",
+        FAIL_FIELD => "unknown field or width",
+        FAIL_HALT => "halt state at the start of a turn",
+        FAIL_TURN_TS => "CPU timestamp at the start of a turn",
+        FAIL_END_TS => "CPU timestamp at the end of a turn",
+        FAIL_END_COUNT => "instructions in the turn",
+        FAIL_FRAME => "frame number",
+        _ => "exception region not executable",
+    }
+}
+
+/// Takes the file's bytes. False when they are not a log.
+pub fn log_open(mut log: IoLog, move bytes: Vec<u8>) -> bool {
+    if bytes.len() < LOG_HEADER { return false }
+    if std.bytes.load_u64_le(bytes.view_of(), 0u64) != LOG_MAGIC
+        || std.bytes.load_u32_le(bytes.view_of(), 8u64) != REC.to_u32()
+        || std.bytes.load_u32_le(bytes.view_of(), 12u64) != 1u32 { return false }
+    log.bytes = bytes
+    log.pos = LOG_HEADER
+    true
+}
+
+pub fn log_first_frame(log: IoLog) -> u64 { std.bytes.load_u64_le(log.bytes.view_of(), 16u64) }
+pub fn log_trace_index(log: IoLog, num: u32) -> u64 { std.bytes.load_u64_le(log.bytes.view_of(), 24u64 + num.to_u64() * 8u64) }
+
+pub fn log_has(log: IoLog) -> bool { log.pos + REC <= log.bytes.len() }
+
+/// One decoded record. A read of the whole record costs one bounds check.
+pub struct LogRecord {
+    kind: u8,
+    cpu: u32,
+    arg: u32,
+    flags: u32,
+    addr: u32,
+    ts: u64,
+    val: u64,
+}
+
+/// The record at the cursor, which `log_has` says is there.
+@inline(always)
+pub fn log_record(log: IoLog) -> LogRecord {
+    let b: [u8] = log.bytes.view_of()[log.pos..log.pos + REC]
+    LogRecord {
+        kind: b[0u64],
+        cpu: b[1u64].to_u32(),
+        arg: b[2u64].to_u32(),
+        flags: b[3u64].to_u32(),
+        addr: std.bytes.load_u32_le(b, 4u64),
+        ts: std.bytes.load_u64_le(b, 8u64),
+        val: std.bytes.load_u64_le(b, 16u64),
+    }
+}
+
+/// Keeps the first failure and ends the running turn.
+pub fn diverge(mut sys: Sys, num: u32, what: u32, expected: u64, got: u64) {
+    if sys.host.log.fail == 0u32 {
+        sys.host.log.fail = what
+        sys.host.log.fail_expected = expected
+        sys.host.log.fail_got = got
+    }
+    sys.guest.lines[num.to_u64()].target = 0u64
+}
+
+@inline(always)
+pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+    log_access(mut sys, mut ar, num, K_READ, width, addr, 0u32)
+}
+
+@inline(always)
+pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    let _ = log_access(mut sys, mut ar, num, K_WRITE, width, addr, val)
+}
+
+/// Takes the access record the CPU must be at, then whatever follows it.
+@inline(always)
+fn log_access(mut sys: Sys, mut ar: Arena, num: u32, kind: u8, width: u32, addr: u32, value: u32) -> u32 {
+    if sys.host.log.fail != 0u32 || sys.host.log.open_bus { return 0u32 }
+    if !log_has(sys.host.log) { diverge(mut sys, num, FAIL_LOG_END, 0u64, 0u64); return 0u32 }
+    let r: LogRecord = log_record(sys.host.log)
+    if r.kind != kind || r.cpu != num {
+        diverge(mut sys, num, FAIL_KIND, r.kind.to_u64(), kind.to_u64())
+        return 0u32
+    }
+    if sys.host.log.check {
+        if r.arg != width { diverge(mut sys, num, FAIL_WIDTH, r.arg.to_u64(), width.to_u64()) }
+        if r.addr != addr { diverge(mut sys, num, FAIL_ADDR, r.addr.to_u64(), addr.to_u64()) }
+        let ts: u64 = sys.guest.lines[num.to_u64()].ts
+        if r.ts != ts { diverge(mut sys, num, FAIL_TS, r.ts, ts) }
+        if kind == K_WRITE && r.val != value.to_u64() { diverge(mut sys, num, FAIL_VALUE, r.val, value.to_u64()) }
+    }
+    sys.host.log.pos += REC
+    apply_changes(mut sys, mut ar, num)
+    r.val.to_u32()
+}
+
+/// Applies the RAM write and change records at the cursor: they belong to the access just
+/// taken by CPU `num`.
+pub fn apply_changes(mut sys: Sys, mut ar: Arena, num: u32) {
+    while log_has(sys.host.log) {
+        let r: LogRecord = log_record(sys.host.log)
+        if r.kind == K_RAMW {
+            log_ram_write(mut sys, mut ar, num)
+        } else if r.kind == K_SET {
+            sys.host.log.pos += REC
+            apply_set(mut sys, mut ar, num, r.arg, r.val)
+        } else {
+            break
+        }
+    }
+}
+
+@overflow(wrap)
+fn apply_set(mut sys: Sys, mut ar: Arena, num: u32, field: u32, val: u64) {
+    let n: u64 = num.to_u64()
+    match field {
+        1u32 => sys.guest.lines[n].irq = (val & 0xFFu64).to_u32(),
+        2u32 => sys.guest.lines[n].halted = (val & 0xFFu64).to_u32(),
+        3u32 => sys.guest.lines[n].target = val,
+        4u32 => sys.guest.lines[n].ts = val,
+        5u32 => map_swram(mut sys, (val & 0xFFu64).to_u32()),
+        6u32 => {
+            let old0: u32 = sys.guest.exmemcnt0
+            let old1: u32 = sys.guest.exmemcnt1
+            sys.guest.exmemcnt0 = (val & 0xFFFFu64).to_u32()
+            sys.guest.exmemcnt1 = ((val >> 16u64) & 0xFFFFu64).to_u32()
+            // NDS::SetExMemCnt retimes on the low byte of the writer's copy, either CPU's
+            let change: u32 = (old0 ^ sys.guest.exmemcnt0) | (old1 ^ sys.guest.exmemcnt1)
+            if (change & 0xFFu32) != 0u32 { set_gba_timings(mut sys, mut ar) }
+        },
+        7u32 => {
+            sys.guest.wifiwaitcnt = (val & 0xFFFFu64).to_u32()
+            update_wifi_timings(mut sys, mut ar)
+        },
+        8u32 => {
+            let change: u32 = sys.guest.powcnt2 ^ (val & 0xFFFFu64).to_u32()
+            sys.guest.powcnt2 = (val & 0xFFFFu64).to_u32()
+            if (change & 2u32) != 0u32 { update_wifi_timings(mut sys, mut ar) }
+        },
+        9u32 => sys.guest.biosprot = (val & 0xFFFFu64).to_u32(),
+        _ => diverge(mut sys, num, FAIL_FIELD, field.to_u64(), 0u64),
+    }
+}
+
+/// A device's write into RAM, the record at the cursor, on the bus of the CPU it names.
+/// `num` is the CPU whose turn a failure ends.
+pub fn log_ram_write(mut sys: Sys, mut ar: Arena, num: u32) {
+    let r: LogRecord = log_record(sys.host.log)
+    sys.host.log.pos += REC
+    if r.arg != 8u32 && r.arg != 16u32 && r.arg != 32u32 {
+        diverge(mut sys, num, FAIL_FIELD, r.arg.to_u64(), 0u64)
+        return
+    }
+    // an address outside RAM is a device's own memory
+    let _ = if r.cpu == ARM9 {
+        ram_write9(sys, mut ar, r.addr, r.arg >> 3u32, r.val.to_u32())
+    } else {
+        ram_write7(sys, mut ar, r.addr, r.arg >> 3u32, r.val.to_u32())
+    }
+}

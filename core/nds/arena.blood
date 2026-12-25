@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The console's memories and per-page tables, as one array the host lends to the core.
+/// Offsets below are into `Arena.b`. The RAMs come first because a translation cache
+/// entry holds an offset from the start of the array.
+namespace nds;
+
+pub const MAIN_RAM: u64 = 0
+pub const MAIN_RAM_LEN: u64 = 0x40_0000
+pub const WRAM7: u64 = 0x40_0000
+pub const WRAM7_LEN: u64 = 0x1_0000
+pub const SWRAM: u64 = 0x41_0000
+pub const SWRAM_LEN: u64 = 0x8000
+pub const ITCM: u64 = 0x41_8000
+pub const ITCM_LEN: u64 = 0x8000
+pub const DTCM: u64 = 0x42_0000
+pub const DTCM_LEN: u64 = 0x4000
+pub const RAM_END: u64 = 0x42_4000
+
+pub const BIOS9: u64 = 0x42_4000
+pub const BIOS9_LEN: u64 = 0x1000
+pub const BIOS7: u64 = 0x42_5000
+pub const BIOS7_LEN: u64 = 0x4000
+
+/// ARM9 protection maps: one byte for each 4 KiB page of the address space.
+pub const PU_PRIVILEGED: u64 = 0x43_0000
+pub const PU_USER: u64 = 0x53_0000
+/// ARM9 access times of each 4 KiB page: code, then data for 16 bits, 32 bits and 32 bits
+/// sequential.
+pub const TIMES9: u64 = 0x63_0000
+/// ARM9 bus times of each 4 KiB page: N16, S16, N32, S32.
+pub const BUS_TIMES9: u64 = 0xA3_0000
+/// ARM7 bus times of each 32 KiB block: N16, S16, N32, S32.
+pub const BUS_TIMES7: u64 = 0xB3_0000
+pub const PAGE_TABLE_LEN: u64 = 0x10_0000
+pub const TIMES9_LEN: u64 = 0x40_0000
+pub const BUS_TIMES7_LEN: u64 = 0x8_0000
+
+pub const PALETTE: u64 = 0xBB_0000
+pub const PALETTE_LEN: u64 = 0x800
+pub const OAM: u64 = 0xBB_0800
+pub const OAM_LEN: u64 = 0x800
+pub const WIFI_RAM: u64 = 0xBB_1000
+pub const WIFI_RAM_LEN: u64 = 0x2000
+/// Banks A to I, in that order.
+pub const VRAM: u64 = 0xBB_3000
+pub const VRAM_LEN: u64 = 0xA_4000
+
+pub const ARENA_LEN: u64 = 0xC5_7000
+
+/// The length is `ARENA_LEN`: an array length must be a literal.
+@repr(C)
+pub struct Arena { b: [u8; 12939264] }

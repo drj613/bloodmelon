@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (ARM.cpp, CP15.cpp, ARM.h). Copyright 2016-2026 melonDS team.
+
+/// Jumps and instruction fetches: where code is read from and what it costs.
+namespace nds;
+
+const CODE_NONE: u32 = 0
+const CODE_MAIN_RAM: u32 = 1
+const CODE_SWRAM: u32 = 2
+const CODE_BIOS: u32 = 3
+
+/// Bytes an unaligned word at the end of a memory takes from the next one.
+const PAST: u64 = 3
+
+/// `GetCodeMemRegion`: which memory the ARM9 can fetch from directly.
+pub fn setup_code_mem(mut c: Cpu, sys: Sys, addr: u32) {
+    let top: u32 = addr & 0xFF00_0000u32
+    if top == 0x0200_0000u32 {
+        c.code_kind = CODE_MAIN_RAM
+        c.code_base = 0u64
+        c.code_mask = 0x3F_FFFFu32
+    } else if top == 0x0300_0000u32 && sys.guest.swram9.mapped {
+        c.code_kind = CODE_SWRAM
+        c.code_base = sys.guest.swram9.base
+        c.code_mask = sys.guest.swram9.mask
+    } else if (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32 {
+        c.code_kind = CODE_BIOS
+        c.code_base = 0u64
+        c.code_mask = 0xFFFu32
+    } else {
+        c.code_kind = CODE_NONE
+    }
+}
+
+/// What the sequential fetch needs, from `code_kind`, `itcm_size` and the region's code
+/// time. Call after any of them changes.
+@overflow(wrap)
+pub fn set_window(mut c: Cpu, sys: Sys) {
+    c.win_lo = if c.code_kind == CODE_MAIN_RAM { sys.derived.itcm_size } else { 0xFFFF_FFFFu32 }
+    let cc: i32 = c.region_code_cycles
+    c.cc_seq = if cc == 0xFFi32 { 1i32 } else { cc }
+    c.cc_line = if cc == 0xFFi32 { 3i32 } else { cc }
+}
+
+/// The ARM9's code time byte for the region of `addr`; 0xFF for a cached one.
+@inline(always)
+pub fn code_time9(ar: Arena, addr: u32) -> i32 {
+    ar.b[TIMES9..TIMES9 + TIMES9_LEN][(addr >> 12u32).to_u64() * 4u64].to_u32().to_i32()
+}
+
+/// `ARMv5::CodeRead32`. An instruction can leave the PC at any address (`MUL`, `MRS` and
+/// others write it without a jump), and melonDS then reads the unaligned word there. So
+/// does this, except in I/O space, where the bus aligns.
+@overflow(wrap)
+@inline(always)
+pub fn code_read32_9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, branch: bool) -> u32 {
+    if addr < sys.derived.itcm_size {
+        c.code_cycles = 1i32
+        return std.bytes.load_u32_le(ar.b[ITCM..ITCM + ITCM_LEN + PAST], (addr & 0x7FFFu32).to_u64())
+    }
+    let cc: i32 = c.region_code_cycles
+    c.code_cycles = if cc == 0xFFi32 {
+        if branch || (addr & 0x1Fu32) == 0u32 { 3i32 } else { 1i32 }
+    } else {
+        cc
+    }
+    let off: u64 = (addr & c.code_mask).to_u64()
+    match c.code_kind {
+        CODE_MAIN_RAM => std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN + PAST], off),
+        CODE_SWRAM => std.bytes.load_u32_le(ar.b[SWRAM..SWRAM + SWRAM_LEN + PAST], c.code_base + off),
+        CODE_BIOS => std.bytes.load_u32_le(ar.b[BIOS9..BIOS9 + BIOS9_LEN + PAST], off),
+        _ => bus9_read32(mut c, mut sys, mut ar, addr),
+    }
+}
+
+/// The ARM9's sequential fetch.
+@overflow(wrap)
+@inline(always)
+pub fn fetch9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    if addr >= c.win_lo {
+        c.code_cycles = if (addr & 0x1Fu32) == 0u32 { c.cc_line } else { c.cc_seq }
+        return std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN + PAST], (addr & 0x3F_FFFFu32).to_u64())
+    }
+    code_read32_9(mut c, mut sys, mut ar, addr, false)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn fetch7_32(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    if (addr >> 24u32) == 2u32 {
+        return std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFCu32).to_u64())
+    }
+    if (addr & 0xFF80_0000u32) == 0x0380_0000u32 {
+        return std.bytes.load_u32_le(ar.b[WRAM7..WRAM7 + WRAM7_LEN], (addr & 0xFFFCu32).to_u64())
+    }
+    bus7_read32(mut c, mut sys, mut ar, addr)
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn fetch7_16(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    if (addr >> 24u32) == 2u32 {
+        return std.bytes.load_u16_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFEu32).to_u64()).to_u32()
+    }
+    if (addr & 0xFF80_0000u32) == 0x0380_0000u32 {
+        return std.bytes.load_u16_le(ar.b[WRAM7..WRAM7 + WRAM7_LEN], (addr & 0xFFFEu32).to_u64()).to_u32()
+    }
+    bus7_read16(mut c, mut sys, mut ar, addr)
+}
+
+/// `JumpTo` of either CPU. Bit 0 of `addr` chooses Thumb; `restore` takes CPSR from SPSR
+/// first, and the Thumb bit from that.
+@inline(always)
+pub fn jump_to(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, restore: bool) {
+    if num == ARM9 { jump9(mut c, mut sys, mut ar, addr, restore) } else { jump7(mut c, mut sys, mut ar, addr, restore) }
+}
+
+@overflow(wrap)
+pub fn jump9(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, restore: bool) {
+    let addr: u32 = target
+    if restore {
+        restore_cpsr(mut c)
+        if (c.cpsr & FLAG_T) != 0u32 { addr |= 1u32 } else { addr &= ~1u32 }
+    }
+    let oldregion: u32 = c.r[15u64] >> 24u32
+    let newregion: u32 = addr >> 24u32
+    c.region_code_cycles = code_time9(ar, addr)
+
+    if (addr & 1u32) != 0u32 {
+        addr &= ~1u32
+        c.r[15u64] = addr + 2u32
+        if newregion != oldregion { setup_code_mem(mut c, sys, addr) }
+        set_window(mut c, sys)
+        // two opcodes per fetch; the upper half of next0 may be garbage. The PC is past both
+        // words' start: comparing it also refuses a second word that wraps round to ITCM.
+        if c.code_kind == CODE_MAIN_RAM && c.r[15u64] > sys.derived.itcm_size {
+            let cc: i32 = c.region_code_cycles
+            let first: i32 = if cc == 0xFFi32 { 3i32 } else { cc }
+            if (addr & 2u32) != 0u32 {
+                let second: i32 = if cc != 0xFFi32 { cc } else if ((addr + 2u32) & 0x1Fu32) == 0u32 { 3i32 } else { 1i32 }
+                c.next0 = std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], ((addr - 2u32) & 0x3F_FFFCu32).to_u64()) >> 16u32
+                c.next1 = std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], ((addr + 2u32) & 0x3F_FFFCu32).to_u64())
+                c.code_cycles = second
+                c.cycles += first + second
+            } else {
+                let a: u32 = std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFCu32).to_u64())
+                c.next0 = a
+                c.next1 = a >> 16u32
+                c.code_cycles = first
+                c.cycles += first
+            }
+        } else if (addr & 2u32) != 0u32 {
+            let a: u32 = code_read32_9(mut c, mut sys, mut ar, addr - 2u32, true)
+            c.next0 = a >> 16u32
+            c.cycles += c.code_cycles
+            let b: u32 = code_read32_9(mut c, mut sys, mut ar, addr + 2u32, false)
+            c.next1 = b
+            c.cycles += c.code_cycles
+        } else {
+            let a: u32 = code_read32_9(mut c, mut sys, mut ar, addr, true)
+            c.next0 = a
+            c.next1 = a >> 16u32
+            c.cycles += c.code_cycles
+        }
+        c.cpsr |= FLAG_T
+    } else {
+        addr &= ~3u32
+        c.r[15u64] = addr + 4u32
+        if newregion != oldregion { setup_code_mem(mut c, sys, addr) }
+        set_window(mut c, sys)
+        if c.code_kind == CODE_MAIN_RAM && c.r[15u64] > sys.derived.itcm_size {
+            // both words from main RAM, the same two costs `code_read32_9` would give
+            let cc: i32 = c.region_code_cycles
+            let first: i32 = if cc == 0xFFi32 { 3i32 } else { cc }
+            let second: i32 = if cc != 0xFFi32 { cc } else if ((addr + 4u32) & 0x1Fu32) == 0u32 { 3i32 } else { 1i32 }
+            c.next0 = std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFCu32).to_u64())
+            c.next1 = std.bytes.load_u32_le(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], ((addr + 4u32) & 0x3F_FFFCu32).to_u64())
+            c.code_cycles = second
+            c.cycles += first + second
+        } else {
+            let a: u32 = code_read32_9(mut c, mut sys, mut ar, addr, true)
+            c.next0 = a
+            c.cycles += c.code_cycles
+            let b: u32 = code_read32_9(mut c, mut sys, mut ar, addr + 4u32, false)
+            c.next1 = b
+            c.cycles += c.code_cycles
+        }
+        c.cpsr &= ~FLAG_T
+    }
+
+    // the protection check, skipped for the page and mode that last passed it
+    let key: u32 = (addr & 0xFFFF_F000u32) | c.tag
+    if key != sys.derived.exec_ok {
+        if (pu_bits(c, ar, addr) & PU_EXECUTE) == 0u8 {
+            prefetch_abort(ARM9, mut c, mut sys, mut ar)
+        } else {
+            sys.derived.exec_ok = key
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn jump7(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, restore: bool) {
+    let addr: u32 = target
+    if restore {
+        restore_cpsr(mut c)
+        if (c.cpsr & FLAG_T) != 0u32 { addr |= 1u32 } else { addr &= ~1u32 }
+    }
+    c.code_region = addr >> 24u32
+    c.code_cycles = (addr >> 15u32).to_i32()
+
+    if (addr & 1u32) != 0u32 {
+        addr &= ~1u32
+        c.r[15u64] = addr + 2u32
+        let a: u32 = fetch7_16(mut c, mut sys, mut ar, addr)
+        c.next0 = a
+        let b: u32 = fetch7_16(mut c, mut sys, mut ar, addr + 2u32)
+        c.next1 = b
+        c.cycles += t7(ar, c.code_cycles, 0u64) + t7(ar, c.code_cycles, 1u64)
+        set_code7(mut sys, ar, c.code_cycles, true)
+        c.cpsr |= FLAG_T
+    } else {
+        addr &= ~3u32
+        c.r[15u64] = addr + 4u32
+        let a: u32 = fetch7_32(mut c, mut sys, mut ar, addr)
+        c.next0 = a
+        let b: u32 = fetch7_32(mut c, mut sys, mut ar, addr + 4u32)
+        c.next1 = b
+        c.cycles += t7(ar, c.code_cycles, 2u64) + t7(ar, c.code_cycles, 3u64)
+        set_code7(mut sys, ar, c.code_cycles, false)
+        c.cpsr &= ~FLAG_T
+    }
+}

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The console's state outside the two CPUs and the arena. A snapshot is `Sys.guest`, both
+/// `Cpu`s and the arena. `rederive` rebuilds `Sys.derived` and the derived fields of `Cpu`
+/// from those. `Sys.host` belongs to whoever runs the core.
+namespace nds;
+
+pub const ARM9: u32 = 0
+pub const ARM7: u32 = 1
+
+pub struct Sys {
+    guest: Guest,
+    derived: Derived,
+    host: Host,
+}
+
+/// What the rest of the console sets for a CPU. While a turn runs, the `Cpu` holds copies.
+@derive(Copy)
+pub struct Lines {
+    ts: u64 = 0,
+    target: u64 = 0,
+    halted: u32 = 0,
+    irq: u32 = 0,
+    wake: bool = false,       // a halted CPU is woken at the start of this turn
+    ime: bool = false,
+}
+
+/// The shared WRAM as one CPU sees it.
+pub struct SwramView {
+    mapped: bool = false,
+    base: u64 = 0,            // within the shared WRAM
+    mask: u32 = 0,
+}
+
+/// The ARM9 system coprocessor's registers.
+pub struct Cp15 {
+    control: u32 = 0x2078,
+    dtcm_setting: u32 = 0,
+    itcm_setting: u32 = 0,
+    pu_code_cacheable: u32 = 0,
+    pu_data_cacheable: u32 = 0,
+    pu_data_cache_write: u32 = 0,
+    pu_code_rw: u32 = 0,
+    pu_data_rw: u32 = 0,
+    pu_region: [u32; 8] = [0u32; 8],
+    trace_process_id: u32 = 0,
+}
+
+pub struct Guest {
+    lines: [Lines; 2] = [Lines {}; 2],
+    cp15: Cp15 = Cp15 {},
+    wramcnt: u32 = 0,
+    // MapSharedWRAM keeps the mapping of the last write that changed WRAMCNT, and a
+    // savestate load leaves it, so it does not follow from the register
+    swram9: SwramView = SwramView {},
+    swram7: SwramView = SwramView {},
+    exmemcnt0: u32 = 0,
+    exmemcnt1: u32 = 0,
+    wifiwaitcnt: u32 = 0,
+    powcnt2: u32 = 0,
+    biosprot: u32 = 0,
+    /// The ARM7's code region (address >> 15) and state at its last jump.
+    code7_index: i32 = 0,
+    code7_thumb: bool = false,
+    /// The ARM9 took an exception whose vector it may not execute. The reference stops the
+    /// emulator here.
+    bad_vector: bool = false,
+    // UpdatePURegion paints one region over what is there, so the protection maps depend on
+    // the order of past register writes
+    runs: Runs = Runs {},
+}
+
+pub struct Derived {
+    itcm_size: u32 = 0,
+    dtcm_base: u32 = 0xFFFF_FFFF,
+    dtcm_mask: u32 = 0,
+    code7_n: i32 = 0,
+    code7_s: i32 = 0,
+    exec_ok: u32 = 0,         // the last ARM9 code page a jump found executable, and its mode
+    tlb9r: [u32; 1024] = [0u32; 1024],
+    tlb9w: [u32; 1024] = [0u32; 1024],
+    tlb7r: [u32; 1024] = [0u32; 1024],
+    tlb7w: [u32; 1024] = [0u32; 1024],
+}
+
+pub struct Host {
+    insns: [u64; 2] = [0u64; 2],          // instructions executed
+    raised: [u32; 2] = [0u32; 2],         // exceptions taken: RAISED_* bits
+    tracing: bool = false,                // hash a record of every instruction
+    trace: [TraceHash; 2] = [TraceHash {}; 2],
+    hooks: [Hooks; 2] = [Hooks {}; 2],
+    /// Stands in for the devices (io_log.blood).
+    log: IoLog,
+    rederive_every: u64 = 0,              // nonzero: rebuild after about one turn in this many
+    rederive_rng: u64 = 1,
+}
+
+/// The console before anything is loaded into it.
+pub fn Sys.new() -> Sys {
+    Sys { guest: Guest {}, derived: Derived {}, host: Host { log: IoLog.new() } }
+}

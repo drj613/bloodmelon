@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace nds;
+
+test "the arena array is ARENA_LEN bytes" {
+    assert std.mem.size_of<Arena>() == ARENA_LEN
+}

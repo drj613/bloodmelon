@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The one-step block transfers against the word by word handlers: random encodings
+/// and addresses, many at the end of a page, with a user bank and the base in the list.
+namespace nds;
+
+const BLOCK_OPS: u32 = 6
+
+fn block_cached(mut c: Cpu, mut sys: Sys, mut ar: Arena, op: u32) {
+    let num: u32 = c.num
+    match op {
+        0u32 => a_ldm(num, mut c, mut sys, mut ar),
+        1u32 => a_stm(num, mut c, mut sys, mut ar),
+        2u32 => t_push(num, mut c, mut sys, mut ar),
+        3u32 => t_pop(num, mut c, mut sys, mut ar),
+        4u32 => t_stmia(num, mut c, mut sys, mut ar),
+        _ => t_ldmia(num, mut c, mut sys, mut ar),
+    }
+}
+
+fn block_plain(mut c: Cpu, mut sys: Sys, mut ar: Arena, op: u32) {
+    let num: u32 = c.num
+    match op {
+        0u32 => a_ldm_slow(num, mut c, mut sys, mut ar),
+        1u32 => a_stm_slow(num, mut c, mut sys, mut ar),
+        2u32 => t_push_slow(num, mut c, mut sys, mut ar),
+        3u32 => t_pop_slow(num, mut c, mut sys, mut ar),
+        4u32 => t_stmia_slow(num, mut c, mut sys, mut ar),
+        _ => t_ldmia_slow(num, mut c, mut sys, mut ar),
+    }
+}
+
+/// A CPU about to run `insn`, with registers drawn from `s` and the base in `rb`.
+@overflow(wrap)
+fn loaded(num: u32, mode: u32, s: u64, insn: u32, rb: u32, addr: u32) -> Cpu {
+    let c: Cpu = blank(num, mode == 0x10u32)
+    c.cpsr = mode
+    let k: u64 = s
+    for i in 0u64..15u64 { c.r[i] = draw(mut k) }
+    for i in 0u64..8u64 { c.r_fiq[i] = draw(mut k) }
+    for i in 0u64..3u64 {
+        c.r_svc[i] = draw(mut k)
+        c.r_irq[i] = draw(mut k)
+        c.r_abt[i] = draw(mut k)
+        c.r_und[i] = draw(mut k)
+    }
+    c.r[(rb & 15u32).to_u64()] = addr
+    c.cur = insn
+    c
+}
+
+/// Everything the transfer can change: registers, banks, flags, time, region, the jump.
+@overflow(wrap)
+fn mark(c: Cpu, sys: Sys) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    for i in 0u64..16u64 { h = (h ^ c.r[i].to_u64()) * 0x100_0000_01B3u64 }
+    for i in 0u64..8u64 { h = (h ^ c.r_fiq[i].to_u64()) * 0x100_0000_01B3u64 }
+    for i in 0u64..3u64 {
+        h = (h ^ (c.r_svc[i] ^ c.r_irq[i].rotate_left(8u32) ^ c.r_abt[i].rotate_left(16u32) ^ c.r_und[i].rotate_left(24u32)).to_u64()) * 0x100_0000_01B3u64
+    }
+    for v in [c.cpsr, c.data_cycles.to_u32(), c.data_region, sys.host.raised[c.num.to_u64()], c.cur, c.next0, c.next1, c.cycles.to_u32()] {
+        h = (h ^ v.to_u64()) * 0x100_0000_01B3u64
+    }
+    h
+}
+
+/// The words around the block, or a fresh pattern over them.
+@overflow(wrap)
+fn around(num: u32, mut sys: Sys, mut ar: Arena, from: u32, set: bool, v: u32) -> u64 {
+    let h: u64 = 0u64
+    for i in 0u32..20u32 {
+        let a: u32 = from + 4u32 * i
+        if set {
+            let c: Cpu = blank(num, false)
+            put_word_slow(mut c, mut sys, mut ar, a, v ^ (i * 0x0101_0101u32))
+        } else {
+            h = (h ^ look(num, mut sys, mut ar, a).to_u64()) * 0x100_0000_01B3u64
+        }
+    }
+    h
+}
+
+@overflow(wrap)
+fn blocktest(seed: u64, mut c9: Cpu, mut sys: Sys, mut ar: Arena, count: u64) -> u8 needs { std.sys.Stdio } {
+    let s: u64 = seed ^ 0x5555u64
+    let fast: u64 = 0u64
+    let near: u32 = PROBE_PAGES[5]
+    for i in 0u64..count {
+        let r: u32 = draw(mut s)
+        if r % 300u32 == 0u32 { disturb(mut c9, mut sys, mut ar, mut s) }
+        if r % 61u32 == 1u32 { near = PROBE_PAGES[((r >> 8u32) % 24u32).to_u64()] }
+        let pick: u32 = draw(mut s)
+        let op: u32 = (pick >> 4u32) % BLOCK_OPS
+        let num: u32 = (pick >> 12u32) & 1u32
+        let mode: u32 = if num == 1u32 { 0x1Fu32 } else {
+            let modes: [u32; 4] = [0x10u32, 0x1Fu32, 0x13u32, 0x11u32]
+            modes[((pick >> 14u32) & 3u32).to_u64()]
+        }
+        // near the end of a page one time in four, and not always word aligned
+        let off: u32 = if (pick & 0x30000u32) == 0u32 { 0xFC0u32 + ((pick >> 18u32) & 0x3Fu32) } else { (pick >> 18u32) & 0xFFFu32 }
+        let addr: u32 = near + off
+        let bits: u32 = draw(mut s)
+        let insn: u32 = if op < 2u32 {
+            // the P, U, S, W bits, a base below 15, and a list
+            (bits & 0x01E0_0000u32) | ((bits % 15u32) << 16u32) | (draw(mut s) & draw(mut s) & 0xFFFFu32)
+        } else if op < 4u32 {
+            bits & 0x1FFu32
+        } else {
+            ((bits & 7u32) << 8u32) | ((bits >> 8u32) & 0xFFu32)
+        }
+        let rb: u32 = if op < 2u32 { (insn >> 16u32) & 0xFu32 } else if op < 4u32 { 13u32 } else { (insn >> 8u32) & 7u32 }
+        let regs: u64 = s
+        let pattern: u32 = draw(mut s)
+        let from: u32 = (addr & ~3u32) - 36u32
+
+        let _ = around(num, mut sys, mut ar, from, true, pattern)
+        let a: Cpu = loaded(num, mode, regs, insn, rb, addr)
+        let n: u32 = if op < 2u32 { (insn & 0xFFFFu32).popcount() } else if op < 4u32 { (insn & 0x1FFu32).popcount() } else { (insn & 0xFFu32).popcount() }
+        {
+            // would it take the short way: ask on a copy that may be spoiled
+            let t: Cpu = loaded(num, mode, regs, insn, rb, addr)
+            let start: u32 = if op == 2u32 { addr - 4u32 * n } else if op < 2u32 {
+                let low: u32 = if (insn & 0x80_0000u32) != 0u32 { addr } else { addr - 4u32 * n }
+                if ((insn & 0x100_0000u32) != 0u32) == ((insn & 0x80_0000u32) != 0u32) { low + 4u32 } else { low }
+            } else { addr }
+            if block_window(num, mut t, sys, start, n, op == 1u32 || op == 2u32 || op == 4u32) != NO_PAGE { fast += 1u64 }
+        }
+        sys.host.raised = [0u32; 2]
+        block_cached(mut a, mut sys, mut ar, op)
+        let got: u64 = mark(a, sys) ^ around(num, mut sys, mut ar, from, false, 0u32)
+        let _ = around(num, mut sys, mut ar, from, true, pattern)
+        let b: Cpu = loaded(num, mode, regs, insn, rb, addr)
+        sys.host.raised = [0u32; 2]
+        block_plain(mut b, mut sys, mut ar, op)
+        let want: u64 = mark(b, sys) ^ around(num, mut sys, mut ar, from, false, 0u32)
+        if got != want {
+            std.sys.Stdio.eprintln("blocktest: seed $seed differs at $i: cpu $num op $op insn $insn address $addr mode $mode")
+            return 1u8
+        }
+    }
+    std.sys.Stdio.eprintln("blocktest: seed $seed: $count transfers, $fast in one check, all agree")
+    0u8
+}
+

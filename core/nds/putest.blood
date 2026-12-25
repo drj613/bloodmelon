@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `putest SEED N`: N random changes to the protection unit and the bus timings, one line
+/// per change with a hash of the three per-page maps. A build that keeps the maps the way
+/// melonDS does prints the same lines.
+namespace nds;
+
+@overflow(wrap)
+fn pu_draw(mut s: u64) -> u32 {
+    s = s * 6364136223846793005u64 + 1442695040888963407u64
+    (s >> 32u64).to_u32()
+}
+
+/// FNV-1a over 64-bit words: the user and privileged maps word by word in turn, then the
+/// page times.
+@overflow(wrap)
+fn pu_hash(ar: Arena) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    for k in 0u64..PAGE_TABLE_LEN / 8u64 {
+        h = (h ^ std.bytes.load_u64_le(ar.b, PU_USER + k * 8u64)) * 0x0000_0100_0000_01B3u64
+        h = (h ^ std.bytes.load_u64_le(ar.b, PU_PRIVILEGED + k * 8u64)) * 0x0000_0100_0000_01B3u64
+    }
+    for k in 0u64..TIMES9_LEN / 8u64 {
+        h = (h ^ std.bytes.load_u64_le(ar.b, TIMES9 + k * 8u64)) * 0x0000_0100_0000_01B3u64
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn putest(seed: u64, count: u64, mut ar: Arena) -> u8 needs { std.sys.Stdio } {
+    let s: u64 = seed
+    let sys: Sys = Sys.new()
+    sys.host.log.open_bus = true
+    init_timings(mut sys, mut ar)
+    let c: Cpu = Cpu {}
+    direct_boot_cp15(mut c, mut sys, mut ar)
+    // bases that nest and overlap at several sizes
+    let bases: [u32; 12] = [0u32, 0x0200_0000u32, 0x0240_0000u32, 0x027E_0000u32, 0x027F_F000u32,
+        0x0300_0000u32, 0x0400_0000u32, 0x0800_0000u32, 0x1000_0000u32, 0x8000_0000u32,
+        0xFFFF_0000u32, 0xFFFF_F000u32]
+    for i in 0u64..count {
+        let v: u32 = pu_draw(mut s)
+        let w: u32 = pu_draw(mut s)
+        match v % 10u32 {
+            0u32 | 1u32 | 2u32 | 3u32 => {
+                let log: u32 = if (w & 0x7u32) == 0u32 { 31u32 } else { 11u32 + ((w >> 3u32) % 20u32) }
+                let on: u32 = if (w & 0x300u32) != 0u32 { 1u32 } else { 0u32 }
+                let at: u32 = bases[((w >> 10u32) % 12u32).to_u64()]
+                cp15_write(mut c, mut sys, mut ar, 0x600u32 + ((v >> 8u32) % 8u32) * 16u32, at | (log << 1u32) | on)
+            },
+            4u32 => cp15_write(mut c, mut sys, mut ar, 0x500u32 + ((v >> 8u32) % 4u32), w),
+            5u32 => {
+                let ids: [u32; 3] = [0x200u32, 0x201u32, 0x300u32]
+                cp15_write(mut c, mut sys, mut ar, ids[((v >> 8u32) % 3u32).to_u64()], w & 0xFFu32)
+            },
+            6u32 | 7u32 => {
+                let bits: [u32; 4] = [1u32, 4u32, 0x1000u32, 1u32]
+                let val: u32 = sys.guest.cp15.control ^ bits[((w >> 4u32) % 4u32).to_u64()]
+                cp15_write(mut c, mut sys, mut ar, 0x100u32, val)
+            },
+            8u32 => set_arm9_region(mut sys, mut ar, 0x02000u64, 0x04000u64, (w & 1u32) != 0u32, (w & 2u32) != 0u32,
+                1u32 + ((w >> 2u32) & 7u32), 1u32 + ((w >> 5u32) & 7u32)),
+            _ => {
+                // two permission registers and no clear in between, then a control write
+                // that keeps the unit's state: the maps depend on the order
+                cp15_write(mut c, mut sys, mut ar, 0x502u32, w)
+                cp15_write(mut c, mut sys, mut ar, 0x100u32, sys.guest.cp15.control ^ 0x1000u32)
+            },
+        }
+        let h: u64 = pu_hash(ar)
+        std.sys.Stdio.eprintln("$i $h")
+    }
+    0u8
+}

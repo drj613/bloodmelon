@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Runs the frames of a log: the turns come from it, as there is no scheduler.
+namespace nds;
+
+/// What the replay does when a hook stops it: counts, prints and changes the hooks.
+pub struct StopActions {
+    print: bool = false,
+    /// Nonzero for a CPU: change its hooks at every stop, choosing with this state.
+    churn: [u64; 2] = [0u64; 2],
+}
+
+/// Runs the turn whose record is at the cursor and takes its end record.
+fn run_turn(mut actions: StopActions, mut c: Cpu, mut sys: Sys, mut ar: Arena) needs { std.sys.Stdio } {
+    let n: u64 = c.num.to_u64()
+    let turn: LogRecord = log_record(sys.host.log)
+    sys.host.log.pos += REC
+    if (turn.flags & 8u32) != 0u32 {
+        sys.guest.lines[n].ts = turn.ts
+    } else if sys.host.log.check && sys.guest.lines[n].ts != turn.ts {
+        diverge(mut sys, c.num, FAIL_TURN_TS, turn.ts, sys.guest.lines[n].ts)
+        return
+    }
+    // between turns a device can only put a running or woken CPU into halt state 2
+    let halted: u32 = sys.guest.lines[n].halted
+    if sys.host.log.check && turn.arg != halted && !(turn.arg == 2u32 && halted == 0u32) {
+        diverge(mut sys, c.num, FAIL_HALT, turn.arg.to_u64(), halted.to_u64())
+        return
+    }
+    sys.guest.lines[n].halted = turn.arg
+    sys.guest.lines[n].irq = turn.flags & 1u32
+    sys.guest.lines[n].wake = (turn.flags & 2u32) != 0u32
+    sys.guest.lines[n].ime = (turn.flags & 4u32) != 0u32
+    sys.guest.lines[n].target = turn.val
+
+    let before: u64 = sys.host.insns[n]
+    loop {
+        match run_cpu(mut c, mut sys, mut ar) {
+            Stop.Hook { pc, ran } => on_stop(mut actions, mut c, mut sys, pc, ran),
+            Stop.TurnEnd => break,
+        }
+    }
+
+    if sys.guest.bad_vector { diverge(mut sys, c.num, FAIL_BAD_VECTOR, 0u64, 0u64) }
+    if sys.host.log.fail != 0u32 { return }
+    if !log_has(sys.host.log) { diverge(mut sys, c.num, FAIL_LOG_END, 0u64, 0u64); return }
+    let end: LogRecord = log_record(sys.host.log)
+    if end.kind != K_END || end.cpu != c.num {
+        diverge(mut sys, c.num, FAIL_KIND, end.kind.to_u64(), K_END.to_u64())
+        return
+    }
+    sys.host.log.pos += REC
+    if sys.host.log.check {
+        if end.ts != sys.guest.lines[n].ts { diverge(mut sys, c.num, FAIL_END_TS, end.ts, sys.guest.lines[n].ts) }
+        let ran_here: u64 = sys.host.insns[n] - before
+        if end.addr.to_u64() != ran_here { diverge(mut sys, c.num, FAIL_END_COUNT, end.addr.to_u64(), ran_here) }
+    }
+}
+
+/// One logged frame. False when it diverged; `sys.host.log.fail` says how.
+pub fn run_frame(mut actions: StopActions, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena, frame: u64) -> bool needs { std.sys.Stdio } {
+    loop {
+        if !log_has(sys.host.log) {
+            diverge(mut sys, ARM9, FAIL_LOG_END, 0u64, 0u64)
+            return false
+        }
+        let r: LogRecord = log_record(sys.host.log)
+        if r.kind == K_FRAME {
+            sys.host.log.pos += REC
+            if r.addr.to_u64() != (frame & 0xFFFF_FFFFu64) {
+                diverge(mut sys, ARM9, FAIL_FRAME, r.addr.to_u64(), frame)
+                return false
+            }
+            return true
+        }
+        if r.kind == K_RAMW {
+            log_ram_write(mut sys, mut ar, ARM9)
+        } else if r.kind == K_TURN && r.cpu == ARM9 {
+            run_turn(mut actions, mut c9, mut sys, mut ar)
+        } else if r.kind == K_TURN && r.cpu == ARM7 {
+            run_turn(mut actions, mut c7, mut sys, mut ar)
+        } else {
+            diverge(mut sys, ARM9, FAIL_KIND, r.kind.to_u64(), K_TURN.to_u64())
+        }
+        maybe_rederive(mut c9, mut sys, mut ar)
+        if sys.host.log.fail != 0u32 { return false }
+    }
+}
+
+/// Prints the stop and, when churning, changes the hooks. prototypes/cpu-core/hookcheck.py
+/// reads both.
+@cold
+fn on_stop(mut actions: StopActions, mut c: Cpu, mut sys: Sys, pc: u32, ran: bool) needs { std.sys.Stdio } {
+    if actions.print { print_hit(c, sys, pc, ran) }
+    if actions.churn[c.num.to_u64()] != 0u64 { churn(mut actions, mut c, mut sys, pc) }
+}
+
+/// One change while stopped, printed so that hookcheck.py can follow the list.
+@cold
+@overflow(wrap)
+fn churn(mut actions: StopActions, mut c: Cpu, mut sys: Sys, pc: u32) needs { std.sys.Stdio } {
+    let n: u64 = c.num.to_u64()
+    actions.churn[n] = actions.churn[n] * 6364136223846793005u64 + 1442695040888963407u64
+    let r: u32 = (actions.churn[n] >> 32u32).to_u32()
+    let size: u32 = if (c.cpsr & FLAG_T) != 0u32 { 2u32 } else { 4u32 }
+    let cpu: u32 = if c.num == ARM9 { 9u32 } else { 7u32 }
+    let step: u32 = size * (1u32 + ((r >> 2u32) & 3u32))
+    let kind: u32 = r & 3u32
+    let len: u32 = sys.host.hooks[n].len
+    // the hook being resumed, one just ahead (often already fetched), one anywhere, one behind
+    let at: u32 = if kind == 0u32 { pc }
+        else if kind == 1u32 { pc + step }
+        else if kind == 3u32 { pc - step }
+        else if len != 0u32 { sys.host.hooks[n].at[((r >> 8u32) % len).to_u64()] }
+        else { pc }
+    if kind == 0u32 || kind == 2u32 {
+        remove_hook(mut sys.host.hooks[n], at)
+        std.sys.Stdio.eprintln("C - $cpu $at")
+    } else if add_hook(mut sys.host.hooks[n], at) {
+        std.sys.Stdio.eprintln("C + $cpu $at")
+    }
+}
+
+@cold
+fn print_hit(c: Cpu, sys: Sys, pc: u32, ran: bool) needs { std.sys.Stdio } {
+    let thumb: bool = (c.cpsr & FLAG_T) != 0u32
+    let size: u32 = if thumb { 2u32 } else { 4u32 }
+    let cpu: u32 = if c.num == ARM9 { 9u32 } else { 7u32 }
+    let op: u32 = if thumb { c.next0 & 0xFFFFu32 } else { c.next0 }
+    let yes: u32 = if ran { 1u32 } else { 0u32 }
+    let r15: u32 = c.r[15u64].wrapping_add(size)
+    let count: u64 = sys.host.insns[c.num.to_u64()]
+    std.sys.Stdio.eprintln("H $cpu $count ${c.ts} $pc $op ${c.r[0u64]} ${c.r[1u64]} ${c.r[2u64]} ${c.r[3u64]} ${c.r[4u64]} ${c.r[5u64]} ${c.r[6u64]} ${c.r[7u64]} ${c.r[8u64]} ${c.r[9u64]} ${c.r[10u64]} ${c.r[11u64]} ${c.r[12u64]} ${c.r[13u64]} ${c.r[14u64]} $r15 ${c.cpsr} $yes")
+}

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (CP15.cpp, ARM.cpp). Copyright 2016-2026 melonDS team.
+
+/// Data accesses as the reference does them: `DataRead*` and `DataWrite*` of the two CPUs.
+/// The translation cache (tlb.blood) comes here when it misses.
+///
+/// Reads return the value, or `ABORTED` when the ARM9 protection unit refused and the
+/// destination must stay as it is.
+namespace nds;
+
+pub const ABORTED: u64 = 0x1_0000_0000
+
+@inline(always)
+fn allowed(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, bit: u8) -> bool {
+    if (pu_bits(c, ar, addr) & bit) != 0u8 { return true }
+    data_abort(ARM9, mut c, mut sys, mut ar)
+    false
+}
+
+/// The ARM9's data time `k` (1: 16 bits, 2: 32 bits, 3: 32 bits sequential) at `addr`.
+@inline(always)
+fn data_time9(ar: Arena, addr: u32, k: u64) -> i32 {
+    ar.b[TIMES9..TIMES9 + TIMES9_LEN][(addr >> 12u32).to_u64() * 4u64 + k].to_u32().to_i32()
+}
+
+/// `size` 1, 2 or 4: `DataRead8`, `DataRead16`, `DataRead32`.
+@overflow(wrap)
+@inline(always)
+pub fn data_read_slow9(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, size: u32) -> u64 {
+    let addr: u32 = target
+    if !allowed(mut c, mut sys, mut ar, addr, PU_READ) { return ABORTED }
+    c.data_region = addr
+    addr &= ~(size - 1u32)
+    if addr < sys.derived.itcm_size {
+        c.data_cycles = 1i32
+        return load(ar.b[ITCM..ITCM + ITCM_LEN], (addr & 0x7FFFu32).to_u64(), size).to_u64()
+    }
+    if (addr & sys.derived.dtcm_mask) == sys.derived.dtcm_base {
+        c.data_cycles = 1i32
+        return load(ar.b[DTCM..DTCM + DTCM_LEN], (addr & 0x3FFFu32).to_u64(), size).to_u64()
+    }
+    let v: u32 = bus9_read(mut c, mut sys, mut ar, addr, size)
+    c.data_cycles = data_time9(ar, addr, if size == 4u32 { 2u64 } else { 1u64 })
+    v.to_u64()
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn data_read_slow7(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, size: u32) -> u64 {
+    let addr: u32 = target & ~(size - 1u32)
+    let v: u32 = bus7_read(mut c, mut sys, mut ar, addr, size)
+    c.data_region = addr
+    c.data_cycles = t7(ar, (addr >> 15u32).to_i32(), if size == 4u32 { 2u64 } else { 0u64 })
+    v.to_u64()
+}
+
+/// `DataWrite8`, `DataWrite16`, `DataWrite32`.
+@overflow(wrap)
+@inline(always)
+pub fn data_write_slow9(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, size: u32, val: u32) {
+    let addr: u32 = target
+    if !allowed(mut c, mut sys, mut ar, addr, PU_WRITE) { return }
+    c.data_region = addr
+    addr &= ~(size - 1u32)
+    if addr < sys.derived.itcm_size {
+        c.data_cycles = 1i32
+        store(mut ar.b[ITCM..ITCM + ITCM_LEN], (addr & 0x7FFFu32).to_u64(), size, val)
+        return
+    }
+    if (addr & sys.derived.dtcm_mask) == sys.derived.dtcm_base {
+        c.data_cycles = 1i32
+        store(mut ar.b[DTCM..DTCM + DTCM_LEN], (addr & 0x3FFFu32).to_u64(), size, val)
+        return
+    }
+    bus9_write(mut c, mut sys, mut ar, addr, size, val)
+    c.data_cycles = data_time9(ar, addr, if size == 4u32 { 2u64 } else { 1u64 })
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn data_write_slow7(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, size: u32, val: u32) {
+    let addr: u32 = target & ~(size - 1u32)
+    bus7_write(mut c, mut sys, mut ar, addr, size, val)
+    c.data_region = addr
+    c.data_cycles = t7(ar, (addr >> 15u32).to_i32(), if size == 4u32 { 2u64 } else { 0u64 })
+}
+
+/// `DataRead32S`: the following word of a block transfer.
+@overflow(wrap)
+@cold
+pub fn read32s_slow9(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32) -> u32 {
+    let addr: u32 = target & ~3u32
+    if addr < sys.derived.itcm_size {
+        c.data_cycles += 1i32
+        return load(ar.b[ITCM..ITCM + ITCM_LEN], (addr & 0x7FFFu32).to_u64(), 4u32)
+    }
+    if (addr & sys.derived.dtcm_mask) == sys.derived.dtcm_base {
+        c.data_cycles += 1i32
+        return load(ar.b[DTCM..DTCM + DTCM_LEN], (addr & 0x3FFFu32).to_u64(), 4u32)
+    }
+    let v: u32 = bus9_read(mut c, mut sys, mut ar, addr, 4u32)
+    c.data_cycles += data_time9(ar, addr, 3u64)
+    v
+}
+
+@overflow(wrap)
+@cold
+pub fn read32s_slow7(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32) -> u32 {
+    let addr: u32 = target & ~3u32
+    let v: u32 = bus7_read(mut c, mut sys, mut ar, addr, 4u32)
+    c.data_cycles += t7(ar, (addr >> 15u32).to_i32(), 3u64)
+    v
+}
+
+@overflow(wrap)
+@cold
+pub fn write32s_slow9(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, val: u32) {
+    let addr: u32 = target & ~3u32
+    if addr < sys.derived.itcm_size {
+        c.data_cycles += 1i32
+        store(mut ar.b[ITCM..ITCM + ITCM_LEN], (addr & 0x7FFFu32).to_u64(), 4u32, val)
+        return
+    }
+    if (addr & sys.derived.dtcm_mask) == sys.derived.dtcm_base {
+        c.data_cycles += 1i32
+        store(mut ar.b[DTCM..DTCM + DTCM_LEN], (addr & 0x3FFFu32).to_u64(), 4u32, val)
+        return
+    }
+    bus9_write(mut c, mut sys, mut ar, addr, 4u32, val)
+    c.data_cycles += data_time9(ar, addr, 3u64)
+}
+
+@overflow(wrap)
+@cold
+pub fn write32s_slow7(mut c: Cpu, mut sys: Sys, mut ar: Arena, target: u32, val: u32) {
+    let addr: u32 = target & ~3u32
+    bus7_write(mut c, mut sys, mut ar, addr, 4u32, val)
+    c.data_cycles += t7(ar, (addr >> 15u32).to_i32(), 3u64)
+}

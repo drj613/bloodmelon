@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Everything the core derives from the guest state, built again. Between turns this changes
+/// no result, so a place that changes a mapping and forgets to invalidate shows up as a
+/// difference when a run is repeated with it.
+///
+/// Some things look derived and are guest state. The protection runs depend on the order of
+/// past register writes: `UpdatePURegion` paints one region over what is there. The shared
+/// WRAM mapping and the ARM9's direct code memory and code time stay as the last write or
+/// jump left them, even when the registers have moved on (after a state load, for one).
+namespace nds;
+
+pub fn rederive(mut c9: Cpu, mut sys: Sys, mut ar: Arena) {
+    // the TCM windows (and with them the translation cache)
+    update_dtcm(mut sys)
+    update_itcm(mut sys)
+    // the bus times, then the protection maps and per-page times
+    init_timings(mut sys, mut ar)
+    set_gba_timings(mut sys, mut ar)
+    update_wifi_timings(mut sys, mut ar)
+    repaint_maps(mut sys, mut ar)
+    set_map(mut c9, (c9.cpsr & 0x1Fu32) == 0x10u32)
+    // the ARM7's code times
+    set_code7(mut sys, ar, sys.guest.code7_index, sys.guest.code7_thumb)
+    set_window(mut c9, sys)
+    map_hooks(mut sys.host.hooks[0u64])
+    map_hooks(mut sys.host.hooks[1u64])
+    tlb_flush(mut sys)
+}
+
+/// Rederives after about one turn in `sys.host.rederive_every`.
+@overflow(wrap)
+pub fn maybe_rederive(mut c9: Cpu, mut sys: Sys, mut ar: Arena) {
+    if sys.host.rederive_every == 0u64 { return }
+    sys.host.rederive_rng = sys.host.rederive_rng * 6364136223846793005u64 + 1442695040888963407u64
+    if (sys.host.rederive_rng >> 32u64) % sys.host.rederive_every != 0u64 { return }
+    rederive(mut c9, mut sys, mut ar)
+}

@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, CP15.cpp). Copyright 2016-2026 melonDS team.
+
+/// The access timing tables in the arena. `BUS_TIMES9` and `BUS_TIMES7` hold the bus
+/// times of each region as four bytes: non-sequential and sequential, 16 and 32 bits.
+/// `TIMES9` holds what the ARM9 pays for each 4 KiB page: code, 16 bits, 32 bits and a
+/// sequential 32 bits, with its cache bits applied.
+namespace nds;
+
+/// `SetARM9RegionTimings` for 4 KiB pages `start..end`. `width16`: a 16-bit bus.
+@overflow(wrap)
+fn set_arm9_region(mut sys: Sys, mut ar: Arena, start: u64, end: u64, main_ram: bool, width16: bool, nonseq: u32, seq: u32) {
+    let n16: u32 = nonseq
+    let s16: u32 = seq
+    let n32: u32 = if width16 { n16 + s16 } else { n16 }
+    let s32: u32 = if width16 { s16 + s16 } else { s16 }
+    let cpu_n: u32 = if main_ram { 0u32 } else { 3u32 }
+    for i in (start >> 2u64)..(end >> 2u64) {
+        ar.b[BUS_TIMES9 + (i * 4u64)] = (n16 + cpu_n).to_u8()
+        ar.b[BUS_TIMES9 + (i * 4u64 + 1u64)] = s16.to_u8()
+        ar.b[BUS_TIMES9 + (i * 4u64 + 2u64)] = (n32 + cpu_n).to_u8()
+        ar.b[BUS_TIMES9 + (i * 4u64 + 3u64)] = s32.to_u8()
+    }
+    update_region_timings(mut sys, mut ar, (start >> 2u64) << 2u64, (end >> 2u64) << 2u64)
+}
+
+/// `SetARM7RegionTimings`; `start` and `end` in the same units as the ARM9's.
+@overflow(wrap)
+fn set_arm7_region(mut sys: Sys, mut ar: Arena, start: u64, end: u64, width16: bool, nonseq: u32, seq: u32) {
+    tlb_flush(mut sys)
+    let n16: u32 = nonseq
+    let s16: u32 = seq
+    let n32: u32 = if width16 { n16 + s16 } else { n16 }
+    let s32: u32 = if width16 { s16 + s16 } else { s16 }
+    for i in (start >> 3u64)..(end >> 3u64) {
+        ar.b[BUS_TIMES7 + (i * 4u64)] = n16.to_u8()
+        ar.b[BUS_TIMES7 + (i * 4u64 + 1u64)] = s16.to_u8()
+        ar.b[BUS_TIMES7 + (i * 4u64 + 2u64)] = n32.to_u8()
+        ar.b[BUS_TIMES7 + (i * 4u64 + 3u64)] = s32.to_u8()
+    }
+    set_code7(mut sys, ar, sys.guest.code7_index, sys.guest.code7_thumb)
+}
+
+/// The tables at reset.
+pub fn init_timings(mut sys: Sys, mut ar: Arena) {
+    set_arm9_region(mut sys, mut ar, 0x00000u64, 0x100000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut sys, mut ar, 0xFFFF0u64, 0x100000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut sys, mut ar, 0x02000u64, 0x03000u64, true, true, 8u32, 1u32)
+    set_arm9_region(mut sys, mut ar, 0x03000u64, 0x04000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut sys, mut ar, 0x04000u64, 0x05000u64, false, false, 1u32, 1u32)
+    set_arm9_region(mut sys, mut ar, 0x05000u64, 0x06000u64, false, true, 1u32, 1u32)
+    set_arm9_region(mut sys, mut ar, 0x06000u64, 0x07000u64, false, true, 1u32, 1u32)
+    set_arm9_region(mut sys, mut ar, 0x07000u64, 0x08000u64, false, false, 1u32, 1u32)
+
+    set_arm7_region(mut sys, mut ar, 0x00000u64, 0x100000u64, false, 1u32, 1u32)
+    set_arm7_region(mut sys, mut ar, 0x00000u64, 0x00010u64, false, 1u32, 1u32)
+    set_arm7_region(mut sys, mut ar, 0x02000u64, 0x03000u64, true, 8u32, 1u32)
+    set_arm7_region(mut sys, mut ar, 0x03000u64, 0x04000u64, false, 1u32, 1u32)
+    set_arm7_region(mut sys, mut ar, 0x04000u64, 0x04800u64, false, 1u32, 1u32)
+    set_arm7_region(mut sys, mut ar, 0x06000u64, 0x07000u64, true, 1u32, 1u32)
+}
+
+fn ntiming(v: u32) -> u32 {
+    match v & 3u32 {
+        0u32 => 10u32,
+        1u32 => 8u32,
+        2u32 => 6u32,
+        _ => 18u32,
+    }
+}
+
+/// `SetGBASlotTimings`, from EXMEMCNT.
+pub fn set_gba_timings(mut sys: Sys, mut ar: Arena) {
+    let curcpu: u32 = (sys.guest.exmemcnt0 >> 7u32) & 1u32
+    let cnt: u32 = if curcpu == 0u32 { sys.guest.exmemcnt0 } else { sys.guest.exmemcnt1 }
+    let ram_n: u32 = ntiming(cnt)
+    let rom_n: u32 = ntiming(cnt >> 2u32)
+    let rom_s: u32 = if (cnt & 0x10u32) != 0u32 { 4u32 } else { 6u32 }
+    if curcpu == 0u32 {
+        set_arm9_region(mut sys, mut ar, 0x08000u64, 0x0A000u64, false, true, rom_n, rom_s)
+        // an 8-bit bus: melonDS treats every width but 16 the same
+        set_arm9_region(mut sys, mut ar, 0x0A000u64, 0x0B000u64, false, false, ram_n, ram_n)
+        set_arm7_region(mut sys, mut ar, 0x08000u64, 0x0A000u64, false, 1u32, 1u32)
+        set_arm7_region(mut sys, mut ar, 0x0A000u64, 0x0B000u64, false, 1u32, 1u32)
+    } else {
+        set_arm9_region(mut sys, mut ar, 0x08000u64, 0x0A000u64, false, false, 1u32, 1u32)
+        set_arm9_region(mut sys, mut ar, 0x0A000u64, 0x0B000u64, false, false, 1u32, 1u32)
+        set_arm7_region(mut sys, mut ar, 0x08000u64, 0x0A000u64, true, rom_n, rom_s)
+        set_arm7_region(mut sys, mut ar, 0x0A000u64, 0x0B000u64, false, ram_n, ram_n)
+    }
+}
+
+/// The Wi-Fi regions' times, from POWCNT2 and WIFIWAITCNT.
+pub fn update_wifi_timings(mut sys: Sys, mut ar: Arena) {
+    if (sys.guest.powcnt2 & 2u32) != 0u32 {
+        let v: u32 = sys.guest.wifiwaitcnt
+        let s0: u32 = if (v & 4u32) != 0u32 { 4u32 } else { 6u32 }
+        let s1: u32 = if (v & 0x20u32) != 0u32 { 4u32 } else { 10u32 }
+        set_arm7_region(mut sys, mut ar, 0x04800u64, 0x04808u64, true, ntiming(v), s0)
+        set_arm7_region(mut sys, mut ar, 0x04808u64, 0x04810u64, true, ntiming(v >> 3u32), s1)
+    } else {
+        set_arm7_region(mut sys, mut ar, 0x04800u64, 0x04808u64, false, 1u32, 1u32)
+        set_arm7_region(mut sys, mut ar, 0x04808u64, 0x04810u64, false, 1u32, 1u32)
+    }
+}
+
+/// `UpdateRegionTimings` for pages `start..end`. The cache bits are the same in both
+/// protection maps, so the privileged one is read whatever the mode.
+@overflow(wrap)
+pub fn update_region_timings(mut sys: Sys, mut ar: Arena, start: u64, end: u64) {
+    tlb_flush(mut sys)
+    for i in start..end {
+        let pu: u8 = ar.b[PU_PRIVILEGED + i]
+        // the four bus times, each doubled within its byte
+        let bus: u32 = (std.bytes.load_u32_le(ar.b, BUS_TIMES9 + (i >> 2u64) * 4u64) << 1u32) & 0xFEFE_FEFEu32
+        let code: u32 = if (pu & 0x40u8) != 0u8 { 0xFFu32 } else { (bus >> 16u32) & 0xFFu32 }
+        let data: u32 = if (pu & 0x10u8) != 0u8 { 0x0103_0300u32 } else {
+            ((bus & 0xFFu32) << 8u32) | (bus & 0x00FF_0000u32) | (bus & 0xFF00_0000u32)
+        }
+        std.bytes.store_u32_le_slice(mut ar.b, TIMES9 + i * 4u64, data | code)
+    }
+}
+
+/// The ARM7's code times in the region and state it is executing in.
+@overflow(wrap)
+pub fn set_code7(mut sys: Sys, ar: Arena, index: i32, thumb: bool) {
+    sys.guest.code7_index = index
+    sys.guest.code7_thumb = thumb
+    let at: u64 = index.to_u64() * 4u64 + (if thumb { 0u64 } else { 2u64 })
+    let t: [u8] = ar.b[BUS_TIMES7..BUS_TIMES7 + BUS_TIMES7_LEN]
+    sys.derived.code7_n = t[at].to_u32().to_i32()
+    sys.derived.code7_s = t[at + 1u64].to_u32().to_i32()
+}

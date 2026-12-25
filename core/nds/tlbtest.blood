@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `tlbtest SEED N`: N data accesses, mixed with random changes to the mappings,
+/// permissions, times and processor mode. Each access goes through the translation cache on
+/// one CPU and through the slow path on another, and the two must agree in value, access
+/// time, data region and abort. Then the same for block transfers and for jumps. Exits 1 at
+/// the first difference.
+namespace nds;
+
+@overflow(wrap)
+fn draw(mut s: u64) -> u32 {
+    s = s * 0x5851_F42D_4C95_7F2Du64 + 0x1405_7B7E_F767_814Fu64
+    (s >> 32u32).to_u32()
+}
+
+/// Pages that reach every kind of memory, with several that share a cache slot.
+const PROBE_PAGES: [u32; 24] = [
+    0x0000_0000u32, 0x0000_1000u32, 0x0000_7000u32, 0x0000_8000u32, 0x01FF_8000u32,
+    0x0200_0000u32, 0x0210_0000u32, 0x0240_0000u32, 0x027C_0000u32, 0x027E_0000u32,
+    0x027E_3000u32, 0x0300_0000u32, 0x0300_4000u32, 0x037F_8000u32, 0x0380_0000u32,
+    0x0380_F000u32, 0x0400_0000u32, 0x0480_0000u32, 0x0600_0000u32, 0x0800_0000u32,
+    0xFFFF_0000u32, 0x0000_4000u32, 0x0200_1000u32, 0x0310_0000u32,
+]
+
+fn fill_random(mut ram: [u8], mut s: u64) {
+    for i in 0u64..ram.len() { ram[i] = draw(mut s).to_u8() }
+}
+
+/// A CPU with nothing but the mode that matters to an access.
+fn blank(num: u32, user: bool) -> Cpu {
+    let c: Cpu = Cpu { num: num }
+    set_map(mut c, user)
+    c.cpsr = if user { 0x10u32 } else { 0x1Fu32 }
+    c.data_cycles = 7i32
+    c.data_region = 0x1234u32
+    c
+}
+
+/// One change to what an address means or costs.
+@overflow(wrap)
+fn disturb(mut c: Cpu, mut sys: Sys, mut ar: Arena, mut s: u64) {
+    let v: u32 = draw(mut s)
+    let w: u32 = draw(mut s)
+    // a region change rebuilds a million pages in melonDS's representation: keep few
+    let base: u32 = PROBE_PAGES[(w % 24u32).to_u64()]
+    let kind: u32 = if (v % 10u32) == 0u32 && (w & 0x1_0000u32) != 0u32 { 9u32 } else { v % 10u32 }
+    match kind {
+        0u32 => {
+            // a protection region: base, size 4 KiB to 4 GiB, mostly enabled
+            let log: u32 = if (w & 0x100u32) != 0u32 { 31u32 } else { 11u32 + ((w >> 9u32) % 16u32) }
+            let on: u32 = if (w & 0x6000u32) != 0u32 { 1u32 } else { 0u32 }
+            let at: u32 = if log == 31u32 { 0u32 } else { base }
+            cp15_write(mut c, mut sys, mut ar, 0x600u32 + ((v >> 8u32) % 8u32) * 16u32, at | (log << 1u32) | on)
+        },
+        1u32 => {
+            let id: u32 = if (w & 1u32) != 0u32 { 0x502u32 } else { 0x500u32 }
+            cp15_write(mut c, mut sys, mut ar, id, w)
+        },
+        2u32 => {
+            let id: u32 = if (w & 1u32) != 0u32 { 0x200u32 } else { 0x201u32 }
+            cp15_write(mut c, mut sys, mut ar, id, (w >> 1u32) & 0xFFu32)
+        },
+        3u32 => {
+            let bits: [u32; 5] = [1u32, 4u32, 0x1000u32, 0x1_0000u32, 0x4_0000u32]
+            let val: u32 = sys.guest.cp15.control ^ bits[((w >> 4u32) % 5u32).to_u64()]
+            cp15_write(mut c, mut sys, mut ar, 0x100u32, val)
+        },
+        4u32 => cp15_write(mut c, mut sys, mut ar, 0x910u32, base | ((3u32 + (w % 4u32)) << 1u32)),
+        5u32 => cp15_write(mut c, mut sys, mut ar, 0x911u32, ((w % 8u32) << 1u32) + (if (w & 0x10u32) != 0u32 { 32u32 } else { 0u32 })),
+        6u32 => map_swram(mut sys, w & 3u32),
+        7u32 => {
+            sys.guest.exmemcnt0 = w & 0x80FFu32
+            sys.guest.exmemcnt1 = (w >> 16u32) & 0xFFu32
+            set_gba_timings(mut sys, mut ar)
+        },
+        8u32 => {
+            sys.guest.powcnt2 = 2u32
+            sys.guest.wifiwaitcnt = w & 0x3Fu32
+            update_wifi_timings(mut sys, mut ar)
+        },
+        _ => {
+            // the main RAM and shared WRAM times of one CPU alone, so that each setter
+            // has to drop the entries itself
+            if (w & 0x8000u32) != 0u32 {
+                set_arm9_region(mut sys, mut ar, 0x02000u64, 0x04000u64, (w & 1u32) != 0u32, (w & 2u32) != 0u32,
+                    1u32 + ((w >> 2u32) & 7u32), 1u32 + ((w >> 5u32) & 7u32))
+            } else {
+                set_arm7_region(mut sys, mut ar, 0x02000u64, 0x04000u64, (w & 0x100u32) != 0u32,
+                    1u32 + ((w >> 9u32) & 7u32), 1u32 + ((w >> 12u32) & 7u32))
+            }
+        },
+    }
+}
+
+struct Seen { value: u64, cycles: i32, area: u32, raised: u32, cpsr: u32, pc: u32 }
+
+fn seen(c: Cpu, sys: Sys, value: u64) -> Seen {
+    let raised: u32 = sys.host.raised[c.num.to_u64()]
+    Seen { value: value, cycles: c.data_cycles, area: c.data_region, raised: raised, cpsr: c.cpsr, pc: c.r[15u64] }
+}
+
+fn differs(a: Seen, b: Seen) -> bool {
+    a.value != b.value || a.cycles != b.cycles || a.area != b.area || a.raised != b.raised
+        || a.cpsr != b.cpsr || a.pc != b.pc
+}
+
+fn read_cached(mut c: Cpu, mut sys: Sys, mut ar: Arena, op: u32, addr: u32) -> u64 {
+    let num: u32 = c.num
+    match op {
+        0u32 => read8(num, mut c, mut sys, mut ar, addr),
+        1u32 => read16(num, mut c, mut sys, mut ar, addr),
+        2u32 => read32(num, mut c, mut sys, mut ar, addr),
+        _ => read32s(num, mut c, mut sys, mut ar, addr).to_u64(),
+    }
+}
+
+fn read_slow(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u64 {
+    if c.num == ARM9 { data_read_slow9(mut c, mut sys, mut ar, addr, size) }
+    else { data_read_slow7(mut c, mut sys, mut ar, addr, size) }
+}
+
+fn write_slow(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, v: u32) {
+    if c.num == ARM9 { data_write_slow9(mut c, mut sys, mut ar, addr, size, v) }
+    else { data_write_slow7(mut c, mut sys, mut ar, addr, size, v) }
+}
+
+fn word_slow(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    if c.num == ARM9 { read32s_slow9(mut c, mut sys, mut ar, addr) }
+    else { read32s_slow7(mut c, mut sys, mut ar, addr) }
+}
+
+fn put_word_slow(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, v: u32) {
+    if c.num == ARM9 { write32s_slow9(mut c, mut sys, mut ar, addr, v) }
+    else { write32s_slow7(mut c, mut sys, mut ar, addr, v) }
+}
+
+fn read_plain(mut c: Cpu, mut sys: Sys, mut ar: Arena, op: u32, addr: u32) -> u64 {
+    match op {
+        0u32 => read_slow(mut c, mut sys, mut ar, addr, 1u32),
+        1u32 => read_slow(mut c, mut sys, mut ar, addr, 2u32),
+        2u32 => read_slow(mut c, mut sys, mut ar, addr, 4u32),
+        _ => word_slow(mut c, mut sys, mut ar, addr).to_u64(),
+    }
+}
+
+@overflow(wrap)
+fn write_cached(mut c: Cpu, mut sys: Sys, mut ar: Arena, op: u32, addr: u32, v: u32) {
+    let num: u32 = c.num
+    match op {
+        4u32 => write8(num, mut c, mut sys, mut ar, addr, v),
+        5u32 => write16(num, mut c, mut sys, mut ar, addr, v),
+        6u32 => write32(num, mut c, mut sys, mut ar, addr, v),
+        _ => write32s(num, mut c, mut sys, mut ar, addr, v),
+    }
+}
+
+@overflow(wrap)
+fn write_plain(mut c: Cpu, mut sys: Sys, mut ar: Arena, op: u32, addr: u32, v: u32) {
+    match op {
+        4u32 => write_slow(mut c, mut sys, mut ar, addr, 1u32, v & 0xFFu32),
+        5u32 => write_slow(mut c, mut sys, mut ar, addr, 2u32, v & 0xFFFFu32),
+        6u32 => write_slow(mut c, mut sys, mut ar, addr, 4u32, v),
+        _ => put_word_slow(mut c, mut sys, mut ar, addr, v),
+    }
+}
+
+/// What is at `addr` now, without the cache and without a permission check.
+fn look(num: u32, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    let c: Cpu = blank(num, false)
+    word_slow(mut c, mut sys, mut ar, addr)
+}
+
+fn hit(c: Cpu, sys: Sys, op: u32, addr: u32) -> bool {
+    let s: u64 = tlb_slot(addr)
+    let w: bool = op >= 4u32
+    if c.num == ARM9 {
+        (if w { sys.derived.tlb9w[s] } else { sys.derived.tlb9r[s] }) == tlb_key9(c, addr)
+    } else {
+        (if w { sys.derived.tlb7w[s] } else { sys.derived.tlb7r[s] }) == tlb_key7(addr)
+    }
+}
+
+@overflow(wrap)
+pub fn tlbtest(seed: u64, count: u64, mut ar: Arena) -> u8 needs { std.sys.Stdio } {
+    let s: u64 = seed
+    let sys: Sys = Sys.new()
+    sys.host.log.open_bus = true
+    init_timings(mut sys, mut ar)
+    fill_random(mut ar.b[MAIN_RAM..RAM_END], mut s)
+    let c9: Cpu = Cpu {}
+    direct_boot_cp15(mut c9, mut sys, mut ar)
+
+    let user: bool = false
+    let hits: u64 = 0u64
+    let aborts: u64 = 0u64
+    let changes: u64 = 0u64
+    // two pages that most accesses go to for a while, so that entries get used
+    let near: [u32; 2] = [PROBE_PAGES[5], PROBE_PAGES[0]]
+    set_code7(mut sys, ar, 0x400i32, false)
+    for i in 0u64..count {
+        let r: u32 = draw(mut s)
+        // long enough between changes for entries to be filled and then used
+        if r % 300u32 == 0u32 {
+            disturb(mut c9, mut sys, mut ar, mut s)
+            changes += 1u64
+            let index: i32 = sys.guest.code7_index
+            if sys.derived.code7_n != t7(ar, index, 2u64) || sys.derived.code7_s != t7(ar, index, 3u64) {
+                std.sys.Stdio.eprintln("tlbtest: seed $seed: the ARM7's cached code times are stale at access $i")
+                return 1u8
+            }
+        }
+        if r % 97u32 == 1u32 { user = !user }
+        let pick: u32 = draw(mut s)
+        let op: u32 = (pick >> 8u32) % 8u32
+        let num: u32 = (pick >> 16u32) & 1u32
+        if r % 193u32 == 2u32 { near[(pick & 1u32).to_u64()] = PROBE_PAGES[((pick >> 1u32) % 24u32).to_u64()] }
+        let page: u32 = if (pick & 0x1C_0000u32) == 0u32 { PROBE_PAGES[(pick % 24u32).to_u64()] } else { near[(pick >> 21u32).to_u64() & 1u64] }
+        let addr: u32 = page + (draw(mut s) & (if (pick & 0x2_0000u32) != 0u32 { 0xFFFu32 } else { 0x1Fu32 }))
+        let val: u32 = draw(mut s)
+        let a: Cpu = blank(num, num == ARM9 && user)
+        let b: Cpu = blank(num, num == ARM9 && user)
+        if hit(a, sys, op, addr) { hits += 1u64 }
+        sys.host.raised = [0u32; 2]
+        let bad: bool = false
+        if op < 4u32 {
+            let got: u64 = read_cached(mut a, mut sys, mut ar, op, addr)
+            let first: Seen = seen(a, sys, got)
+            sys.host.raised = [0u32; 2]
+            let want: u64 = read_plain(mut b, mut sys, mut ar, op, addr)
+            bad = differs(first, seen(b, sys, want))
+        } else {
+            // leave something else there first, so a write that lands elsewhere shows
+            let e: Cpu = blank(num, false)
+            write_plain(mut e, mut sys, mut ar, 7u32, addr, ~val)
+            sys.host.raised = [0u32; 2]
+            write_cached(mut a, mut sys, mut ar, op, addr, val)
+            let got: u32 = look(num, mut sys, mut ar, addr)
+            let first: Seen = seen(a, sys, got.to_u64())
+            let f: Cpu = blank(num, false)
+            write_plain(mut f, mut sys, mut ar, 7u32, addr, ~val)
+            sys.host.raised = [0u32; 2]
+            write_plain(mut b, mut sys, mut ar, op, addr, val)
+            let want: u32 = look(num, mut sys, mut ar, addr)
+            bad = differs(first, seen(b, sys, want.to_u64()))
+        }
+        if (sys.host.raised[num.to_u64()] & RAISED_DATA_ABORT) != 0u32 { aborts += 1u64 }
+        if bad {
+            std.sys.Stdio.eprintln("tlbtest: seed $seed differs at access $i: cpu $num op $op address $addr")
+            return 1u8
+        }
+    }
+    std.sys.Stdio.eprintln("tlbtest: seed $seed: $count accesses, $hits hits, $aborts aborts, $changes changes, all agree")
+    let r: u8 = blocktest(seed, mut c9, mut sys, mut ar, count / 5u64)
+    if r != 0u8 { return r }
+    jumptest(seed, mut c9, mut sys, mut ar, count / 2u64)
+}
