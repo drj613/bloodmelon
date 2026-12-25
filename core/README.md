@@ -32,7 +32,7 @@ Two files are written by `gen.py` from the instruction table of melonDS and are 
 each handler and CPU). Everything else is written by hand.
 
 `checked.blood` holds `CHECKED`. With `false` the core records no calls and reads no stream.
-`./unchecked.sh OUT` builds it that way from a copy of the directory. That build stops at the
+`./unchecked.sh OUT` builds it that way from a copy of `core/`. That build stops at the
 first call into a missing device, so it is for reading the generated code, not for games.
 
 ```sh
@@ -44,13 +44,18 @@ first call into a missing device, so it is for reading the generated code, not f
 
 | Where | What |
 |---|---|
-| `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, interrupts, timers, system control and LCD registers |
+| `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, and the registers and buffers of every device |
 | `Sys.derived` | Translation cache, TCM placement, ARM7 code times |
 | `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream |
 | `Cpu` (one per CPU) | Registers, banks, pipeline, fetch state and working copies of its lines |
 | `Arena` | One array with every RAM and per-page table, mapped by the host |
 
 A snapshot is `Sys.guest`, both `Cpu`s and the arena. `rederive` rebuilds everything else.
+`take_snapshot` and `restore_snapshot` copy it. `save_state` and `load_state` write and read
+melonDS savestates. A savestate leaves out part of `Sys.guest`, such as the divider's
+operands, the audio resampler and the 3D picture being drawn.
+
+A `Sys` is 4 MiB. A program that builds one raises its stack limit first.
 
 ### Use
 
@@ -115,7 +120,7 @@ again. A CPU with no hooks, no trace and no pending pause runs a loop that looks
 | `nds replay` against `refcore run --hash` | Frames of a real program match the reference, call for call |
 | `nds follow` on the streams of `refcore quirks` | Ten rare scheduler cases |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
-| `blood test` | The arena's size, stops and state loading, and the loop's scheduling rules |
+| `blood test` | Stops, savestates, snapshots and the loop's scheduling rules |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/mainloop` | [Programs for the main loop](../tools/testroms/mainloop/README.md) match |
@@ -134,9 +139,14 @@ again. A CPU with no hooks, no trace and no pending pause runs a loop that looks
   not jump. melonDS uses an uninitialised variable there.
 - DMA, IPC, the cartridge, 3D, sound, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math
   registers and the keys are not in the loop: nothing runs without a stream. The LCD keeps time
-  but draws nothing, and the display FIFO's pixels are not kept.
-- Savestates load but are not written. The loader reads the sections of the written parts:
-  `NDSG`, `ARM9`, `CP15`, `ARM7`, and of `GPUG` and `GP2A` the LCD's registers.
+  but draws nothing, and the display FIFO's pixels are not kept. Their state loads and saves.
 - A request for GBA mode ends the run with an error.
+- A savestate with a slot-2 cartridge (`GBCS`) is refused.
+- A savestate holding a value this core would trap on, such as a timer shift of 3, is refused;
+  melonDS loads it.
+- A savestate holds 16 MiB of main RAM and the console has 4 MiB: a load skips the rest and a
+  save writes zeros.
+- A load does not check that the cartridge and firmware in the file are the ones the host
+  uses.
 - When the ARM9 takes an exception whose vector it may not execute, melonDS stops the
   emulator. Here `Sys.guest.bad_vector` is set and the replay fails.

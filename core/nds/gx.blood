@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.h, GPU3D.cpp). Copyright 2016-2026 melonDS team.
+
+/// The 3D engine: the command FIFOs, the registers the geometry engine does not hold,
+/// polygon and vertex RAM and the picture being drawn from them.
+namespace nds;
+
+// A FIFO entry is a parameter word, a command byte and three bytes the reference writes
+// unset to a savestate, packed as melonDS lays out `CmdFIFOEntry`:
+// param | command << 32 | unset << 40
+
+@derive(Copy)
+pub struct CmdFifo {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [u64; 256] = [0u64; 256],
+}
+
+@derive(Copy)
+pub struct CmdPipe {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [u64; 4] = [0u64; 4],
+}
+
+@derive(Copy)
+pub struct CmdStallQueue {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [u64; 64] = [0u64; 64],
+}
+
+@derive(Copy)
+pub struct Gx {
+    geometry: geometry.Geometry = geometry.Geometry {},
+    fifo: CmdFifo = CmdFifo {},
+    pipe: CmdPipe = CmdPipe {},
+    stall_queue: CmdStallQueue = CmdStallQueue {},
+    // the command being collected
+    num_commands: u32 = 0,
+    cur_command: u32 = 0,
+    param_count: u32 = 0,
+    total_params: u32 = 0,
+    // registers as last written
+    alpha_ref_val: u8 = 0,
+    alpha_ref: u8 = 0,
+    toon_table: [u16; 32] = [0u16; 32],
+    edge_table: [u16; 8] = [0u16; 8],
+    fog_color: u32 = 0,
+    fog_offset: u32 = 0,
+    fog_density: [u8; 32] = [0u8; 32],
+    clear_attr1: u32 = 0,
+    clear_attr2: u32 = 0,
+    /// The registers latched for the frame being drawn: melonDS `Render*`.
+    render: render3d.RenderRegisters = render3d.RenderRegisters {},
+    render_xpos: u16 = 0,
+    timestamp: u64 = 0,
+    abort_frame: bool = false,
+    geometry_enabled: bool = false,
+    rendering_enabled: bool = false,
+    /// Vertex and polygon RAM, and the list of polygons to draw.
+    ram: render3d.PolygonRam = render3d.PolygonRam {
+        polygons: [render3d.Polygon { vertices: [0xFFFFu16; 10] }; 4096],
+        render_list: [0xFFFFu16; 2048],
+    },
+    /// Texture and palette VRAM as copied for the frame being drawn. Not in a savestate.
+    textures: render3d.TextureMemory = render3d.TextureMemory {},
+    /// The picture being drawn. Not in a savestate.
+    raster: render3d.Raster = render3d.Raster {},
+}
+
+/// Resets what a savestate does not hold of the 3D engine.
+fn reset_gx_for_load(mut g: Gx) {
+    g.geometry = geometry.Geometry {}
+    g.textures = render3d.TextureMemory {}
+    g.raster = render3d.Raster {}
+}
+
+/// melonDS `ResetRenderingState`.
+fn reset_rendering_state(mut g: Gx) {
+    g.ram.render_count = 0u32
+    g.render = render3d.RenderRegisters {
+        clear_attr1: 0x3F00_0000u32,
+        clear_attr2: 0x0000_7FFFu32,
+    }
+}
+
+fn walk_vertex(mut c: Codec, mut v: render3d.Vertex) {
+    c.i32s(mut v.position)
+    c.i32s(mut v.color)
+    c.i16s(mut v.tex_coords)
+    c.b32(mut v.clipped)
+    c.i32s(mut v.final_position)
+    c.i32s(mut v.final_color)
+    c.i32s(mut v.hires_position)
+}
+
+/// `degenerate` is not in the file; `mark_degenerate` sets it after a load.
+fn walk_polygon(mut c: Codec, mut p: render3d.Polygon) {
+    c.indices("Vertices", mut p.vertices, 12288u32)
+    c.u32_max("NumVertices", mut p.num_vertices, 10u32)
+    c.i32s(mut p.final_z)
+    c.i32s(mut p.final_w)
+    c.b32(mut p.w_buffer)
+    c.u32(mut p.attr)
+    c.u32(mut p.tex_param)
+    c.u32(mut p.tex_palette)
+    c.b32(mut p.facing_view)
+    c.b32(mut p.translucent)
+    c.b32(mut p.is_shadow_mask)
+    c.b32(mut p.is_shadow)
+    c.u32(mut p.kind)
+    c.u32(mut p.v_top)
+    c.u32(mut p.v_bottom)
+    c.i32(mut p.y_top)
+    c.i32(mut p.y_bottom)
+    c.i32(mut p.x_top)
+    c.i32(mut p.x_bottom)
+    c.u32(mut p.sort_key)
+}
+
+/// A polygon with a vertex at w 0 or reaching below line 192 is not drawn.
+fn mark_degenerate(mut ram: render3d.PolygonRam) {
+    for i in 0u64..4096u64 {
+        let degenerate: bool = ram.polygons[i].y_bottom > 192i32
+        for j in 0u64..ram.polygons[i].num_vertices.to_u64() {
+            let v: u16 = ram.polygons[i].vertices[j]
+            if v != geometry.NO_INDEX && ram.vertices[v.to_u64()].position[3u64] == 0i32 {
+                degenerate = true
+            }
+        }
+        ram.polygons[i].degenerate = degenerate
+    }
+}
+
+/// Where a savestate holds what the 3D code uses as an index or a count, as offsets into
+/// the file, with the values already read.
+struct PolygonFields {
+    polygons_at: u64,
+    bank: u32,
+    count: u32,
+    opaque_at: u64,
+    opaque: u32,
+    last_strip: u32,
+    render_count: u32,
+    render_list_at: u64,
+}
+
+// one polygon in a savestate
+const POLYGON_LEN: u64 = 188
+const POLYGON_NUM_VERTICES: u64 = 40
+const POLYGON_TRANSLUCENT: u64 = 144
+const POLYGON_V_TOP: u64 = 160
+const POLYGON_V_BOTTOM: u64 = 164
+
+/// Refuses a polygon the 3D code would index out of bounds with or walk round for ever.
+fn check_polygon(mut c: Codec, polygons_at: u64, i: u64) {
+    let at: u64 = polygons_at + i * POLYGON_LEN
+    let n: u32 = c.word_at(at + POLYGON_NUM_VERTICES)
+    if n == 0u32 {
+        c.fail_at(at + POLYGON_NUM_VERTICES, "polygon $i is in use and has no vertices")
+        return
+    }
+    for j in 0u64..n.to_u64() {
+        if c.word_at(at + j * 4u64) == 0xFFFF_FFFFu32 {
+            c.fail_at(at + j * 4u64, "polygon $i is in use and vertex $j of $n is missing")
+            return
+        }
+    }
+    for field in [POLYGON_V_TOP, POLYGON_V_BOTTOM] {
+        let v: u32 = c.word_at(at + field)
+        if v >= n {
+            let name: str = if field == POLYGON_V_TOP { "VTop" } else { "VBottom" }
+            c.fail_at(at + field, "polygon $i: $name = $v is out of range (limit ${n - 1u32})")
+            return
+        }
+    }
+}
+
+/// The polygons in use: those of the current bank, the last one of a strip and those in
+/// the render list. The rest of polygon RAM can hold anything.
+fn check_polygons(mut c: Codec, f: PolygonFields) {
+    let first: u64 = f.bank.to_u64() * 2048u64
+    let opaque: u32 = 0u32
+    for i in first..first + f.count.to_u64() {
+        check_polygon(mut c, f.polygons_at, i)
+        if c.failed { return }
+        if c.word_at(f.polygons_at + i * POLYGON_LEN + POLYGON_TRANSLUCENT) == 0u32 { opaque += 1u32 }
+    }
+    if f.opaque != opaque {
+        c.fail_at(f.opaque_at, "NumOpaquePolygons = ${f.opaque}, but $opaque of the ${f.count} polygons are opaque")
+        return
+    }
+    if f.last_strip != geometry.NO_POLYGON { check_polygon(mut c, f.polygons_at, f.last_strip.to_u64()) }
+    for i in 0u64..f.render_count.to_u64() {
+        if c.failed { return }
+        let index: u32 = c.word_at(f.render_list_at + i * 4u64)
+        if index == 0xFFFF_FFFFu32 {
+            c.fail_at(f.render_list_at + i * 4u64, "RenderPolygonRAM[$i] of ${f.render_count} is missing")
+            return
+        }
+        check_polygon(mut c, f.polygons_at, index.to_u64())
+    }
+}
+
+fn walk_gp3d(mut c: Codec, mut g: Gx) {
+    c.u32_max("CmdFIFO NumOccupied", mut g.fifo.num_occupied, 256u32)
+    c.u32_max("CmdFIFO ReadPos", mut g.fifo.read_pos, 255u32)
+    c.u32_max("CmdFIFO WritePos", mut g.fifo.write_pos, 255u32)
+    c.u64s(mut g.fifo.entries)
+    c.u32_max("CmdPIPE NumOccupied", mut g.pipe.num_occupied, 4u32)
+    c.u32_max("CmdPIPE ReadPos", mut g.pipe.read_pos, 3u32)
+    c.u32_max("CmdPIPE WritePos", mut g.pipe.write_pos, 3u32)
+    c.u64s(mut g.pipe.entries)
+    c.u32(mut g.num_commands)
+    c.u32(mut g.cur_command)
+    c.u32(mut g.param_count)
+    c.u32(mut g.total_params)
+    c.u32(mut g.geometry.num_push_pop)
+    c.u32(mut g.geometry.num_test)
+    c.u32(mut g.geometry.disp_cnt)
+    c.u8(mut g.alpha_ref_val)
+    c.u8(mut g.alpha_ref)
+    c.u16s(mut g.toon_table)
+    c.u16s(mut g.edge_table)
+    c.u32(mut g.fog_color)
+    c.u32(mut g.fog_offset)
+    c.u8s(mut g.fog_density)
+    c.u32(mut g.clear_attr1)
+    c.u32(mut g.clear_attr2)
+    c.u32(mut g.render.disp_cnt)
+    c.byte_in_u32(mut g.render.alpha_ref)
+    c.u16s(mut g.render.toon_table)
+    c.u16s(mut g.render.edge_table)
+    c.u32(mut g.render.fog_color)
+    c.u32(mut g.render.fog_offset)
+    c.u32(mut g.render.fog_shift)
+    c.u8s(mut g.render.fog_density)
+    c.u32(mut g.render.clear_attr1)
+    c.u32(mut g.render.clear_attr2)
+    c.u16(mut g.render_xpos)
+    c.u32(mut g.geometry.zero_dot_limit)
+    c.u32(mut g.geometry.gx_stat)
+    c.u32s(mut g.geometry.exec_params)
+    c.u32_max("ExecParamCount", mut g.geometry.exec_param_count, 31u32)
+    c.i32(mut g.geometry.cycle_count)
+    c.time("3D time", mut g.timestamp)
+    c.u32(mut g.geometry.matrix_mode)
+    c.i32s(mut g.geometry.proj_matrix)
+    c.i32s(mut g.geometry.pos_matrix)
+    c.i32s(mut g.geometry.vec_matrix)
+    c.i32s(mut g.geometry.tex_matrix)
+    c.i32s(mut g.geometry.proj_stack)
+    for i in 0u64..32u64 { c.i32s(mut g.geometry.pos_stack[i]) }
+    for i in 0u64..32u64 { c.i32s(mut g.geometry.vec_stack[i]) }
+    c.i32s(mut g.geometry.tex_stack)
+    c.u32(mut g.geometry.proj_stack_pointer)
+    c.u32(mut g.geometry.pos_stack_pointer)
+    c.u32(mut g.geometry.tex_stack_pointer)
+    c.u32s(mut g.geometry.viewport)
+    c.i32s(mut g.geometry.pos_test_result)
+    c.i16s(mut g.geometry.vec_test_result)
+    c.u32(mut g.geometry.vertex_num)
+    let corner_at: u64 = c.pos
+    c.u32_max("VertexNumInPoly", mut g.geometry.vertex_num_in_poly, 3u32)
+    c.u32(mut g.geometry.num_consecutive_polygons)
+    for i in 0u64..4u64 { walk_vertex(mut c, mut g.geometry.temp_vertices[i]) }
+    let last_strip: u32 = c.word_at(c.pos)
+    c.u32_index("LastStripPolygon", mut g.geometry.last_strip_polygon, 4096u32)
+    let bank: u32 = c.word_at(c.pos)
+    c.u32_max("CurRAMBank", mut g.geometry.cur_ram_bank, 1u32)
+    c.u32_max("NumVertices", mut g.geometry.num_vertices, 6144u32)
+    let count: u32 = c.word_at(c.pos)
+    c.u32_max("NumPolygons", mut g.geometry.num_polygons, 2048u32)
+    let opaque_at: u64 = c.pos
+    c.u32_max("NumOpaquePolygons", mut g.geometry.num_opaque_polygons, 2048u32)
+    c.u32(mut g.geometry.flush_request)
+    c.u32(mut g.geometry.flush_attributes)
+    for i in 0u64..12288u64 { walk_vertex(mut c, mut g.ram.vertices[i]) }
+    let polygons_at: u64 = c.pos
+    for i in 0u64..4096u64 { walk_polygon(mut c, mut g.ram.polygons[i]) }
+    c.u32_max("CmdStallQueue NumOccupied", mut g.stall_queue.num_occupied, 64u32)
+    c.u32_max("CmdStallQueue ReadPos", mut g.stall_queue.read_pos, 63u32)
+    c.u32_max("CmdStallQueue WritePos", mut g.stall_queue.write_pos, 63u32)
+    c.u64s(mut g.stall_queue.entries)
+    c.i32(mut g.geometry.vertex_pipeline)
+    c.i32(mut g.geometry.normal_pipeline)
+    c.i32(mut g.geometry.polygon_pipeline)
+    c.i32(mut g.geometry.vertex_slot_counter)
+    c.u32(mut g.geometry.vertex_slots_free)
+    let render_count: u32 = c.word_at(c.pos)
+    c.u32_max("RenderNumPolygons", mut g.ram.render_count, 2048u32)
+    let render_list_at: u64 = c.pos
+    c.indices("RenderPolygonRAM", mut g.ram.render_list, 4096u32)
+    c.i16s(mut g.geometry.cur_vertex)
+    c.u8s(mut g.geometry.vertex_color)
+    c.i16s(mut g.geometry.tex_coords)
+    c.i16s(mut g.geometry.raw_tex_coords)
+    c.i16s(mut g.geometry.normal)
+    for i in 0u64..4u64 { c.i16s(mut g.geometry.light_direction[i]) }
+    for i in 0u64..4u64 { c.u8s(mut g.geometry.light_color[i]) }
+    c.u8s(mut g.geometry.mat_diffuse)
+    c.u8s(mut g.geometry.mat_ambient)
+    c.u8s(mut g.geometry.mat_specular)
+    c.u8s(mut g.geometry.mat_emission)
+    c.b32(mut g.geometry.use_shininess_table)
+    c.u8s(mut g.geometry.shininess_table)
+    c.b32(mut g.abort_frame)
+    c.b32(mut g.geometry_enabled)
+    c.b32(mut g.rendering_enabled)
+    let mode: u32 = c.word_at(c.pos)
+    c.u32_max("PolygonMode", mut g.geometry.polygon_mode, 3u32)
+    c.u32(mut g.geometry.polygon_attr)
+    c.u32(mut g.geometry.cur_polygon_attr)
+    c.u32(mut g.geometry.tex_param)
+    c.u32(mut g.geometry.tex_palette)
+    if c.mode == .Check && !c.failed {
+        // triangles, alone or in strips, restart the count at 3
+        if mode & 1u32 == 0u32 && c.word_at(corner_at) == 3u32 {
+            c.fail_at(corner_at, "VertexNumInPoly = 3 is out of range for triangles (limit 2)")
+            return
+        }
+        check_polygons(mut c, PolygonFields {
+            polygons_at, bank, count, opaque_at, opaque: c.word_at(opaque_at), last_strip,
+            render_count, render_list_at,
+        })
+    }
+}

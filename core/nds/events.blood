@@ -24,6 +24,7 @@ pub struct Event {
     param: u32 = 0,
 }
 
+@derive(Copy)
 pub struct Events {
     now: u64 = 0,                         // `SysTimestamp`
     mask: u32 = 0,                        // the events that are scheduled

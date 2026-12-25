@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.h). Copyright 2016-2026 melonDS team.
+
+/// The ARM9's divider and square root unit. A savestate holds only the two control
+/// registers, so the rest is zero after a load.
+namespace nds;
+
+@derive(Copy)
+pub struct DivSqrt {
+    div_cnt: u16 = 0,
+    div_numerator: [u32; 2] = [0u32; 2],
+    div_denominator: [u32; 2] = [0u32; 2],
+    div_quotient: [u32; 2] = [0u32; 2],
+    div_remainder: [u32; 2] = [0u32; 2],
+    sqrt_cnt: u16 = 0,
+    sqrt_val: [u32; 2] = [0u32; 2],
+    sqrt_res: u32 = 0,
+}

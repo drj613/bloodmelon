@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Plants one error at a time in a copy of core/nds, rebuilds it, and lists the main loop
+"""Plants one error at a time in a copy of core/, rebuilds core/nds, and lists the main loop
 programs that catch it. See README.md.
 
     plants.py --ref REFCORE --work DIR [--jobs N] [NAME...]

@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Wifi.h, WifiAP.h). Copyright 2016-2026 melonDS team.
+
+/// The Wi-Fi unit's state. The `WIFI` section is walked by wifi_state.blood.
+namespace nds;
+
+/// One transmit slot: 0, 2 and 3 are LOC1..3, 1 the command, 4 the beacon,
+/// 5 the reply.
+@derive(Copy)
+pub struct TxSlot {
+    valid: bool = false,
+    addr: u16 = 0,                    // of the TX header, in Wi-Fi RAM
+    length: u16 = 0,
+    rate: u8 = 0,                     // in Mbit/s: 1 or 2
+    phase: u8 = 0,
+    phase_time: i32 = 0,              // microseconds left in the phase
+    halfword_time_mask: u32 = 0,
+}
+
+@derive(Copy)
+pub struct Wifi {
+    io: [u16; 2048] = [0u16; 2048],
+    enabled: bool = false,            // POWCNT2 bit 1
+    powered: bool = false,            // the event runs
+    random: u16 = 0,
+    timer_error: i32 = 0,             // millionths of a system cycle the event is late by
+    bb_regs: [u8; 256] = [0u8; 256],
+    bb_read_only: [u8; 256] = [0u8; 256],
+    rf_version: u8 = 0,
+    rf_regs: [u32; 64] = [0u32; 64],
+    // from the firmware, not in a savestate
+    rf_index: [u32; 2] = [0u32; 2],   // the two RF registers that select a channel
+    rf_data: [u32; 28] = [0u32; 28],  // their values for channels 1..14
+    channel: u32 = 0,                 // 1..14, 0 when the RF registers name none
+    us_counter: u64 = 0,
+    us_compare: u64 = 0,
+    block_beacon_irq: bool = false,
+    cmd_counter: u32 = 0,
+    us_timestamp: u64 = 0,            // microseconds since power on, on the host's clock for a client
+    tx: [TxSlot; 6] = [TxSlot {}; 6],
+    tx_buffer: [u8; 8192] = [0u8; 8192],
+    rx_buffer: [u8; 2048] = [0u8; 2048],
+    rx_buffer_ptr: u32 = 0,
+    rx_time: i32 = 0,
+    rx_halfword_time_mask: u32 = 0,
+    com_status: u32 = 0,
+    tx_cur_slot: u32 = 0,
+    rx_counter: u32 = 0,
+    mp_reply_timer: i32 = 0,
+    mp_client_mask: u16 = 0,
+    mp_client_fail: u16 = 0,
+    mp_client_replies: [u8; 15360] = [0u8; 15360],    // 1024 bytes for each of AID 1..15
+    mp_last_seqno: u16 = 0,
+    us_until_power_on: i32 = 0,       // negative while the transceiver powers up
+    is_mp: bool = false,
+    is_mp_client: bool = false,
+    next_sync: u64 = 0,               // a client runs no further than this without the host
+    rx_timestamp: u64 = 0,            // when a client starts receiving the frame it holds
+    ap: AccessPoint = AccessPoint {},     // not in a savestate
+}
+
+/// The access point's state. No savestate holds it.
+@derive(Copy)
+pub struct AccessPoint {
+    us_counter: u64 = 0,
+    seqno: u16 = 0,
+    beacon_due: bool = false,
+    reply: [u8; 64] = [0u8; 64],      // the answer to a management frame
+    reply_length: u64 = 0,
+    reply_due: bool = false,
+    client: i32 = 0,                  // AP_IDLE, AP_AUTHENTICATED or AP_ASSOCIATED
+}
+
+fn ap_reset(mut ap: AccessPoint) {
+    ap = AccessPoint { us_counter: 0x4_2888_8000, seqno: 0x0120 }
+}

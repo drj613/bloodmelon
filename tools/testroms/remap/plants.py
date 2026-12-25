@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Plants one missed invalidation at a time in a copy of core/nds, rebuilds it,
+"""Plants one missed invalidation at a time in a copy of core/, rebuilds core/nds,
 and lists the programs that catch it. See README.md.
 
     plants.py --ref REFCORE --work DIR [--jobs N] [NAME...]
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import remap  # noqa: E402
 
-CORE = Path(__file__).resolve().parents[3] / "core" / "nds"
+CORE = Path(__file__).resolve().parents[3] / "core"
 
 
 class Edit:
@@ -89,10 +89,10 @@ def build(name, edits, source, work, blood):
     shutil.rmtree(src, ignore_errors=True)
     shutil.copytree(source, src, ignore=shutil.ignore_patterns(".blood"))
     for edit in edits:
-        edit.apply(src)
+        edit.apply(src / "nds")
     out = work / "bin" / name
     out.parent.mkdir(exist_ok=True)
-    r = remap.sh([blood, "build", "--release", "--lto", "thin", "-o", str(out), "."], cwd=src,
+    r = remap.sh([blood, "build", "--release", "--lto", "thin", "-o", str(out), "."], cwd=src / "nds",
                  env=dict(os.environ, BLOOD_QUERY_V2_COLD="1", BLOOD_JOBS="2"))
     if r.returncode:
         raise SystemExit("plants: %s does not build:\n%s" % (name, (r.stdout + r.stderr)[-3000:]))
@@ -122,7 +122,7 @@ def main(plants=PLANTS, suite=remap.HERE, description=__doc__):
     """`suite` is a directory with cases/; its own plants come from its plants.py."""
     p = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ref", required=True, help="refcore built with REFCORE_HOOKS=ON")
-    p.add_argument("--source", type=Path, default=CORE, help="default: core/nds")
+    p.add_argument("--source", type=Path, default=CORE, help="default: core")
     p.add_argument("--work", required=True, type=Path)
     p.add_argument("--blood", default="blood")
     p.add_argument("--jobs", type=int, default=2)

@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// File layout, load order and load quirks follow melonDS (Savestate.cpp, NDS.cpp,
+// ARM.cpp, CP15.cpp, GPU.cpp). Copyright 2016-2026 melonDS team.
+
+/// melonDS savestates, version 14.0, both ways.
+namespace nds;
+
+const VERSION_MAJOR: u16 = 14
+const VERSION_MINOR: u16 = 0
+const SECTION_COUNT: u64 = 27
+const NDCS_ID: u64 = 13
+/// The reference's main RAM buffer: the DSi's 16 MiB. A DS uses the first 4 MiB.
+const FILE_MAIN_RAM_LEN: u64 = 0x100_0000
+
+pub enum LoadError {
+    Refused { section: str, offset: u64, reason: str },
+}
+
+pub fn load_error_text(e: LoadError) -> str {
+    match e {
+        LoadError.Refused { section, offset, reason } =>
+            "savestate: $section at ${in_hex(offset)}: $reason",
+    }
+}
+
+/// Replaces the guest state with the one in `data`. The BIOS images are already in the
+/// arena. The whole file is checked first: an error changes nothing.
+pub fn load_state(move data: Vec<u8>, mut c9: Cpu, mut c7: Cpu, mut sys: Sys,
+                  mut ar: Arena) -> Option<LoadError> {
+    let empty: std.bytes.Bytes = std.bytes.Bytes.new()
+    let c: Codec = Codec { mode: .Check, src: data, out: empty }
+    walk_file(mut c, mut c9, mut c7, mut sys, mut ar)
+    if c.failed {
+        return Option.Some(LoadError.Refused {
+            section: c.err_sec.clone(), offset: c.err_at, reason: c.err_reason.clone(),
+        })
+    }
+    power_on_for_load(mut c9, mut c7, mut sys, mut ar)
+    c.mode = .Load
+    c.pos = 0u64
+    walk_file(mut c, mut c9, mut c7, mut sys, mut ar)
+    finish_load(mut sys)
+    Option.None
+}
+
+/// The state as melonDS writes it. Takes `mut` because one walk serves both ways; nothing
+/// changes.
+pub fn save_state(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Vec<u8> {
+    let empty: Vec<u8> = Vec.new()
+    let size: u64 = 0x127_0000u64 + sys.guest.cart.sram_length.to_u64()
+    let c: Codec = Codec { mode: .Save, src: empty,
+                           out: std.bytes.Bytes.with_capacity(size),
+                           cart_type: sys.guest.cart.cart_type }
+    walk_file(mut c, mut c9, mut c7, mut sys, mut ar)
+    let total: u32 = c.out.len().to_u32()
+    c.out.put_u32_le(8u64, total)
+    let out: std.bytes.Bytes = std.mem.replace(mut c.out, std.bytes.Bytes.new())
+    out.into_vec()
+}
+
+/// What the console holds before the file goes over it. A state load keeps what the file
+/// does not hold at these values.
+fn power_on_for_load(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    c9 = Cpu {}
+    c7 = Cpu { num: ARM7 }
+    reset_guest(mut sys.guest)
+    // a run value no page has: the protection maps in the arena are written again in full
+    sys.guest.runs.val[0u64] = 0xFFFF_FFFFu32
+    forget_stop(mut sys.host.hooks[0u64])
+    forget_stop(mut sys.host.hooks[1u64])
+    // the first timing pass reads the ARM9's privileged map: no page of it is cached in a
+    // new console
+    for i in 0u64..PAGE_TABLE_LEN { ar.b[PU_PRIVILEGED + i] = 0u8 }
+    // a state does not hold the shared WRAM mapping. The reference keeps the one in force,
+    // which in a new, direct-booted process gives it all to the ARM7
+    set_swram(mut sys, 3u32)
+}
+
+/// Field by field, because a whole `Guest` value does not fit on the stack twice. The
+/// memory the file holds in full (RAM, VRAM, polygon and vertex RAM) is not cleared.
+fn reset_guest(mut g: Guest) {
+    g.lines = [Lines {}; 2]
+    g.cp15 = Cp15 {}
+    g.wramcnt = 0u32
+    g.swram9 = SwramView {}
+    g.swram7 = SwramView {}
+    g.exmemcnt0 = 0u32
+    g.exmemcnt1 = 0u32
+    g.wifiwaitcnt = 0u32
+    g.powcnt2 = 0u32
+    g.biosprot = 0u32
+    g.code7_index = 0i32
+    g.code7_thumb = false
+    g.bad_vector = false
+    g.runs = Runs {}
+    g.vram = Vram {}
+    g.conductor = Conductor {}
+    g.events = Events {}
+    g.irq = Irq {}
+    g.timers = Timers {}
+    g.memctl = MemCtl {}
+    g.lcd = Lcd {}
+    g.frame_counters = FrameCounters {}
+    g.dma = Dma {}
+    g.ipc = Ipc {}
+    g.divsqrt = DivSqrt {}
+    g.keyregs = KeyRegs {}
+    g.video = Video {}
+    reset_gx_for_load(mut g.gx)
+    g.sound = Sound {}
+    g.mic = Mic {}
+    g.spi.cnt = 0u16
+    g.spi.power = PowerMan {}
+    g.spi.flash = Flash { image_len: g.spi.flash.image_len }
+    g.spi.touch = Touch {}
+    g.rtc = Rtc {}
+    // the file does not hold the KEY1 table, nor the RF tables a reset reads from the firmware
+    g.cart = Cart { key1_buf: g.cart.key1_buf }
+    g.wifi = Wifi { rf_index: g.wifi.rf_index, rf_data: g.wifi.rf_data }
+    ap_reset(mut g.wifi.ap)
+}
+
+/// What follows from the loaded registers in the 2D, 3D and sound units.
+fn finish_load(mut sys: Sys) {
+    set_power_registers(mut sys)
+    mark_degenerate(mut sys.guest.gx.ram)
+    sys.guest.gx.geometry.clip_matrix_dirty = true
+}
+
+/// What `POWCNT1` and `POWCNT2` switch in the 2D, 3D and sound units: melonDS
+/// `GPU::SetPowerCnt` and `SPU::SetPowerCnt`.
+fn set_power_registers(mut sys: Sys) {
+    let p: u32 = sys.guest.memctl.powcnt1
+    sys.guest.video.engine[0u64].enabled = (p & 0x0002u32) != 0u32
+    sys.guest.video.engine[1u64].enabled = (p & 0x0200u32) != 0u32
+    sys.guest.gx.geometry_enabled = (p & 0x0008u32) != 0u32
+    sys.guest.gx.rendering_enabled = (p & 0x0004u32) != 0u32
+    if !sys.guest.gx.rendering_enabled { reset_rendering_state(mut sys.guest.gx) }
+    sys.guest.video.screen_swap = (p & 0x8000u32) != 0u32
+    sys.guest.sound.mute = (sys.guest.powcnt2 & 1u32) == 0u32
+}
+
+// The walk.
+
+fn section_tag(id: u64) -> str {
+    match id {
+        0u64 => "NDSG",
+        1u64 => "DMA0",
+        2u64 => "DMA1",
+        3u64 => "DMA2",
+        4u64 => "DMA3",
+        5u64 => "DMA4",
+        6u64 => "DMA5",
+        7u64 => "DMA6",
+        8u64 => "DMA7",
+        9u64 => "ARM9",
+        10u64 => "CP15",
+        11u64 => "ARM7",
+        12u64 => "NDSC",
+        13u64 => "NDCS",
+        14u64 => "GBAC",
+        15u64 => "GPUG",
+        16u64 => "GP2A",
+        17u64 => "GP2B",
+        18u64 => "GP3D",
+        19u64 => "SPU.",
+        20u64 => "MIC.",
+        21u64 => "SPIG",
+        22u64 => "SPPW",
+        23u64 => "SPFW",
+        24u64 => "SPTS",
+        25u64 => "RTC.",
+        _ => "WIFI",
+    }
+}
+
+fn walk_file(mut c: Codec, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    walk_header(mut c)
+    for id in 0u64..SECTION_COUNT {
+        if c.failed { return }
+        // `NDCS` is absent without a cartridge
+        if id == NDCS_ID && c.cart_type == CART_NONE { continue }
+        section_begin(mut c, section_tag(id))
+        if c.failed { return }
+        match id {
+            0u64 => walk_ndsg(mut c, mut sys, mut ar),
+            1u64 | 2u64 | 3u64 | 4u64 | 5u64 | 6u64 | 7u64 | 8u64 =>
+                walk_dma_channel(mut c, mut sys.guest.dma.channel[id - 1u64]),
+            9u64 => walk_arm(mut c, mut c9, mut sys),
+            10u64 => walk_cp15(mut c, mut sys, mut ar),
+            11u64 => walk_arm(mut c, mut c7, mut sys),
+            12u64 => walk_ndsc(mut c, mut sys.guest.cart),
+            13u64 => walk_ndcs(mut c, mut sys.guest.cart, mut ar),
+            14u64 => walk_gbac(mut c),
+            15u64 => walk_gpug(mut c, mut sys.guest.video, mut sys.guest.lcd, mut sys.guest.vram, mut ar),
+            16u64 => walk_engine(mut c, mut sys.guest.video.engine[0u64], sys.guest.lcd.disp_cnt),
+            17u64 => {
+                let shown: u32 = sys.guest.video.engine[1u64].disp_cnt
+                walk_engine(mut c, mut sys.guest.video.engine[1u64], shown)
+            },
+            18u64 => walk_gp3d(mut c, mut sys.guest.gx),
+            19u64 => walk_spu(mut c, mut sys.guest.sound),
+            20u64 => walk_mic(mut c, mut sys.guest.mic),
+            21u64 => c.u16(mut sys.guest.spi.cnt),
+            22u64 => walk_sppw(mut c, mut sys.guest.spi.power),
+            23u64 => walk_spfw(mut c, mut sys.guest.spi.flash),
+            24u64 => walk_spts(mut c, mut sys.guest.spi.touch),
+            25u64 => walk_rtc(mut c, mut sys.guest.rtc),
+            _ => walk_wifi(mut c, mut sys, mut ar),
+        }
+        section_end(mut c)
+        if c.mode == .Load { after_section(id, mut c9, mut c7, mut sys, mut ar) }
+    }
+    if c.mode == .Check && !c.failed && c.pos != c.src.len() {
+        let extra: u64 = c.src.len() - c.pos
+        c.sec_name = "end of file"
+        c.fail_at(c.pos, "$extra bytes after the last section")
+    }
+}
+
+/// What the reference does while it reads, between sections.
+fn after_section(id: u64, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    if id == 0u64 {
+        // loading writes WRAMCNT first, so MapSharedWRAM sees no change and the mapping stays
+        init_timings(mut sys, mut ar)
+        set_gba_timings(mut sys, mut ar)
+        update_wifi_timings(mut sys, mut ar)
+    } else if id == 9u64 {
+        // the code timing is read under the protection setup from before the CP15 section
+        setup_code_mem(mut c9, sys, c9.r[15u64])
+        c9.region_code_cycles = code_time9(ar, c9.r[15u64])
+        set_map(mut c9, (c9.cpsr & 0x1Fu32) == 0x10u32)
+    } else if id == 10u64 {
+        update_dtcm(mut sys)
+        update_itcm(mut sys)
+        set_window(mut c9, sys)
+        update_pu_regions(mut sys, mut ar, true)
+    } else if id == 11u64 {
+        c7.code_region = c7.r[15u64] >> 24u32
+        c7.code_cycles = (c7.r[15u64] >> 15u32).to_i32()
+        set_code7(mut sys, ar, c7.code_cycles, (c7.cpsr & FLAG_T) != 0u32)
+    } else if id == 16u64 {
+        sys.guest.lcd.disp_cnt = sys.guest.video.engine[0u64].disp_cnt
+    }
+}
+
+fn tag_at(src: [u8], at: u64, tag: str) -> bool {
+    at + 4u64 <= src.len() && std.slice.eq(src[at..at + 4u64], tag)
+}
+
+/// The offset of the first section with this tag, walking by lengths as melonDS does.
+/// Stops at a length below the header size, where melonDS would loop for ever.
+fn find_section(src: [u8], tag: str) -> Option<u64> {
+    let at: u64 = 16u64
+    while at + 8u64 <= src.len() {
+        if tag_at(src, at, tag) { return .Some(at) }
+        let len: u64 = std.bytes.load_u32_le(src, at + 4u64).to_u64()
+        if len < 16u64 { break }
+        at += len
+    }
+    .None
+}
+
+/// The section a file of this size ends inside, and how many of its bytes are gone.
+fn cut_section(src: [u8]) -> str {
+    let at: u64 = 16u64
+    for id in 0u64..SECTION_COUNT {
+        if at + 8u64 > src.len() {
+            return "the file ends before section ${section_tag(id)} is complete"
+        }
+        // NDCS is absent without a cartridge, so follow the tags the file holds
+        let name: str = std.text.from_utf8_lossy(src[at..at + 4u64])
+        let len: u64 = std.bytes.load_u32_le(src, at + 4u64).to_u64()
+        if len < 16u64 { return "section $name declares length $len" }
+        if at + len > src.len() {
+            let short: u64 = at + len - src.len()
+            return "the file ends inside section $name, $short bytes short"
+        }
+        at += len
+    }
+    "the file holds every section"
+}
+
+fn check_header(mut c: Codec) {
+    let len: u64 = c.src.len()
+    if len < 16u64 {
+        c.fail_at(0u64, "file is $len bytes, the 16-byte header does not fit")
+        return
+    }
+    if !tag_at(c.src, 0u64, "MELN") {
+        let m: std.bytes.Bytes = std.bytes.Bytes.new()
+        for i in 0u64..4u64 {
+            m.push_str(" ")
+            m.push_hex(c.src[i].to_u64(), 2u64, std.enc.Case.Upper)
+        }
+        c.fail_at(0u64, "bad magic${std.text.from_utf8_lossy(m.view_of())}, expected \"MELN\"")
+        return
+    }
+    let major: u16 = std.bytes.load_u16_le(c.src, 4u64)
+    let minor: u16 = std.bytes.load_u16_le(c.src, 6u64)
+    if major != VERSION_MAJOR || minor != VERSION_MINOR {
+        c.fail_at(4u64, "version $major.$minor is not supported; only 14.0 loads")
+        return
+    }
+    let said: u64 = std.bytes.load_u32_le(c.src, 8u64).to_u64()
+    if said != len {
+        c.fail_at(8u64, "header says $said bytes, file has $len; ${cut_section(c.src)}")
+    }
+}
+
+/// The reserved words of the header and of each section are written as zeros and not
+/// read, as melonDS does.
+fn walk_header(mut c: Codec) {
+    c.sec_name = "header"
+    match c.mode {
+        .Check => check_header(mut c),
+        .Load => {},
+        .Save => {
+            c.out.push_str("MELN")
+            c.out.push_u16_le(VERSION_MAJOR)
+            c.out.push_u16_le(VERSION_MINOR)
+            c.out.push_u64_le(0u64)          // length, patched at the end, and reserved
+        },
+    }
+    c.pos = 16u64
+}
+
+fn section_begin(mut c: Codec, tag: str) {
+    let at: u64 = c.pos
+    c.sec_name = tag.clone()
+    c.sec_at = at
+    match c.mode {
+        .Check => {
+            if at + 16u64 > c.src.len() {
+                if tag_at(c.src, at, tag) {
+                    let short: u64 = at + 16u64 - c.src.len()
+                    c.fail_at(at, "section $tag is truncated: need $short more bytes for its header")
+                } else {
+                    c.fail_at(at, "section $tag is missing: the file ends here")
+                }
+            } else if !tag_at(c.src, at, tag) {
+                let got: str = std.text.from_utf8_lossy(c.src[at..at + 4u64])
+                if find_section(c.src, tag) is .Some(there) {
+                    c.fail_at(at, "expected section $tag, got \"$got\"; $tag is out of order at ${in_hex(there)}")
+                } else {
+                    c.fail_at(at, "section $tag is missing; got \"$got\"")
+                }
+            } else {
+                let len: u64 = std.bytes.load_u32_le(c.src, at + 4u64).to_u64()
+                if len < 16u64 {
+                    c.fail_at(at + 4u64, "section $tag has length $len, smaller than its header")
+                }
+            }
+        },
+        .Load => {},
+        .Save => {
+            c.out.push_str(tag)
+            c.out.push_u32_le(0u32)
+            c.out.push_u64_le(0u64)
+        },
+    }
+    c.pos = at + 16u64
+}
+
+fn section_end(mut c: Codec) {
+    let used: u64 = c.pos - c.sec_at
+    match c.mode {
+        .Check => if !c.failed {
+            let len: u64 = std.bytes.load_u32_le(c.src, c.sec_at + 4u64).to_u64()
+            if len != used {
+                c.fail_at(c.sec_at + 4u64, "section ${c.sec_name} has length $len, expected $used")
+            }
+        },
+        .Save => c.out.put_u32_le(c.sec_at + 4u64, used.to_u32()),
+        .Load => {},
+    }
+}
+
+fn walk_ndsg(mut c: Codec, mut sys: Sys, mut ar: Arena) {
+    let at: u64 = c.pos
+    let config: u32 = c.raw32(0u32)
+    if c.mode == .Check && !c.failed && config != 0u32 {
+        c.fail_at(at, "state has console config ${in_hex(config.to_u64())}, this machine has 0x0")
+    }
+    c.u8s(mut ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN])
+    c.zeros(FILE_MAIN_RAM_LEN - MAIN_RAM_LEN)
+    c.u8s(mut ar.b[SWRAM..SWRAM + SWRAM_LEN])
+    c.u8s(mut ar.b[WRAM7..WRAM7 + WRAM7_LEN])
+    c.half_in_u32(mut sys.guest.exmemcnt0)
+    c.half_in_u32(mut sys.guest.exmemcnt1)
+    c.half_in_u32(mut sys.guest.wifiwaitcnt)
+    for n in 0u64..2u64 { c.u32_max("IME", mut sys.guest.irq.ime[n], 1u32) }
+    c.u32s(mut sys.guest.irq.ie)
+    c.u32s(mut sys.guest.irq.flags)
+    c.dsi_zero("IE2")
+    c.dsi_zero("IF2")
+    c.byte_in_u32(mut sys.guest.memctl.postflg9)
+    c.byte_in_u32(mut sys.guest.memctl.postflg7)
+    c.half_in_u32(mut sys.guest.memctl.powcnt1)
+    c.half_max("POWCNT2", mut sys.guest.powcnt2, 3u32)
+    c.half_in_u32(mut sys.guest.biosprot)
+    walk_ipc(mut c, mut sys.guest.ipc)
+    c.u16(mut sys.guest.divsqrt.div_cnt)
+    c.u16(mut sys.guest.divsqrt.sqrt_cnt)
+    c.u32(mut sys.guest.conductor.cpu_stop)
+    walk_timers(mut c, mut sys.guest.timers)
+    c.u32s(mut sys.guest.dma.fill)
+    walk_events(mut c, mut sys.guest.events)
+    for n in 0u64..2u64 {
+        c.time("CPU time", mut sys.guest.lines[n].ts)
+        c.time("CPU target", mut sys.guest.lines[n].target)
+    }
+    c.time("system time", mut sys.guest.events.now)
+    c.u64(mut sys.guest.frame_counters.last_sys_clock_cycles)
+    c.u64(mut sys.guest.frame_counters.frame_start_timestamp)
+    c.u32(mut sys.guest.conductor.frames)
+    c.u32(mut sys.guest.frame_counters.num_lag_frames)
+    c.b32(mut sys.guest.frame_counters.lag_frame_flag)
+    c.u16s(mut sys.guest.keyregs.key_cnt)
+    c.u16(mut sys.guest.keyregs.rcnt)
+    c.byte_in_u32(mut sys.guest.wramcnt)
+    c.b32(mut sys.guest.frame_counters.running_game)
+}
+
+/// The `WIFI` section, by the walk of the Wi-Fi unit.
+fn walk_wifi(mut c: Codec, mut sys: Sys, mut ar: Arena) {
+    match c.mode {
+        .Check => { let _ = c.have(WIFI_STATE_LEN) },
+        .Load => wifi_state(mut sys, mut ar, mut c.src, c.pos, true),
+        .Save => {
+            let at: u64 = c.out.len()
+            c.out.resize(at + WIFI_STATE_LEN, 0u8)
+            let out: [u8] = c.out.slice_mut(0u64, at + WIFI_STATE_LEN)
+            wifi_state(mut sys, mut ar, mut out, at, false)
+        },
+    }
+    c.pos += WIFI_STATE_LEN
+}
+
+/// One `ARMx` section. The loader forces bit 4 of CPSR and the SPSRs, as melonDS does.
+fn walk_arm(mut c: Codec, mut cpu: Cpu, mut sys: Sys) {
+    c.i32(mut cpu.cycles)
+    c.u32(mut sys.guest.lines[cpu.num.to_u64()].halted)
+    c.u32s(mut cpu.r)
+    c.u32(mut cpu.cpsr)
+    c.u32s(mut cpu.r_fiq)
+    c.u32s(mut cpu.r_svc)
+    c.u32s(mut cpu.r_abt)
+    c.u32s(mut cpu.r_irq)
+    c.u32s(mut cpu.r_und)
+    c.u32(mut cpu.cur)
+    c.u32(mut cpu.next0)
+    c.u32(mut cpu.next1)
+    c.u32(mut cpu.exc_base)
+    if c.mode == .Load {
+        sys.guest.lines[cpu.num.to_u64()].halted &= 0xFFu32
+        sys.guest.lines[cpu.num.to_u64()].pc = cpu.r[15u64]
+        cpu.cpsr |= 0x10u32
+        cpu.r_fiq[7u64] |= 0x10u32
+        cpu.r_svc[2u64] |= 0x10u32
+        cpu.r_abt[2u64] |= 0x10u32
+        cpu.r_irq[2u64] |= 0x10u32
+        cpu.r_und[2u64] |= 0x10u32
+    }
+}
+
+fn walk_cp15(mut c: Codec, mut sys: Sys, mut ar: Arena) {
+    c.u32(mut sys.guest.cp15.control)
+    c.u32(mut sys.guest.cp15.dtcm_setting)
+    c.u32(mut sys.guest.cp15.itcm_setting)
+    c.u8s(mut ar.b[ITCM..ITCM + ITCM_LEN])
+    c.u8s(mut ar.b[DTCM..DTCM + DTCM_LEN])
+    c.u32(mut sys.guest.cp15.pu_code_cacheable)
+    c.u32(mut sys.guest.cp15.pu_data_cacheable)
+    c.u32(mut sys.guest.cp15.pu_data_cache_write)
+    c.u32(mut sys.guest.cp15.pu_code_rw)
+    c.u32(mut sys.guest.cp15.pu_data_rw)
+    c.u32s(mut sys.guest.cp15.pu_region)
+}

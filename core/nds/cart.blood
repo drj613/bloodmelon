@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDSCart.cpp, GBACart.cpp). Copyright 2016-2026 melonDS
+// team.
+
+/// The cartridge's state and the `NDSC`, `NDCS` and `GBAC` sections. Save memory is in the
+/// arena.
+namespace nds;
+
+pub const CART_NONE: u32 = 0
+pub const CART_RETAIL: u32 = 0x101
+/// No save memory. Test programs are of this type.
+pub const CART_HOMEBREW: u32 = 0x201
+
+/// The ROM and SPI registers one CPU sees.
+@derive(Copy)
+pub struct CartInterface {
+    spi_cnt: u16 = 0,             // AUXSPICNT
+    spi_data: u8 = 0,
+    rom_cnt: u32 = 0,             // ROMCTRL
+    rom_command: [u8; 8] = [0u8; 8],
+    key2_seed0: u64 = 0,
+    key2_seed1: u64 = 0,
+    rom_transfer_pos: u32 = 0,
+    rom_transfer_len: u32 = 0,
+    rom_data: [u32; 2] = [0u32; 2],
+    rom_data_pos_cpu: u32 = 0,
+    rom_data_pos_cart: u32 = 0,
+    rom_data_count: u32 = 0,
+    rom_data_late: bool = false,
+    spi_selected: bool = false,
+}
+
+@derive(Copy)
+pub struct Cart {
+    // the slot
+    logical_num: u8 = 0,
+    key2_x: u64 = 0,
+    key2_y: u64 = 0,
+    cpu_select: u8 = 0,
+    power_state: u8 = 0,
+    cart_active: bool = false,
+    interface: [CartInterface; 2] = [CartInterface {}; 2],
+    /// The KEY1 table last built: by insertion, the secure area or the handshake. A
+    /// savestate does not hold it.
+    key1_buf: [u32; 1042] = [0u32; 1042],
+    // the cartridge
+    cart_type: u32 = 0,
+    cart_checksum: u32 = 0,
+    reset_state: bool = false,
+    cmd_enc_mode: u32 = 0,
+    data_enc_mode: u32 = 0,
+    dsi_mode: bool = false,
+    rom_cmd: [u8; 8] = [0u8; 8],
+    rom_addr: u32 = 0,
+    spi_selected: bool = false,   // the reference keeps it for this type but never sets it
+    // its save memory, `SRAM..SRAM + sram_length` in the arena
+    sram_length: u32 = 0,
+    sram_pos: u32 = 0,
+    sram_cmd: u8 = 0,
+    sram_addr: u32 = 0,
+    sram_status: u8 = 0,
+    sram_save_addr: u32 = 0,
+    sram_save_len: u32 = 0,
+}
+
+fn walk_interface(mut c: Codec, mut f: CartInterface) {
+    c.u16(mut f.spi_cnt)
+    c.u8(mut f.spi_data)
+    c.u32(mut f.rom_cnt)
+    c.u8s(mut f.rom_command)
+    c.u64(mut f.key2_seed0)
+    c.u64(mut f.key2_seed1)
+    c.u32(mut f.rom_transfer_pos)
+    c.u32(mut f.rom_transfer_len)
+    c.u32s(mut f.rom_data)
+    c.u32_max("ROMDataPosCPU", mut f.rom_data_pos_cpu, 1u32)
+    c.u32_max("ROMDataPosCart", mut f.rom_data_pos_cart, 1u32)
+    c.u32(mut f.rom_data_count)
+    c.b8(mut f.rom_data_late)
+    c.b8(mut f.spi_selected)
+}
+
+fn walk_ndsc(mut c: Codec, mut s: Cart) {
+    c.u8(mut s.logical_num)
+    c.u64(mut s.key2_x)
+    c.u64(mut s.key2_y)
+    c.u8_max("CPUSelect", mut s.cpu_select, 1u8)
+    c.u8(mut s.power_state)
+    c.b8(mut s.cart_active)
+    for i in 0u64..2u64 { walk_interface(mut c, mut s.interface[i]) }
+    let at: u64 = c.pos
+    c.cart_type = c.raw32(s.cart_type)
+    if c.mode == .Check && c.cart_type != CART_NONE && c.cart_type != CART_RETAIL
+        && c.cart_type != CART_HOMEBREW {
+        c.fail_at(at, "cartridge type ${in_hex(c.cart_type.to_u64())} is not supported")
+    }
+    if c.mode == .Load {
+        s.cart_type = c.cart_type
+        if s.cart_type == CART_NONE { s.cart_active = false }
+    }
+    c.u32(mut s.cart_checksum)
+}
+
+fn walk_ndcs(mut c: Codec, mut s: Cart, mut ar: Arena) {
+    c.b8(mut s.reset_state)
+    c.u32(mut s.cmd_enc_mode)
+    c.u32(mut s.data_enc_mode)
+    c.b8(mut s.dsi_mode)
+    c.u8s(mut s.rom_cmd)
+    c.u32(mut s.rom_addr)
+    c.b8(mut s.spi_selected)
+    if c.cart_type == CART_RETAIL {
+        let at: u64 = c.pos
+        let len: u32 = c.raw32(s.sram_length)
+        if c.mode == .Check && len.to_u64() > SRAM_LEN {
+            c.fail_at(at, "SRAMLength = $len is out of range (limit $SRAM_LEN)")
+        }
+        if c.mode == .Load { s.sram_length = len }
+        // a refused length leaves the walk in place: there is nothing to skip over
+        let n: u64 = if len.to_u64() > SRAM_LEN { 0u64 } else { len.to_u64() }
+        c.u8s(mut ar.b[SRAM..SRAM + n])
+        c.u32(mut s.sram_pos)
+        c.u8(mut s.sram_cmd)
+        c.u32(mut s.sram_addr)
+        c.u8(mut s.sram_status)
+        c.u32(mut s.sram_save_addr)
+        c.u32(mut s.sram_save_len)
+    }
+}
+
+/// Slot 2 is empty: the reference writes two zeros then. Given a file with a cartridge
+/// there it skips the section. This loader refuses the file.
+fn walk_gbac(mut c: Codec) {
+    let at: u64 = c.pos
+    let t: u32 = c.raw32(0u32)
+    if c.mode == .Check && t != 0u32 {
+        c.fail_at(at, "slot-2 cartridge state (GBCS) is not supported, CartType ${in_hex(t.to_u64())}")
+    }
+    let _: u32 = c.raw32(0u32)         // its checksum
+}

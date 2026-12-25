@@ -10,6 +10,12 @@ namespace nds;
 /// `SetARM9RegionTimings` for 4 KiB pages `start..end`. `width16`: a 16-bit bus.
 @overflow(wrap)
 fn set_arm9_region(mut sys: Sys, mut ar: Arena, start: u64, end: u64, main_ram: bool, width16: bool, nonseq: u32, seq: u32) {
+    set_bus_times9(mut ar, start, end, main_ram, width16, nonseq, seq)
+    update_region_timings(mut sys, mut ar, (start >> 2u64) << 2u64, (end >> 2u64) << 2u64)
+}
+
+@overflow(wrap)
+fn set_bus_times9(mut ar: Arena, start: u64, end: u64, main_ram: bool, width16: bool, nonseq: u32, seq: u32) {
     let n16: u32 = nonseq
     let s16: u32 = seq
     let n32: u32 = if width16 { n16 + s16 } else { n16 }
@@ -21,7 +27,6 @@ fn set_arm9_region(mut sys: Sys, mut ar: Arena, start: u64, end: u64, main_ram: 
         ar.b[BUS_TIMES9 + (i * 4u64 + 2u64)] = (n32 + cpu_n).to_u8()
         ar.b[BUS_TIMES9 + (i * 4u64 + 3u64)] = s32.to_u8()
     }
-    update_region_timings(mut sys, mut ar, (start >> 2u64) << 2u64, (end >> 2u64) << 2u64)
 }
 
 /// `SetARM7RegionTimings`; `start` and `end` in the same units as the ARM9's.
@@ -43,14 +48,20 @@ fn set_arm7_region(mut sys: Sys, mut ar: Arena, start: u64, end: u64, width16: b
 
 /// The tables at reset.
 pub fn init_timings(mut sys: Sys, mut ar: Arena) {
-    set_arm9_region(mut sys, mut ar, 0x00000u64, 0x100000u64, false, false, 1u32, 1u32)
-    set_arm9_region(mut sys, mut ar, 0xFFFF0u64, 0x100000u64, false, false, 1u32, 1u32)
-    set_arm9_region(mut sys, mut ar, 0x02000u64, 0x03000u64, true, true, 8u32, 1u32)
-    set_arm9_region(mut sys, mut ar, 0x03000u64, 0x04000u64, false, false, 1u32, 1u32)
-    set_arm9_region(mut sys, mut ar, 0x04000u64, 0x05000u64, false, false, 1u32, 1u32)
-    set_arm9_region(mut sys, mut ar, 0x05000u64, 0x06000u64, false, true, 1u32, 1u32)
-    set_arm9_region(mut sys, mut ar, 0x06000u64, 0x07000u64, false, true, 1u32, 1u32)
-    set_arm9_region(mut sys, mut ar, 0x07000u64, 0x08000u64, false, false, 1u32, 1u32)
+    init_bus_times(mut sys, mut ar)
+    update_region_timings(mut sys, mut ar, 0u64, PAGE_TABLE_LEN)
+}
+
+/// The bus times at reset, without the per-page times that follow from them.
+pub fn init_bus_times(mut sys: Sys, mut ar: Arena) {
+    set_bus_times9(mut ar, 0x00000u64, 0x100000u64, false, false, 1u32, 1u32)
+    set_bus_times9(mut ar, 0xFFFF0u64, 0x100000u64, false, false, 1u32, 1u32)
+    set_bus_times9(mut ar, 0x02000u64, 0x03000u64, true, true, 8u32, 1u32)
+    set_bus_times9(mut ar, 0x03000u64, 0x04000u64, false, false, 1u32, 1u32)
+    set_bus_times9(mut ar, 0x04000u64, 0x05000u64, false, false, 1u32, 1u32)
+    set_bus_times9(mut ar, 0x05000u64, 0x06000u64, false, true, 1u32, 1u32)
+    set_bus_times9(mut ar, 0x06000u64, 0x07000u64, false, true, 1u32, 1u32)
+    set_bus_times9(mut ar, 0x07000u64, 0x08000u64, false, false, 1u32, 1u32)
 
     set_arm7_region(mut sys, mut ar, 0x00000u64, 0x100000u64, false, 1u32, 1u32)
     set_arm7_region(mut sys, mut ar, 0x00000u64, 0x00010u64, false, 1u32, 1u32)

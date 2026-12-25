@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// A copy of everything that can change: the two CPUs, `Sys.guest` and the parts of the
+/// arena the guest writes. Restoring rebuilds the derived state.
+namespace nds;
+
+pub struct Snapshot {
+    c9: Cpu = Cpu {},
+    c7: Cpu = Cpu {},
+    guest: Guest = Guest {},
+    memory: Vec<u8> = Vec.new(),
+}
+
+/// The arena's regions a snapshot holds, as start and length. Save memory and firmware are
+/// held up to the length in use.
+fn snapshot_regions(g: Guest) -> [(u64, u64); 4] {
+    [
+        (MAIN_RAM, RAM_END - MAIN_RAM),                // main RAM, WRAM, TCMs
+        (PALETTE, VRAM + VRAM_LEN - PALETTE),          // palette, OAM, Wi-Fi RAM, VRAM
+        (FIRMWARE, g.spi.flash.image_len.to_u64()),
+        (SRAM, g.cart.sram_length.to_u64()),
+    ]
+}
+
+fn regions_len(regions: [(u64, u64); 4]) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..4u64 {
+        let (_, len) = regions[i]
+        n += len
+    }
+    n
+}
+
+/// Writes the console into `s`. A `Snapshot` is several megabytes, so the caller keeps one
+/// in a `Box` and reuses it.
+pub fn take_snapshot(mut s: Snapshot, c9: Cpu, c7: Cpu, sys: Sys, ar: Arena) {
+    s.c9 = c9
+    s.c7 = c7
+    s.guest = sys.guest
+    let regions: [(u64, u64); 4] = snapshot_regions(s.guest)
+    let size: u64 = regions_len(regions)
+    if s.memory.len() != size { s.memory = std.bytes.Bytes.zeroed(size).into_vec() }
+    let at: u64 = 0u64
+    for i in 0u64..4u64 {
+        let (start, len) = regions[i]
+        std.slice.copy_bytes(mut s.memory[at..at + len], ar.b[start..start + len])
+        at += len
+    }
+}
+
+pub fn restore_snapshot(s: Snapshot, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    c9 = s.c9
+    c7 = s.c7
+    sys.guest = s.guest
+    let regions: [(u64, u64); 4] = snapshot_regions(s.guest)
+    let at: u64 = 0u64
+    for i in 0u64..4u64 {
+        let (start, len) = regions[i]
+        std.slice.copy_bytes(mut ar.b[start..start + len], s.memory[at..at + len])
+        at += len
+    }
+    forget_stop(mut sys.host.hooks[0u64])
+    forget_stop(mut sys.host.hooks[1u64])
+    rederive(mut c9, mut sys, mut ar)
+}

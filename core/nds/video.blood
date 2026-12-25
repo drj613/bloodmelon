@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU.h, GPU.cpp, GPU2D.cpp). Copyright 2016-2026 melonDS team.
+
+/// The 2D engines and the rest of the video state. The LCD's timing registers are in
+/// `Guest.lcd`, VRAM control in `Guest.vram`; palette, OAM and VRAM bytes are in the arena.
+namespace nds;
+
+/// VRAM control. A savestate holds `cnt`, `stat` and `maps` as they are.
+@derive(Copy)
+pub struct Vram {
+    /// VRAMCNT_A to VRAMCNT_I, unused bits dropped.
+    cnt: [u8; 9] = [0u8; 9],
+    /// VRAMSTAT: which of banks C and D the ARM7 has. Writing the value `cnt` already
+    /// holds clears the bank's bit and leaves the bank with the ARM7.
+    stat: u8 = 0,
+    maps: [u32; 89] = [0u32; 89],
+    /// Written 512-byte blocks, 256 bits to a bank. Banks smaller than 128 KiB use the
+    /// first of theirs.
+    dirty: [u64; 36] = [0u64; 36],
+    /// Every bank with a block in `dirty` has its bit here. A bank without one may too.
+    written: u32 = 0,
+    /// Entries 1 to 86 of `maps`, those views are made of, as a view last saw them.
+    /// 0x8000 is no bank, so it never matches.
+    seen: [u16; 86] = [0x8000u16; 86],
+    /// Bit `k` is set if a VRAMCNT write placed or removed a bank in view `k` since the
+    /// view last looked.
+    moved: u32 = 0x3FF,
+    /// The banks each view was made of when it last looked.
+    seen_banks: [u32; 10] = [0u32; 10],
+}
+
+@derive(Copy)
+pub struct Video {
+    screens_enabled: bool = false,          // POWCNT1 bit 0
+    screen_swap: bool = false,
+    disp_fifo: [u16; 16] = [0u16; 16],
+    disp_fifo_read_ptr: u8 = 0,
+    disp_fifo_write_ptr: u8 = 0,
+    /// The line the display FIFO has delivered.
+    disp_fifo_buffer: [u16; 256] = [0u16; 256],
+    master_brightness_a: u16 = 0,
+    master_brightness_b: u16 = 0,
+    engine: [render2d.Engine; 2] = [render2d.Engine { num: 0 }, render2d.Engine { num: 1 }],
+    /// The sprite line each engine drew ahead. Not in a savestate.
+    sprites: [render2d.SpriteLine; 2] = [render2d.SpriteLine {}; 2],
+}
+
+/// The `GPUG` section: the LCD, the display FIFO and the video memories.
+fn walk_gpug(mut c: Codec, mut v: Video, mut lcd: Lcd, mut vr: Vram, mut ar: Arena) {
+    c.b8(mut v.screens_enabled)
+    c.b8(mut v.screen_swap)
+    c.half_max("VCOUNT", mut lcd.vcount, 511u32)
+    c.b8(mut lcd.vcount_written)
+    c.half_max("next VCOUNT", mut lcd.next_vcount, 511u32)
+    c.half_in_u32(mut lcd.total_scanlines)
+    for n in 0u64..2u64 { c.half_in_u32(mut lcd.stat[n]) }
+    for n in 0u64..2u64 { c.half_in_u32(mut lcd.vmatch[n]) }
+    c.u16s(mut v.disp_fifo)
+    c.u8(mut v.disp_fifo_read_ptr)
+    c.u8(mut v.disp_fifo_write_ptr)
+    c.u16s(mut v.disp_fifo_buffer)
+    c.u16(mut v.master_brightness_a)
+    c.u16(mut v.master_brightness_b)
+    c.u32(mut lcd.capture_cnt)
+    c.b8(mut lcd.capture_enable)
+    c.u8s(mut ar.b[PALETTE..PALETTE + PALETTE_LEN])
+    c.u8s(mut ar.b[OAM..OAM + OAM_LEN])
+    c.u8s(mut ar.b[VRAM..VRAM + VRAM_LEN])
+    c.u8s(mut vr.cnt)
+    c.u8(mut vr.stat)
+    c.u32s(mut vr.maps)
+}
+
+/// One `GP2x` section. The engine's `enabled` follows from `POWCNT1`.
+fn walk_engine(mut c: Codec, mut e: render2d.Engine, shown: u32) {
+    // engine A's DISPCNT is written to `Lcd.disp_cnt`; `shown` is the value in force
+    if c.mode == .Save { let _ = c.raw32(shown) } else { c.u32(mut e.disp_cnt) }
+    c.u32s(mut e.disp_cnt_latch)
+    c.u8(mut e.layer_enable)
+    c.u8(mut e.obj_enable)
+    c.u8(mut e.forced_blank)
+    c.u16s(mut e.bg_cnt)
+    c.u16s(mut e.bg_xpos)
+    c.u16s(mut e.bg_ypos)
+    c.i32s(mut e.bg_xref)
+    c.i32s(mut e.bg_yref)
+    c.i32s(mut e.bg_xref_internal)
+    c.i32s(mut e.bg_yref_internal)
+    c.i32s(mut e.bg_xref_reload)
+    c.i32s(mut e.bg_yref_reload)
+    c.i16s(mut e.bg_rot_a)
+    c.i16s(mut e.bg_rot_b)
+    c.i16s(mut e.bg_rot_c)
+    c.i16s(mut e.bg_rot_d)
+    c.u8s(mut e.win0_coords)
+    c.u8s(mut e.win1_coords)
+    c.u8s(mut e.win_cnt)
+    c.u8s(mut e.bg_mosaic_size)
+    c.u8s(mut e.obj_mosaic_size)
+    c.u8(mut e.bg_mosaic_y)
+    c.u8(mut e.bg_mosaic_ymax)
+    c.u8(mut e.obj_mosaic_y)
+    c.b8(mut e.bg_mosaic_latch)
+    c.b8(mut e.obj_mosaic_latch)
+    c.u32(mut e.bg_mosaic_line)
+    c.u32(mut e.obj_mosaic_line)
+    c.u16(mut e.blend_cnt)
+    c.u16(mut e.blend_alpha)
+    c.u8(mut e.eva)
+    c.u8(mut e.evb)
+    c.u8(mut e.evy)
+    c.u8(mut e.win0_active)
+    c.u8(mut e.win1_active)
+}

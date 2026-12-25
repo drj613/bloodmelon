@@ -5,6 +5,7 @@
 /// Field names are those of melonDS `GPU2D`.
 namespace render2d;
 
+@derive(Copy)
 pub struct Engine {
     /// 0 is engine A, 1 is engine B.
     pub num: u32,

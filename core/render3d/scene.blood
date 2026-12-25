@@ -54,6 +54,7 @@ pub struct Polygon {
     pub sort_key: u32 = 0,
 }
 
+@derive(Copy)
 pub struct PolygonRam {
     /// Two banks of 6144.
     pub vertices: [Vertex; 12288] = [Vertex {}; 12288],
@@ -83,6 +84,7 @@ pub struct RenderRegisters {
 
 /// Texture and texture-palette VRAM as the rasteriser sees it: the copies taken at
 /// VCount 215.
+@derive(Copy)
 pub struct TextureMemory {
     pub texels: [u8; 524288] = [0u8; 524288],
     pub palettes: [u8; 131072] = [0u8; 131072],

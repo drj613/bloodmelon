@@ -46,8 +46,14 @@ pub const WIFI_RAM_LEN: u64 = 0x2000
 pub const VRAM: u64 = 0xBB_3000
 pub const VRAM_LEN: u64 = 0xA_4000
 
-pub const ARENA_LEN: u64 = 0xC5_7000
+/// The firmware image and the cartridge's save memory, each up to its region.
+pub const FIRMWARE: u64 = 0xC5_7000
+pub const FIRMWARE_LEN: u64 = 0x8_0000
+pub const SRAM: u64 = 0xCD_7000
+pub const SRAM_LEN: u64 = 0x10_0000
+
+pub const ARENA_LEN: u64 = 0xDD_7000
 
 /// The length is `ARENA_LEN`: an array length must be a literal.
 @repr(C)
-pub struct Arena { b: [u8; 12939264] }
+pub struct Arena { b: [u8; 14512128] }

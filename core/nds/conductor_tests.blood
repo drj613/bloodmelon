@@ -265,6 +265,8 @@ fn conductor_test(mut ar: Arena) -> u32 {
 }
 
 test "the scheduler's rules" {
+    // a dev build builds `Sys` through temporaries that pass the default 8 MiB stack
+    provide { std.os.Libc } { std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64) }
     provide { std.Unsafe } {
         provide { std.sys.Host, Os, ConductorEntry, Call } {
             let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)

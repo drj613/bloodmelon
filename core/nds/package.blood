@@ -2,5 +2,10 @@ Package {
     name: "nds"
     version: "0.1.0"
     entry: "nds.main"
+    deps: [
+        Dep { name: "geometry", source: .Path { path: "../geometry" } },
+        Dep { name: "render2d", source: .Path { path: "../render2d" } },
+        Dep { name: "render3d", source: .Path { path: "../render3d" } },
+    ]
     ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect"] }
 }

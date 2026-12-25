@@ -9,6 +9,7 @@ const CNT_CASCADE: u32 = 0x04
 const CNT_IRQ: u32 = 0x40
 const CNT_ENABLE: u32 = 0x80
 
+@derive(Copy)
 pub struct Timers {
     reload: [u32; 8] = [0u32; 8],
     cnt: [u32; 8] = [0u32; 8],

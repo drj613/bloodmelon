@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Mic.h, Mic.cpp). Copyright 2016-2026 melonDS team.
+
+/// The microphone's state and the `MIC.` section.
+namespace nds;
+
+@derive(Copy)
+pub struct Mic {
+    open_mask: u8 = 0,
+    cycle_count: u32 = 0,
+    cur_sample: i16 = 0,          // nonzero only as loaded from a savestate
+    stop_mask: u8 = 0,
+    stop_count: [u32; 3] = [0u32; 3],    // the DS, the DSi and the DSi's DSP
+}
+
+fn walk_mic(mut c: Codec, mut m: Mic) {
+    c.u8(mut m.open_mask)
+    c.u32(mut m.cycle_count)
+    c.i16(mut m.cur_sample)
+    c.u8(mut m.stop_mask)
+    c.u32s(mut m.stop_count)
+}

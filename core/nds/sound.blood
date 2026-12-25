@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPU.cpp). Copyright 2016-2026 melonDS team.
+
+/// The sound unit's state and the `SPU.` section. The resampler is not in the section.
+namespace nds;
+
+@derive(Copy)
+pub struct Channel {
+    cnt: u32 = 0,                 // SOUNDxCNT
+    src_addr: u32 = 0,
+    timer_reload: u16 = 0,
+    loop_pos: u32 = 0,            // in bytes
+    length: u32 = 0,              // in bytes, after the loop point
+    volume: u8 = 0,
+    volume_shift: u8 = 0,
+    pan: u8 = 0,
+    key_on: bool = false,
+    timer: u32 = 0,
+    pos: i32 = 0,
+    // only the reference's interpolation writes it; a savestate carries it
+    prev_sample: [i16; 3] = [0i16; 3],
+    cur_sample: i16 = 0,
+    noise_val: u16 = 0,
+    adpcm_val: i32 = 0,
+    adpcm_index: i32 = 0,
+    adpcm_val_loop: i32 = 0,
+    adpcm_index_loop: i32 = 0,
+    adpcm_cur_byte: u8 = 0,
+    fifo_read_pos: u32 = 0,
+    fifo_write_pos: u32 = 0,
+    fifo_read_offset: u32 = 0,
+    fifo_level: u32 = 0,
+    fifo: [u32; 8] = [0u32; 8],
+}
+
+@derive(Copy)
+pub struct Capture {
+    cnt: u8 = 0,                  // SNDCAPxCNT
+    dst_addr: u32 = 0,
+    timer_reload: u16 = 0,
+    length: u32 = 0,
+    timer: u32 = 0,
+    pos: i32 = 0,
+    fifo_read_pos: u32 = 0,
+    fifo_write_pos: u32 = 0,
+    fifo_write_offset: u32 = 0,
+    fifo_level: u32 = 0,
+    fifo: [u32; 4] = [0u32; 4],
+}
+
+/// Two `blip_buf`s of 512 samples on one clock, left and right interleaved.
+@derive(Copy)
+pub struct Blip {
+    // half of the factor `blip_new` starts with, set before the output rate
+    offset: u64 = 0x8000_0000,
+    integrator: [i32; 2] = [0i32; 2],
+    samples: [i32; 1060] = [0i32; 1060], // 512 and the 18 a step can spill into, twice
+}
+
+@derive(Copy)
+pub struct Sound {
+    cnt: u16 = 0,                 // SOUNDCNT
+    master_volume: u8 = 0,
+    bias: u16 = 0,                // SOUNDBIAS
+    output_last_samples: [i16; 2] = [0i16; 2],
+    mix_interval: u32 = 1024,
+    mute: bool = false,           // POWCNT2 bit 0 clear
+    channel: [Channel; 16] = [Channel {}; 16],
+    capture: [Capture; 2] = [Capture {}; 2],
+    // the resampler's state, which a savestate does not hold
+    blip_timer: u32 = 0,
+    blip: Blip = Blip {},
+}
+
+fn walk_channel(mut c: Codec, mut h: Channel) {
+    c.u32(mut h.cnt)
+    c.u32(mut h.src_addr)
+    c.u16(mut h.timer_reload)
+    c.u32(mut h.loop_pos)
+    c.u32(mut h.length)
+    c.u8(mut h.volume)
+    c.u8_max("VolumeShift", mut h.volume_shift, 31u8)
+    c.u8(mut h.pan)
+    c.b8(mut h.key_on)
+    c.u32(mut h.timer)
+    c.i32(mut h.pos)
+    c.i16s(mut h.prev_sample)
+    c.i16(mut h.cur_sample)
+    c.u16(mut h.noise_val)
+    c.i32(mut h.adpcm_val)
+    c.i32_max("ADPCMIndex", mut h.adpcm_index, 88i32)
+    c.i32(mut h.adpcm_val_loop)
+    c.i32_max("ADPCMIndexLoop", mut h.adpcm_index_loop, 88i32)
+    c.u8(mut h.adpcm_cur_byte)
+    c.u32(mut h.fifo_read_pos)
+    c.u32(mut h.fifo_write_pos)
+    c.u32(mut h.fifo_read_offset)
+    c.u32(mut h.fifo_level)
+    c.u32s(mut h.fifo)
+}
+
+/// System cycles between mixes: 1024, or 704 from the reference's 47 kHz setting. At 0
+/// the sound event would repeat at one time for ever; from 0x20000 a mix passes the
+/// resampler's buffer.
+fn walk_mix_interval(mut c: Codec, mut v: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(v)
+    if c.mode == .Check && (x == 0u32 || x >= 0x2_0000u32) {
+        c.fail_at(at, "MixInterval = $x is out of range (1 to 131071)")
+    }
+    if c.mode == .Load { v = x }
+}
+
+fn walk_capture(mut c: Codec, mut p: Capture) {
+    c.u8(mut p.cnt)
+    c.u32(mut p.dst_addr)
+    c.u16(mut p.timer_reload)
+    c.u32(mut p.length)
+    c.u32(mut p.timer)
+    c.i32(mut p.pos)
+    c.u32(mut p.fifo_read_pos)
+    c.u32(mut p.fifo_write_pos)
+    c.u32(mut p.fifo_write_offset)
+    c.u32(mut p.fifo_level)
+    c.u32s(mut p.fifo)
+}
+
+fn walk_spu(mut c: Codec, mut s: Sound) {
+    c.u16(mut s.cnt)
+    c.u8(mut s.master_volume)
+    c.u16(mut s.bias)
+    c.i16s(mut s.output_last_samples)
+    walk_mix_interval(mut c, mut s.mix_interval)
+    c.b32(mut s.mute)
+    for i in 0u64..16u64 { walk_channel(mut c, mut s.channel[i]) }
+    for i in 0u64..2u64 { walk_capture(mut c, mut s.capture[i]) }
+}

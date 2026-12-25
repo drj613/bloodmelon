@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (DMA.h, DMA.cpp). Copyright 2016-2026 melonDS team.
+
+/// The eight DMA channels, four of the ARM9 then four of the ARM7, and the ARM9's fill
+/// registers.
+namespace nds;
+
+@derive(Copy)
+pub struct DmaChannel {
+    src_addr: u32 = 0,
+    dst_addr: u32 = 0,
+    cnt: u32 = 0,
+    start_mode: u32 = 0,
+    cur_src_addr: u32 = 0,
+    cur_dst_addr: u32 = 0,
+    rem_count: u32 = 0,
+    iter_count: u32 = 0,
+    src_addr_inc: i32 = 0,
+    dst_addr_inc: i32 = 0,
+    running: u32 = 0,
+    in_progress: bool = false,
+    is_gxfifo_dma: bool = false,
+    mram_burst_count: u32 = 0,
+    executing: bool = false,
+    stall: bool = false,
+    mram_burst_table: [u8; 256] = [0u8; 256],
+}
+
+@derive(Copy)
+pub struct Dma {
+    channel: [DmaChannel; 8] = [DmaChannel {}; 8],
+    fill: [u32; 4] = [0u32; 4],    // DMAxFILL
+}
+
+/// One `DMAx` section.
+fn walk_dma_channel(mut c: Codec, mut d: DmaChannel) {
+    c.u32(mut d.src_addr)
+    c.u32(mut d.dst_addr)
+    c.u32(mut d.cnt)
+    c.u32(mut d.start_mode)
+    c.u32(mut d.cur_src_addr)
+    c.u32(mut d.cur_dst_addr)
+    c.u32(mut d.rem_count)
+    c.u32(mut d.iter_count)
+    c.i32(mut d.src_addr_inc)
+    c.i32(mut d.dst_addr_inc)
+    c.u32(mut d.running)
+    c.b32(mut d.in_progress)
+    c.b32(mut d.is_gxfifo_dma)
+    c.u32(mut d.mram_burst_count)
+    c.b32(mut d.executing)
+    c.b32(mut d.stall)
+    c.u8s(mut d.mram_burst_table)
+}

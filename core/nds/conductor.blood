@@ -38,6 +38,7 @@ const PHASE_ARM7: u32 = 6        // the ARM7 follows
 const PHASE_CPU7: u32 = 7        // inside the ARM7's turn
 const PHASE_PASS: u32 = 8        // between two events of a pass
 
+@derive(Copy)
 pub struct Conductor {
     phase: u32 = 0,
     cpu_stop: u32 = 0,

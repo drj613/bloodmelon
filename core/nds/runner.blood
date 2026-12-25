@@ -77,14 +77,6 @@ fn read_bios(path: str, mut into: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdi
     true
 }
 
-fn load_error_text(e: LoadError) -> str {
-    match e {
-        LoadError.NotAState => "not a melonDS savestate",
-        LoadError.Version { found } => "savestate version $found; only version 14 loads",
-        LoadError.Section { tag, len } => "section $tag is absent or shorter than $len bytes",
-    }
-}
-
 /// `--hooks FILE`: one hook a line, `x CPU HEXADDR`.
 fn load_hooks(path: str, mut sys: Sys) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let raw: Vec<u8> = std.sys.Fs.read(path.clone())?
@@ -120,7 +112,7 @@ fn setup(o: Options, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> O
     if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return Option.None }
     if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return Option.None }
     let Option.Some(state) = read_state(o.state.clone())? else { return Option.None }
-    match load_state(state.view_of(), mut c9, mut c7, mut sys, mut ar) {
+    match load_state(state, mut c9, mut c7, mut sys, mut ar) {
         Option.Some(e) => {
             std.sys.Stdio.eprintln("nds: ${o.state}: ${load_error_text(e)}")
             return Option.None

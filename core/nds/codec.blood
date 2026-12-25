@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Field encodings follow melonDS (Savestate.cpp). Copyright 2016-2026 melonDS team.
+
+/// A cursor over one savestate. One walk over the guest serves check, load and save, so
+/// each field's place in the file is written once.
+namespace nds;
+
+@derive(Copy, Eq)
+pub enum Mode {
+    /// Read the file and validate it. Writes nothing.
+    Check,
+    /// Read a checked file into the console.
+    Load,
+    /// Write the console out.
+    Save,
+}
+
+pub struct Codec {
+    mode: Mode,
+    /// The file in Check and Load.
+    src: Vec<u8>,
+    /// The file being written in Save.
+    out: std.bytes.Bytes,
+    pos: u64 = 0,
+    /// Start of the current section's header.
+    sec_at: u64 = 0,
+    sec_name: str = "header",
+    /// The first error found. Later reads return 0.
+    failed: bool = false,
+    err_at: u64 = 0,
+    err_sec: str = "",
+    err_reason: str = "",
+    /// Which fields `NDCS` holds, read in `NDSC`.
+    cart_type: u32 = 0,
+}
+
+pub fn in_hex(x: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("0x")
+    let n: u64 = 1u64
+    while n < 16u64 && (x >> (n * 4u64)) != 0u64 { n += 1u64 }
+    b.push_hex(x, n, std.enc.Case.Lower)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn Codec.fail_at(mut c: Codec, at: u64, reason: str) {
+    if !c.failed {
+        c.failed = true
+        c.err_at = at
+        c.err_sec = c.sec_name.clone()
+        c.err_reason = reason.clone()
+    }
+}
+
+/// Check mode: true when `n` more bytes are there. Records the truncation otherwise.
+@inline
+pub fn Codec.have(mut c: Codec, n: u64) -> bool {
+    if c.failed { return false }
+    if c.pos + n > c.src.len() {
+        let short: u64 = c.pos + n - c.src.len()
+        c.fail_at(c.pos, "section ${c.sec_name} is truncated: need $short more bytes")
+        return false
+    }
+    true
+}
+
+// The four scalar sizes. Each returns the value in force: the file's in Check and Load,
+// the console's in Save.
+
+@inline
+pub fn Codec.raw8(mut c: Codec, v: u8) -> u8 {
+    let x: u8 = v
+    match c.mode {
+        .Check => x = if c.have(1u64) { c.src[c.pos] } else { 0u8 },
+        .Load => x = c.src[c.pos],
+        .Save => c.out.push_byte(v),
+    }
+    c.pos += 1u64
+    x
+}
+
+@inline
+pub fn Codec.raw16(mut c: Codec, v: u16) -> u16 {
+    let x: u16 = v
+    match c.mode {
+        .Check => x = if c.have(2u64) { std.bytes.load_u16_le(c.src, c.pos) } else { 0u16 },
+        .Load => x = std.bytes.load_u16_le(c.src, c.pos),
+        .Save => c.out.push_u16_le(v),
+    }
+    c.pos += 2u64
+    x
+}
+
+@inline
+pub fn Codec.raw32(mut c: Codec, v: u32) -> u32 {
+    let x: u32 = v
+    match c.mode {
+        .Check => x = if c.have(4u64) { std.bytes.load_u32_le(c.src, c.pos) } else { 0u32 },
+        .Load => x = std.bytes.load_u32_le(c.src, c.pos),
+        .Save => c.out.push_u32_le(v),
+    }
+    c.pos += 4u64
+    x
+}
+
+@inline
+pub fn Codec.raw64(mut c: Codec, v: u64) -> u64 {
+    let x: u64 = v
+    match c.mode {
+        .Check => x = if c.have(8u64) { std.bytes.load_u64_le(c.src, c.pos) } else { 0u64 },
+        .Load => x = std.bytes.load_u64_le(c.src, c.pos),
+        .Save => c.out.push_u64_le(v),
+    }
+    c.pos += 8u64
+    x
+}
+
+// Fields. Load stores the file's value.
+
+@inline
+pub fn Codec.u8(mut c: Codec, mut v: u8) {
+    let x: u8 = c.raw8(v)
+    if c.mode == .Load { v = x }
+}
+
+@inline
+pub fn Codec.u16(mut c: Codec, mut v: u16) {
+    let x: u16 = c.raw16(v)
+    if c.mode == .Load { v = x }
+}
+
+@inline
+pub fn Codec.u32(mut c: Codec, mut v: u32) {
+    let x: u32 = c.raw32(v)
+    if c.mode == .Load { v = x }
+}
+
+@inline
+pub fn Codec.u64(mut c: Codec, mut v: u64) {
+    let x: u64 = c.raw64(v)
+    if c.mode == .Load { v = x }
+}
+
+@inline
+pub fn Codec.i16(mut c: Codec, mut v: i16) {
+    let x: i16 = c.raw16(v.to_u16()).to_i16()
+    if c.mode == .Load { v = x }
+}
+
+@inline
+pub fn Codec.i32(mut c: Codec, mut v: i32) {
+    let x: i32 = c.raw32(v.to_u32()).to_i32()
+    if c.mode == .Load { v = x }
+}
+
+/// A one-byte bool.
+@inline
+pub fn Codec.b8(mut c: Codec, mut v: bool) {
+    let x: u8 = c.raw8(if v { 1u8 } else { 0u8 })
+    if c.mode == .Load { v = x != 0u8 }
+}
+
+/// A four-byte bool.
+@inline
+pub fn Codec.b32(mut c: Codec, mut v: bool) {
+    let x: u32 = c.raw32(if v { 1u32 } else { 0u32 })
+    if c.mode == .Load { v = x != 0u32 }
+}
+
+/// A byte register held in a word.
+@inline
+pub fn Codec.byte_in_u32(mut c: Codec, mut v: u32) {
+    let x: u8 = c.raw8(v.to_u8())
+    if c.mode == .Load { v = x.to_u32() }
+}
+
+/// A halfword register held in a word.
+@inline
+pub fn Codec.half_in_u32(mut c: Codec, mut v: u32) {
+    let x: u16 = c.raw16(v.to_u16())
+    if c.mode == .Load { v = x.to_u32() }
+}
+
+/// Bytes this console has no memory for: written as zeros, not read.
+pub fn Codec.zeros(mut c: Codec, n: u64) {
+    match c.mode {
+        .Check => { let _ = c.have(n) },
+        .Load => {},
+        .Save => c.out.resize(c.out.len() + n, 0u8),
+    }
+    c.pos += n
+}
+
+/// A word only a DSi sets: written as zero, and a file holding anything else is refused.
+pub fn Codec.dsi_zero(mut c: Codec, name: str) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(0u32)
+    if c.mode == .Check && x != 0u32 { c.fail_at(at, "$name is ${in_hex(x.to_u64())}, which only a DSi sets") }
+}
+
+/// The word at `at` in the file, for a check that needs more than one field. 0 when a file
+/// is being written or ends before it.
+pub fn Codec.word_at(c: Codec, at: u64) -> u32 {
+    if at + 4u64 > c.src.len() { 0u32 } else { std.bytes.load_u32_le(c.src, at) }
+}
+
+// Range checks. melonDS does not make these; this core would trap on the values it refuses.
+
+pub fn Codec.u32_max(mut c: Codec, name: str, mut v: u32, max: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(v)
+    if c.mode == .Check && x > max {
+        c.fail_at(at, "$name = $x is out of range (limit $max)")
+    }
+    if c.mode == .Load { v = x }
+}
+
+pub fn Codec.u8_max(mut c: Codec, name: str, mut v: u8, max: u8) {
+    let at: u64 = c.pos
+    let x: u8 = c.raw8(v)
+    if c.mode == .Check && x > max {
+        c.fail_at(at, "$name = $x is out of range (limit $max)")
+    }
+    if c.mode == .Load { v = x }
+}
+
+/// `half_in_u32` with a limit.
+pub fn Codec.half_max(mut c: Codec, name: str, mut v: u32, max: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw16(v.to_u16()).to_u32()
+    if c.mode == .Check && x > max {
+        c.fail_at(at, "$name = $x is out of range (limit $max)")
+    }
+    if c.mode == .Load { v = x }
+}
+
+/// A signed word from 0 to `max`.
+pub fn Codec.i32_max(mut c: Codec, name: str, mut v: i32, max: i32) {
+    let at: u64 = c.pos
+    let x: i32 = c.raw32(v.to_u32()).to_i32()
+    if c.mode == .Check && (x < 0i32 || x > max) {
+        c.fail_at(at, "$name = $x is out of range (0 to $max)")
+    }
+    if c.mode == .Load { v = x }
+}
+
+/// A time in clock cycles. The core adds to it without wrapping, so it is held to values
+/// that leave centuries of running.
+pub fn Codec.time(mut c: Codec, name: str, mut v: u64) {
+    let at: u64 = c.pos
+    let x: u64 = c.raw64(v)
+    if c.mode == .Check && x >= 1u64 << 63u64 {
+        c.fail_at(at, "$name = ${in_hex(x)} is 2^63 or more")
+    }
+    if c.mode == .Load { v = x }
+}
+
+/// An index below `count`, or 0xFFFFFFFF for none.
+pub fn Codec.u32_index(mut c: Codec, name: str, mut v: u32, count: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(v)
+    if c.mode == .Check && x >= count && x != 0xFFFF_FFFFu32 {
+        c.fail_at(at, "$name = $x is out of range (limit ${count - 1u32})")
+    }
+    if c.mode == .Load { v = x }
+}
+
+/// Indices below `count` held as `u16`, 0xFFFF for none, which the file writes as
+/// 0xFFFFFFFF.
+pub fn Codec.indices(mut c: Codec, name: str, mut v: [u16], count: u32) {
+    for i in 0..v.len() {
+        let at: u64 = c.pos
+        let held: u16 = v[i]
+        let x: u32 = c.raw32(if held == 0xFFFFu16 { 0xFFFF_FFFFu32 } else { held.to_u32() })
+        if c.mode == .Check && x >= count && x != 0xFFFF_FFFFu32 {
+            c.fail_at(at, "$name[$i] = $x is out of range (limit ${count - 1u32})")
+        }
+        if c.mode == .Load { v[i] = x.to_u16() }
+    }
+}
+
+// Arrays.
+
+pub fn Codec.u8s(mut c: Codec, mut v: [u8]) {
+    let n: u64 = v.len()
+    match c.mode {
+        .Check => { let _ = c.have(n) },
+        .Load => { let _ = std.slice.copy_bytes(mut v, c.src[c.pos..c.pos + n]) },
+        .Save => c.out.push_bytes(v),
+    }
+    c.pos += n
+}
+
+pub fn Codec.u16s(mut c: Codec, mut v: [u16]) {
+    for i in 0..v.len() { c.u16(mut v[i]) }
+}
+
+pub fn Codec.u32s(mut c: Codec, mut v: [u32]) {
+    for i in 0..v.len() { c.u32(mut v[i]) }
+}
+
+pub fn Codec.u64s(mut c: Codec, mut v: [u64]) {
+    for i in 0..v.len() { c.u64(mut v[i]) }
+}
+
+pub fn Codec.i16s(mut c: Codec, mut v: [i16]) {
+    for i in 0..v.len() { c.i16(mut v[i]) }
+}
+
+pub fn Codec.i32s(mut c: Codec, mut v: [i32]) {
+    for i in 0..v.len() { c.i32(mut v[i]) }
+}

@@ -4,6 +4,7 @@
 /// One processor: registers, flags, mode banks and exceptions.
 namespace nds;
 
+@derive(Copy)
 pub struct Cpu {
     num: u32 = 0,                // ARM9 or ARM7
 

@@ -25,6 +25,7 @@ pub struct Lines {
 }
 
 /// The shared WRAM as one CPU sees it.
+@derive(Copy)
 pub struct SwramView {
     mapped: bool = false,
     base: u64 = 0,            // within the shared WRAM
@@ -32,6 +33,7 @@ pub struct SwramView {
 }
 
 /// The ARM9 system coprocessor's registers.
+@derive(Copy)
 pub struct Cp15 {
     control: u32 = 0x2078,
     dtcm_setting: u32 = 0,
@@ -45,6 +47,7 @@ pub struct Cp15 {
     trace_process_id: u32 = 0,
 }
 
+@derive(Copy)
 pub struct Guest {
     lines: [Lines; 2] = [Lines {}; 2],
     cp15: Cp15 = Cp15 {},
@@ -73,6 +76,20 @@ pub struct Guest {
     timers: Timers = Timers {},
     memctl: MemCtl = MemCtl {},
     lcd: Lcd = Lcd {},
+    vram: Vram = Vram {},
+    sound: Sound = Sound {},
+    frame_counters: FrameCounters = FrameCounters {},
+    dma: Dma = Dma {},
+    ipc: Ipc = Ipc {},
+    divsqrt: DivSqrt = DivSqrt {},
+    keyregs: KeyRegs = KeyRegs {},
+    video: Video = Video {},
+    gx: Gx = Gx {},
+    mic: Mic = Mic {},
+    spi: Spi = Spi {},
+    rtc: Rtc = Rtc {},
+    cart: Cart = Cart {},
+    wifi: Wifi = Wifi {},
 }
 
 pub struct Derived {

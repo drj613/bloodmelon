@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.h, FIFO.h). Copyright 2016-2026 melonDS team.
+
+/// `IPCSYNC`, `IPCFIFOCNT` and the two FIFOs, ARM9's first.
+namespace nds;
+
+/// A 16-word ring, the words one CPU sends.
+@derive(Copy)
+pub struct IpcFifo {
+    num_occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+    entries: [u32; 16] = [0u32; 16],
+}
+
+@derive(Copy)
+pub struct Ipc {
+    sync: [u16; 2] = [0u16; 2],
+    fifo_cnt: [u16; 2] = [0u16; 2],
+    fifo: [IpcFifo; 2] = [IpcFifo {}; 2],
+}
+
+fn walk_ipc(mut c: Codec, mut p: Ipc) {
+    c.u16s(mut p.sync)
+    c.u16s(mut p.fifo_cnt)
+    for i in 0u64..2u64 {
+        c.u32_max("IPCFIFO NumOccupied", mut p.fifo[i].num_occupied, 16u32)
+        c.u32_max("IPCFIFO ReadPos", mut p.fifo[i].read_pos, 15u32)
+        c.u32_max("IPCFIFO WritePos", mut p.fifo[i].write_pos, 15u32)
+        c.u32s(mut p.fifo[i].entries)
+    }
+}

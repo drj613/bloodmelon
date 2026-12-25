@@ -6,6 +6,7 @@ namespace nds;
 
 pub const IRQ_TIMER0: u32 = 3
 
+@derive(Copy)
 pub struct Irq {
     ime: [u32; 2] = [0u32; 2],
     ie: [u32; 2] = [0u32; 2],

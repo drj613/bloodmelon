@@ -1,0 +1,626 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Savestates and snapshots of a console with a value set in one field of each encoding.
+namespace nds;
+
+extern service SavestateTest {
+    @c_symbol("core_savestate_round_trip") fn round_trip() -> std.ffi.CFn<u64>;
+    @c_symbol("core_savestate_refusals") fn refusals() -> std.ffi.CFn<u64>;
+    @c_symbol("core_load_derives") fn load_derives() -> std.ffi.CFn<u64>;
+    @c_symbol("core_snapshot") fn snapshot() -> std.ffi.CFn<u64>;
+    @c_symbol("core_second_load") fn second_load() -> std.ffi.CFn<u64>;
+}
+
+/// Calls `entry` with a newly mapped arena, on a stack that holds a `Sys`.
+fn with_arena(entry: std.ffi.CFn<u64>) needs { std.sys.Host, std.os.Libc, Os, Call, std.Unsafe } {
+    std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+    assert at > 0i64
+    assert Call.enter(std.ffi.CFn.raw(entry), at.to_u64()) == 1u32
+}
+
+const SRAM_BYTES: u32 = 512
+
+/// A load sets the top mode bit of every SPSR, so a saved one has it.
+fn set_spsr_bits(mut c: Cpu) {
+    c.r_fiq[7u64] |= 0x10u32
+    c.r_svc[2u64] |= 0x10u32
+    c.r_abt[2u64] |= 0x10u32
+    c.r_irq[2u64] |= 0x10u32
+    c.r_und[2u64] |= 0x10u32
+}
+
+/// Values in fields that are encoded differently and in each part of the arena the file holds.
+fn set_marks(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    set_spsr_bits(mut c9)
+    set_spsr_bits(mut c7)
+    c9.r[5u64] = 0x1234_5678u32
+    c9.r[15u64] = 0x0200_0008u32
+    c7.r[15u64] = 0x0380_0004u32
+    c7.r_irq[1u64] = 0x0380_0000u32
+    // the largest values the loader takes
+    sys.guest.irq.ime[0u64] = 1u32
+    sys.guest.timers.counter[0u64] = (1u32 << 26u32) - 1u32
+    sys.guest.events.list[EVENT_SPU.to_u64()].param = 0xFFFFu32
+    sys.guest.events.now = (1u64 << 63u64) - 1u64
+    sys.guest.lcd.vcount = 511u32
+    sys.guest.sound.mix_interval = 0x1_FFFFu32
+    sys.guest.sound.channel[0u64].adpcm_index = 88i32
+    sys.guest.lcd.disp_cnt = 0x0001_0100u32      // written by the guest, not in the engine
+    sys.guest.memctl.powcnt1 = 0x000Fu32       // 2D and 3D on, or a load clears the 3D registers
+    // and what the loader derives from them
+    sys.guest.gx.geometry_enabled = true
+    sys.guest.gx.rendering_enabled = true
+    sys.guest.video.engine[0u64].enabled = true
+    sys.guest.sound.mute = true                  // POWCNT2 is 0
+    sys.guest.cart.cart_type = CART_RETAIL
+    sys.guest.cart.sram_length = SRAM_BYTES
+    sys.guest.cart.cart_active = true
+    sys.guest.gx.ram.polygons[4095u64].vertices[9u64] = 12287u16   // an index held as u16
+    sys.guest.gx.ram.render_list[1u64] = 4095u16
+    sys.guest.gx.ram.vertices[12287u64].clipped = true             // a four-byte bool
+    sys.guest.lcd.vcount_written = true                            // a one-byte bool
+    sys.guest.gx.render.alpha_ref = 31u32                          // a byte held in a word
+    sys.guest.gx.fifo.entries[255u64] = 0x0000_AB21_1234_5678u64
+    sys.guest.gx.geometry.pos_stack[31u64][15u64] = -5i32
+    sys.guest.sound.channel[15u64].fifo[7u64] = 9u32
+    ar.b[MAIN_RAM + MAIN_RAM_LEN - 1u64] = 1u8
+    ar.b[VRAM + VRAM_LEN - 1u64] = 2u8
+    ar.b[WIFI_RAM] = 3u8
+    ar.b[SRAM + SRAM_BYTES.to_u64() - 1u64] = 4u8
+}
+
+fn assert_marks(c9: Cpu, c7: Cpu, sys: Sys, ar: Arena) {
+    assert c9.r[5u64] == 0x1234_5678u32
+    assert c7.r_irq[1u64] == 0x0380_0000u32
+    assert sys.guest.cart.cart_type == CART_RETAIL
+    assert sys.guest.cart.sram_length == SRAM_BYTES
+    assert sys.guest.cart.cart_active
+    assert sys.guest.gx.ram.polygons[4095u64].vertices[9u64] == 12287u16
+    assert sys.guest.gx.ram.render_list[1u64] == 4095u16
+    assert sys.guest.gx.ram.vertices[12287u64].clipped
+    assert sys.guest.lcd.vcount_written
+    assert sys.guest.lcd.vcount == 511u32
+    assert sys.guest.lcd.disp_cnt == 0x0001_0100u32
+    assert sys.guest.irq.ime[0u64] == 1u32
+    assert sys.guest.timers.counter[0u64] == (1u32 << 26u32) - 1u32
+    assert sys.guest.events.list[EVENT_SPU.to_u64()].param == 0xFFFFu32
+    assert sys.guest.events.now == (1u64 << 63u64) - 1u64
+    assert sys.guest.sound.mix_interval == 0x1_FFFFu32
+    assert sys.guest.sound.channel[0u64].adpcm_index == 88i32
+    assert sys.guest.video.engine[0u64].enabled && sys.guest.gx.rendering_enabled
+    assert sys.guest.sound.mute
+    assert sys.guest.gx.render.alpha_ref == 31u32
+    assert sys.guest.gx.fifo.entries[255u64] == 0x0000_AB21_1234_5678u64
+    assert sys.guest.gx.geometry.pos_stack[31u64][15u64] == -5i32
+    assert sys.guest.sound.channel[15u64].fifo[7u64] == 9u32
+    assert ar.b[MAIN_RAM + MAIN_RAM_LEN - 1u64] == 1u8
+    assert ar.b[VRAM + VRAM_LEN - 1u64] == 2u8
+    assert ar.b[WIFI_RAM] == 3u8
+    assert ar.b[SRAM + SRAM_BYTES.to_u64() - 1u64] == 4u8
+}
+
+fn load_copy(data: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> str {
+    match load_state(std.slice.to_vec(data), mut c9, mut c7, mut sys, mut ar) {
+        Option.Some(e) => load_error_text(e),
+        Option.None => "",
+    }
+}
+
+fn files_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+@c_fn("core_savestate_round_trip")
+fn round_trip_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    set_marks(mut c9, mut c7, mut sys, mut ar)
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+
+    // another console: nothing marked, and values in what a savestate leaves out
+    c9 = Cpu {}
+    c7 = Cpu { num: ARM7 }
+    sys.guest.cart.cart_type = CART_NONE
+    sys.guest.cart.sram_length = 0u32
+    sys.guest.gx.ram.polygons[4095u64].vertices[9u64] = 0u16
+    sys.guest.gx.ram.render_list[1u64] = 0u16
+    sys.guest.gx.ram.vertices[12287u64].clipped = false
+    ar.b[MAIN_RAM + MAIN_RAM_LEN - 1u64] = 0u8
+    ar.b[VRAM + VRAM_LEN - 1u64] = 0u8
+    ar.b[WIFI_RAM] = 0u8
+    ar.b[SRAM + SRAM_BYTES.to_u64() - 1u64] = 0u8
+    sys.guest.divsqrt.div_numerator[0u64] = 7u32
+    sys.guest.sound.blip.integrator[1u64] = 7i32
+    sys.guest.gx.raster.pixels.color[0u64] = 7u32
+    sys.guest.gx.textures.texels[0u64] = 7u8
+    sys.guest.video.sprites[1u64].count = 7u32
+
+    assert load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
+    assert_marks(c9, c7, sys, ar)
+    assert sys.guest.divsqrt.div_numerator[0u64] == 0u32
+    assert sys.guest.sound.blip.integrator[1u64] == 0i32
+    assert sys.guest.gx.raster.pixels.color[0u64] == 0u32
+    assert sys.guest.gx.textures.texels[0u64] == 0u8
+    assert sys.guest.video.sprites[1u64].count == 0u32
+    assert sys.guest.video.engine[0u64].disp_cnt == 0x0001_0100u32
+    assert sys.guest.lines[0u64].pc == 0x0200_0008u32
+    assert sys.guest.lines[1u64].pc == 0x0380_0004u32
+    let again: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    assert files_equal(again.view_of(), file.view_of())
+    1u32
+}
+
+/// Where the section `tag` starts. 0 when the file has none.
+fn section_at(data: [u8], tag: str) -> u64 {
+    match find_section(data, tag) {
+        Option.Some(at) => at,
+        Option.None => 0u64,
+    }
+}
+
+/// `data` without `data[from..to]`, with the header's length set again.
+fn cut_range(data: [u8], from: u64, to: u64) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len())
+    b.push_bytes(data[0..from])
+    b.push_bytes(data[to..data.len()])
+    b.put_u32_le(8u64, b.len().to_u32())
+    b.into_vec()
+}
+
+/// What loading the console's own state says. The console holds a value a load refuses.
+fn refusal(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> str {
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar)
+}
+
+/// Every value a device or the loop would trap on, one at a time.
+fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    let late: u64 = 1u64 << 63u64
+    let soon: str = " = ${in_hex(late)} is 2^63 or more"
+
+    sys.guest.irq.ime[1u64] = 2u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": IME = 2 is out of range (limit 1)")
+    sys.guest.irq.ime[1u64] = 0u32
+    sys.guest.powcnt2 = 4u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": POWCNT2 = 4 is out of range (limit 3)")
+    sys.guest.powcnt2 = 0u32
+    sys.guest.timers.counter[7u64] = 1u32 << 26u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": Counter = 67108864 is out of range (limit 67108863)")
+    sys.guest.timers.counter[7u64] = 0u32
+    sys.guest.timers.shift[7u64] = 3u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CycleShift = 3 is not 0, 2, 4 or 10")
+    sys.guest.timers.shift[7u64] = 0u32
+    let ids: [u32; 3] = [EVENT_LCD, EVENT_SPU, EVENT_DISPLAY_FIFO]
+    for i in 0u64..3u64 {
+        let id: u64 = ids[i].to_u64()
+        sys.guest.events.list[id].param = 0x1_0000u32
+        assert refusal(mut c9, mut c7, mut sys, mut ar)
+            .ends_with(": event parameter = 65536 is out of range (limit 65535)")
+        sys.guest.events.list[id].param = 0u32
+    }
+
+    sys.guest.events.list[2u64].time = late
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": event time$soon")
+    sys.guest.events.list[2u64].time = 0u64
+    sys.guest.lines[1u64].ts = late
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CPU time$soon")
+    sys.guest.lines[1u64].ts = 0u64
+    sys.guest.lines[0u64].target = late
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CPU target$soon")
+    sys.guest.lines[0u64].target = 0u64
+    sys.guest.events.now = late
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": system time$soon")
+    sys.guest.events.now = 0u64
+    sys.guest.timers.ts[1u64] = late
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": timer time$soon")
+    sys.guest.timers.ts[1u64] = 0u64
+    sys.guest.gx.timestamp = late
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": 3D time$soon")
+    sys.guest.gx.timestamp = 0u64
+
+    sys.guest.lcd.vcount = 512u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": VCOUNT = 512 is out of range (limit 511)")
+    sys.guest.lcd.vcount = 0u32
+    sys.guest.lcd.next_vcount = 512u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": next VCOUNT = 512 is out of range (limit 511)")
+    sys.guest.lcd.next_vcount = 0u32
+
+    sys.guest.sound.channel[15u64].adpcm_index = 89i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ADPCMIndex = 89 is out of range (0 to 88)")
+    sys.guest.sound.channel[15u64].adpcm_index = 0i32
+    sys.guest.sound.channel[15u64].adpcm_index_loop = -1i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ADPCMIndexLoop = -1 is out of range (0 to 88)")
+    sys.guest.sound.channel[15u64].adpcm_index_loop = 0i32
+    sys.guest.sound.channel[15u64].volume_shift = 32u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": VolumeShift = 32 is out of range (limit 31)")
+    sys.guest.sound.channel[15u64].volume_shift = 0u8
+    sys.guest.sound.mix_interval = 0u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": MixInterval = 0 is out of range (1 to 131071)")
+    sys.guest.sound.mix_interval = 0x2_0000u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": MixInterval = 131072 is out of range (1 to 131071)")
+    sys.guest.sound.mix_interval = 1024u32
+
+    sys.guest.cart.interface[1u64].rom_data_pos_cpu = 2u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ROMDataPosCPU = 2 is out of range (limit 1)")
+    sys.guest.cart.interface[1u64].rom_data_pos_cpu = 0u32
+    sys.guest.cart.interface[1u64].rom_data_pos_cart = 2u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ROMDataPosCart = 2 is out of range (limit 1)")
+    sys.guest.cart.interface[1u64].rom_data_pos_cart = 0u32
+    sys.guest.cart.cpu_select = 2u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CPUSelect = 2 is out of range (limit 1)")
+    sys.guest.cart.cpu_select = 0u8
+    sys.guest.cart.cart_type = 0x301u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": cartridge type 0x301 is not supported")
+    sys.guest.cart.cart_type = CART_HOMEBREW
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+    assert sys.guest.cart.cart_type == CART_HOMEBREW
+    sys.guest.cart.cart_type = CART_NONE
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+}
+
+/// The counts and indices the 3D code trusts, for a console with one triangle in use.
+fn assert_polygon_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    sys.guest.gx.ram.polygons[0u64] = render3d.Polygon { num_vertices: 3u32, v_bottom: 2u32 }
+    sys.guest.gx.geometry.num_polygons = 1u32
+    sys.guest.gx.geometry.num_opaque_polygons = 1u32
+    sys.guest.gx.geometry.last_strip_polygon = 0u32
+    sys.guest.gx.geometry.polygon_mode = 1u32
+    sys.guest.gx.geometry.vertex_num_in_poly = 3u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+
+    sys.guest.gx.geometry.polygon_mode = 2u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": VertexNumInPoly = 3 is out of range for triangles (limit 2)")
+    sys.guest.gx.geometry.polygon_mode = 1u32
+    sys.guest.gx.geometry.polygon_mode = 4u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": PolygonMode = 4 is out of range (limit 3)")
+    sys.guest.gx.geometry.polygon_mode = 1u32
+    sys.guest.gx.geometry.vertex_num_in_poly = 4u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": VertexNumInPoly = 4 is out of range (limit 3)")
+    sys.guest.gx.geometry.vertex_num_in_poly = 0u32
+    sys.guest.gx.geometry.exec_param_count = 32u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ExecParamCount = 32 is out of range (limit 31)")
+    sys.guest.gx.geometry.exec_param_count = 0u32
+    sys.guest.gx.geometry.num_polygons = 2049u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": NumPolygons = 2049 is out of range (limit 2048)")
+    sys.guest.gx.geometry.num_polygons = 1u32
+    sys.guest.gx.geometry.num_opaque_polygons = 2u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": NumOpaquePolygons = 2, but 1 of the 1 polygons are opaque")
+    sys.guest.gx.geometry.num_opaque_polygons = 1u32
+    sys.guest.gx.ram.polygons[0u64].translucent = true
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": NumOpaquePolygons = 1, but 0 of the 1 polygons are opaque")
+    sys.guest.gx.ram.polygons[0u64].translucent = false
+    sys.guest.gx.ram.polygons[0u64].v_top = 3u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0: VTop = 3 is out of range (limit 2)")
+    sys.guest.gx.ram.polygons[0u64].v_top = 0u32
+    sys.guest.gx.ram.polygons[0u64].v_bottom = 9u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0: VBottom = 9 is out of range (limit 2)")
+    sys.guest.gx.ram.polygons[0u64].v_bottom = 2u32
+    sys.guest.gx.ram.polygons[0u64].vertices[2u64] = geometry.NO_INDEX
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0 is in use and vertex 2 of 3 is missing")
+    sys.guest.gx.ram.polygons[0u64].vertices[2u64] = 0u16
+    sys.guest.gx.geometry.last_strip_polygon = 7u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": polygon 7 is in use and has no vertices")
+    sys.guest.gx.geometry.last_strip_polygon = geometry.NO_POLYGON
+    sys.guest.gx.ram.render_count = 2u32
+    sys.guest.gx.ram.render_list[0u64] = 0u16
+    sys.guest.gx.ram.render_list[1u64] = 4095u16
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": polygon 4095 is in use and has no vertices")
+    sys.guest.gx.ram.render_list[1u64] = geometry.NO_INDEX
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": RenderPolygonRAM[1] of 2 is missing")
+    // the second bank is the one in use
+    sys.guest.gx.ram.render_count = 0u32
+    sys.guest.gx.geometry.cur_ram_bank = 1u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": polygon 2048 is in use and has no vertices")
+    sys.guest.gx.geometry = geometry.Geometry {}
+}
+
+fn with_word(data: [u8], at: u64, value: u32) -> Vec<u8> {
+    let v: Vec<u8> = std.slice.to_vec(data)
+    std.bytes.store_u32_le_slice(mut v, at, value)
+    v
+}
+
+@c_fn("core_savestate_refusals")
+fn refusals_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    assert_range_refusals(mut c9, mut c7, mut sys, mut ar)
+    assert_polygon_refusals(mut c9, mut c7, mut sys, mut ar)
+    let good: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    set_marks(mut c9, mut c7, mut sys, mut ar)
+
+    let arm9: u64 = section_at(good.view_of(), "ARM9")
+    let dma3: u64 = section_at(good.view_of(), "DMA3")
+    let dma4: u64 = section_at(good.view_of(), "DMA4")
+    let fifo_read_pos: u64 = section_at(good.view_of(), "NDSG") + 16u64 + 0x101_803Eu64
+
+    let magic: Vec<u8> = with_word(good.view_of(), 0u64, 0x4E4C_4558u32)
+    assert load_copy(magic.view_of(), mut c9, mut c7, mut sys, mut ar)
+        == "savestate: header at 0x0: bad magic 58 45 4C 4E, expected \"MELN\""
+    let longer: Vec<u8> = with_word(good.view_of(), arm9 + 4u64, 189u32)
+    assert load_copy(longer.view_of(), mut c9, mut c7, mut sys, mut ar)
+        == "savestate: ARM9 at ${in_hex(arm9 + 4u64)}: section ARM9 has length 189, expected 188"
+    let gone: Vec<u8> = cut_range(good.view_of(), dma3, dma4)
+    assert load_copy(gone.view_of(), mut c9, mut c7, mut sys, mut ar)
+        == "savestate: DMA3 at ${in_hex(dma3)}: section DMA3 is missing; got \"DMA4\""
+    let index: Vec<u8> = with_word(good.view_of(), fifo_read_pos, 99u32)
+    assert load_copy(index.view_of(), mut c9, mut c7, mut sys, mut ar)
+        == "savestate: NDSG at ${in_hex(fifo_read_pos)}: IPCFIFO ReadPos = 99 is out of range (limit 15)"
+    // the last section is cut, so everything before it has been checked
+    let short: Vec<u8> = cut_range(good.view_of(), good.len() - 1u64, good.len())
+    assert load_copy(short.view_of(), mut c9, mut c7, mut sys, mut ar).contains("truncated")
+
+    // a refused file changes nothing
+    assert_marks(c9, c7, sys, ar)
+    1u32
+}
+
+/// What a load works out from the registers it read, and what it resets. No savestate field
+/// holds these, so a round trip does not show them.
+@c_fn("core_load_derives")
+fn derives_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu { cpsr: 0u32 }                     // no mode: a load makes it user mode
+    let c7: Cpu = Cpu { num: ARM7, cpsr: FLAG_T | 0x1Fu32 }
+    c9.r[15u64] = 0x0200_0008u32
+    c7.r[15u64] = 0x0380_0004u32
+    sys.guest.lines[0u64].halted = 0x102u32
+    sys.guest.exmemcnt0 = 0x0010u32                      // slot 2: 10 cycles, then 4
+    sys.guest.memctl.powcnt1 = 0x8208u32                 // engine B, geometry, screens swapped
+    sys.guest.powcnt2 = 1u32
+    sys.guest.sound.mute = true                          // in the file, against POWCNT2
+    sys.guest.cart.cart_active = true
+    sys.guest.cart.key1_buf[1041u64] = 7u32
+    sys.guest.gx.ram.vertices[1u64].position[3u64] = 1i32
+    for i in 0u64..3u64 {
+        sys.guest.gx.ram.polygons[i] = render3d.Polygon { vertices: [1u16; 10], num_vertices: 3u32 }
+    }
+    sys.guest.gx.ram.polygons[0u64].y_bottom = 192i32
+    sys.guest.gx.ram.polygons[1u64].y_bottom = 193i32
+    sys.guest.gx.ram.polygons[2u64].vertices[2u64] = 0u16   // this vertex has w 0
+    sys.host.hooks[0u64].skip_count = 5u64
+    sys.host.hooks[1u64].skip_count = 5u64
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    assert load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
+
+    assert c9.cpsr == 0x10u32 && c9.user_map
+    for spsr in [c9.r_fiq[7u64], c9.r_svc[2u64], c9.r_abt[2u64], c9.r_irq[2u64], c9.r_und[2u64]] {
+        assert spsr & 0x10u32 != 0u32
+    }
+    assert c9.region_code_cycles == 18i32                // main RAM, not cached
+    assert c7.code_region == 3u32 && sys.guest.code7_thumb
+    assert sys.guest.lines[0u64].halted == 2u32
+    assert ar.b[TIMES9 + 0x8000u64 * 4u64 + 1u64] == 26u8
+    assert !sys.guest.swram9.mapped && sys.guest.swram7.mapped && sys.guest.swram7.mask == 0x7FFFu32
+    assert !sys.guest.video.engine[0u64].enabled && sys.guest.video.engine[1u64].enabled
+    assert sys.guest.video.screen_swap && !sys.guest.sound.mute
+    assert sys.guest.gx.geometry_enabled && !sys.guest.gx.rendering_enabled
+    assert sys.guest.gx.render.clear_attr1 == 0x3F00_0000u32
+    assert sys.guest.gx.render.clear_attr2 == 0x0000_7FFFu32
+    assert sys.guest.gx.geometry.clip_matrix_dirty
+    assert !sys.guest.gx.ram.polygons[0u64].degenerate
+    assert sys.guest.gx.ram.polygons[1u64].degenerate
+    assert sys.guest.gx.ram.polygons[2u64].degenerate
+    assert !sys.guest.cart.cart_active                   // there is no cartridge
+    assert sys.guest.cart.key1_buf[1041u64] == 7u32
+    assert sys.guest.wifi.ap.seqno == 0x0120
+    for i in 0u64..2u64 { assert sys.host.hooks[i].skip_count == 0xFFFF_FFFF_FFFF_FFFFu64 }
+    1u32
+}
+
+/// A `Snapshot` on the heap: it does not fit a frame next to a `Sys`.
+fn one_snapshot() -> Vec<Snapshot> {
+    let v: Vec<Snapshot> = Vec.new()
+    v.push(Snapshot {})
+    v
+}
+
+@c_fn("core_snapshot")
+fn snapshot_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    set_marks(mut c9, mut c7, mut sys, mut ar)
+    sys.guest.spi.flash.image_len = 0x2_0000u32
+    ar.b[FIRMWARE + 0x1_FFFFu64] = 5u8
+    sys.guest.cp15.dtcm_setting = 0x0300_000Au32
+    sys.guest.cp15.control = 0x0005_2079u32     // protection unit and TCMs on
+    sys.guest.cp15.itcm_setting = 0x0000_0020u32
+    rederive(mut c9, mut sys, mut ar)
+    assert sys.derived.dtcm_base == 0x0300_0000u32 && sys.derived.itcm_size == 0x200_0000u32
+    // history no register holds: a region painted and then turned off stays painted, and
+    // the flat views remember what was written
+    sys.guest.cp15.pu_data_rw = 0x0000_0003u32
+    sys.guest.cp15.pu_region[0u64] = 0x0200_002Bu32     // 4 MiB of main RAM
+    update_pu_region(mut sys, mut ar, 0u32)
+    sys.guest.cp15.pu_region[0u64] = 0u32
+    update_pu_region(mut sys, mut ar, 0u32)
+    let page: u64 = PU_USER + 0x2000u64
+    assert ar.b[page] == 3u8
+    sys.guest.vram.dirty[35u64] = 1u64
+    sys.guest.vram.seen[85u64] = 5u16
+    let kept: Vec<Snapshot> = one_snapshot()
+    take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+
+    c9.r[5u64] = 0u32
+    c7.r_irq[1u64] = 0u32
+    sys.guest.gx.ram.vertices[12287u64].clipped = false
+    sys.guest.cp15.dtcm_setting = 0x0400_000Au32
+    sys.guest.cp15.itcm_setting = 0u32
+    sys.host.hooks[0u64].skip_count = 5u64
+    sys.host.hooks[1u64].skip_count = 5u64
+    ar.b[MAIN_RAM + MAIN_RAM_LEN - 1u64] = 0u8
+    ar.b[VRAM + VRAM_LEN - 1u64] = 0u8
+    ar.b[WIFI_RAM] = 0u8
+    ar.b[SRAM + SRAM_BYTES.to_u64() - 1u64] = 0u8
+    ar.b[FIRMWARE + 0x1_FFFFu64] = 0u8
+    update_pu_regions(mut sys, mut ar, true)
+    assert ar.b[page] == 0u8
+    sys.guest.vram = Vram {}
+    rederive(mut c9, mut sys, mut ar)
+
+    restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
+    assert_marks(c9, c7, sys, ar)
+    assert ar.b[FIRMWARE + 0x1_FFFFu64] == 5u8
+    assert sys.derived.dtcm_base == 0x0300_0000u32 && sys.derived.itcm_size == 0x200_0000u32
+    for i in 0u64..2u64 { assert sys.host.hooks[i].skip_count == 0xFFFF_FFFF_FFFF_FFFFu64 }
+    assert ar.b[page] == 3u8
+    assert sys.guest.vram.dirty[35u64] == 1u64
+    assert sys.guest.vram.seen[85u64] == 5u16
+    1u32
+}
+
+/// A state with the ARM9 in main RAM, under a protection unit set up by `control`. Region 0
+/// covers main RAM, cacheable for code and data.
+fn protected_state(control: u32, mut ar: Arena) -> Vec<u8> {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    c9.r[15u64] = 0x0200_0008u32
+    sys.guest.cp15.control = control
+    sys.guest.cp15.pu_region[0u64] = 0x0200_002Bu32
+    sys.guest.cp15.pu_code_cacheable = 1u32
+    sys.guest.cp15.pu_data_cacheable = 1u32
+    sys.guest.cp15.pu_code_rw = 3u32
+    sys.guest.cp15.pu_data_rw = 3u32
+    save_state(mut c9, mut c7, mut sys, mut ar)
+}
+
+fn same_cpu(a: Cpu, b: Cpu) -> bool {
+    if a.num != b.num || a.ts != b.ts || a.target != b.target || a.halted != b.halted { return false }
+    if a.irq != b.irq || a.kicked != b.kicked || a.saved != b.saved || a.cycles != b.cycles { return false }
+    for i in 0u64..16u64 { if a.r[i] != b.r[i] { return false } }
+    for i in 0u64..8u64 { if a.r_fiq[i] != b.r_fiq[i] { return false } }
+    for i in 0u64..3u64 {
+        if a.r_svc[i] != b.r_svc[i] || a.r_abt[i] != b.r_abt[i] { return false }
+        if a.r_irq[i] != b.r_irq[i] || a.r_und[i] != b.r_und[i] { return false }
+    }
+    if a.cpsr != b.cpsr || a.cur != b.cur || a.next0 != b.next0 || a.next1 != b.next1 { return false }
+    if a.exc_base != b.exc_base || a.code_region != b.code_region { return false }
+    if a.code_cycles != b.code_cycles || a.data_region != b.data_region { return false }
+    if a.data_cycles != b.data_cycles || a.region_code_cycles != b.region_code_cycles { return false }
+    if a.code_kind != b.code_kind || a.code_base != b.code_base || a.code_mask != b.code_mask { return false }
+    a.user_map == b.user_map && a.tag == b.tag && a.win_lo == b.win_lo
+        && a.cc_seq == b.cc_seq && a.cc_line == b.cc_line
+}
+
+fn assert_same_derived(a: Derived, b: Derived) {
+    assert a.itcm_size == b.itcm_size && a.dtcm_base == b.dtcm_base && a.dtcm_mask == b.dtcm_mask
+    assert a.code7_n == b.code7_n && a.code7_s == b.code7_s && a.exec_ok == b.exec_ok
+    for i in 0u64..1024u64 {
+        assert a.tlb9r[i] == b.tlb9r[i] && a.tlb9w[i] == b.tlb9w[i]
+        assert a.tlb7r[i] == b.tlb7r[i] && a.tlb7w[i] == b.tlb7w[i]
+    }
+}
+
+/// What a load into a new console left, to hold a later load against.
+struct Loaded {
+    c9: Cpu,
+    c7: Cpu,
+    derived: Derived,
+    maps: u64,
+    saved: Vec<u8>,
+}
+
+/// Loads `file` and holds everything the load set against `new`.
+fn assert_loads_as(new: Loaded, file: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    assert load_copy(file, mut c9, mut c7, mut sys, mut ar) == ""
+    assert same_cpu(c9, new.c9) && same_cpu(c7, new.c7)
+    assert_same_derived(sys.derived, new.derived)
+    assert pu_hash(ar) == new.maps
+    let saved: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    assert files_equal(saved.view_of(), new.saved.view_of())
+}
+
+fn copy_derived(d: Derived) -> Derived {
+    Derived {
+        itcm_size: d.itcm_size, dtcm_base: d.dtcm_base, dtcm_mask: d.dtcm_mask,
+        code7_n: d.code7_n, code7_s: d.code7_s, exec_ok: d.exec_ok,
+        tlb9r: d.tlb9r, tlb9w: d.tlb9w, tlb7r: d.tlb7r, tlb7w: d.tlb7w,
+    }
+}
+
+/// Runs the ARM9 for a while: the pipeline, cycle counts and translation cache move on.
+fn run_on(mut c9: Cpu, mut sys: Sys, mut ar: Arena) {
+    sys.guest.lines[0u64].target = sys.guest.lines[0u64].ts + 1000u64
+    let before: u32 = c9.r[15u64]
+    let _: Stop = run_cpu(mut c9, mut sys, mut ar)
+    assert c9.r[15u64] != before
+}
+
+@c_fn("core_second_load")
+fn second_load_entry(mut ar: Arena) -> u32 {
+    let cached: Vec<u8> = protected_state(0x307Du32, mut ar)   // protection unit, both caches
+    let off: Vec<u8> = protected_state(0x2078u32, mut ar)
+    // nothing has written the arena yet: the first load is that of a new process
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    assert load_copy(cached.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
+    let new: Loaded = Loaded {
+        c9, c7, derived: copy_derived(sys.derived), maps: pu_hash(ar),
+        saved: save_state(mut c9, mut c7, mut sys, mut ar),
+    }
+    run_on(mut c9, mut sys, mut ar)
+    assert_loads_as(new, cached.view_of(), mut c9, mut c7, mut sys, mut ar)
+    assert load_copy(off.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
+    assert pu_hash(ar) != new.maps
+    run_on(mut c9, mut sys, mut ar)
+    assert_loads_as(new, cached.view_of(), mut c9, mut c7, mut sys, mut ar)
+    1u32
+}
+
+test "a load gives back what was saved and resets what a savestate leaves out" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, SavestateTest, Call } { with_arena(SavestateTest.round_trip()) }
+    }
+}
+
+test "a refused savestate is named by section, offset and reason, and changes nothing" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, SavestateTest, Call } { with_arena(SavestateTest.refusals()) }
+    }
+}
+
+test "a load sets what follows from the registers and resets what no file holds" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, SavestateTest, Call } { with_arena(SavestateTest.load_derives()) }
+    }
+}
+
+test "a snapshot restores the CPUs, the devices, the memory and what derives from them" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, SavestateTest, Call } { with_arena(SavestateTest.snapshot()) }
+    }
+}
+
+test "a load into a used console matches a load into a new one" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, SavestateTest, Call } { with_arena(SavestateTest.second_load()) }
+    }
+}

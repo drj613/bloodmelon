@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Wifi::DoSavestate). Copyright 2016-2026 melonDS team.
+
+/// The unit's section of a reference savestate, "WIFI": one walk over its fields
+/// for loading and storing. It holds neither the channel tables, which come from
+/// the firmware at reset, nor the access point, nor the host's queues.
+namespace nds;
+
+/// Bytes of the section after its header.
+pub const WIFI_STATE_LEN: u64 = 0x2000 + 0x1000 + 8 + 2 + 4 + 0x200 + 1 + 0x100 + 4 + 8 + 8 + 4 + 4 + 8
+    + 6 * 18 + 0x2000 + 0x800 + 3 * 4 + 3 * 4 + 4 + 2 * 2 + 15 * 1024 + 2 + 4 + 2 * 4 + 2 * 8
+
+struct WifiState {
+    at: u64,
+    load: bool,
+}
+
+fn WifiState.bytes(mut w: WifiState, mut file: [u8], mut field: [u8]) {
+    for i in 0u64..field.len() {
+        if w.load { field[i] = file[w.at + i] } else { file[w.at + i] = field[i] }
+    }
+    w.at += field.len()
+}
+
+fn WifiState.u8(mut w: WifiState, mut file: [u8], mut v: u8) {
+    if w.load { v = file[w.at] } else { file[w.at] = v }
+    w.at += 1
+}
+
+fn WifiState.u16(mut w: WifiState, mut file: [u8], mut v: u16) {
+    if w.load { v = std.bytes.load_u16_le(file, w.at) } else { std.bytes.store_u16_le_slice(mut file, w.at, v) }
+    w.at += 2
+}
+
+fn WifiState.u32(mut w: WifiState, mut file: [u8], mut v: u32) {
+    if w.load { v = std.bytes.load_u32_le(file, w.at) } else { std.bytes.store_u32_le_slice(mut file, w.at, v) }
+    w.at += 4
+}
+
+fn WifiState.i32(mut w: WifiState, mut file: [u8], mut v: i32) {
+    if w.load {
+        v = std.bytes.load_u32_le(file, w.at).to_i32()
+    } else {
+        std.bytes.store_u32_le_slice(mut file, w.at, v.to_u32())
+    }
+    w.at += 4
+}
+
+fn WifiState.u64(mut w: WifiState, mut file: [u8], mut v: u64) {
+    if w.load { v = std.bytes.load_u64_le(file, w.at) } else { std.bytes.store_u64_le_slice(mut file, w.at, v) }
+    w.at += 8
+}
+
+fn WifiState.flag(mut w: WifiState, mut file: [u8], mut v: bool) {
+    let word: u32 = if v { 1u32 } else { 0u32 }
+    w.u32(mut file, mut word)
+    if w.load { v = word != 0 }
+}
+
+/// Loads (`load`) or stores the unit's section, whose data starts at `at` and is
+/// `WIFI_STATE_LEN` bytes. The power the loaded POWCNT2 gives the unit is not applied here.
+pub fn wifi_state(mut sys: Sys, mut ar: Arena, mut file: [u8], at: u64, load: bool) {
+    let w: WifiState = WifiState { at: at, load: load }
+    w.bytes(mut file, mut ar.b[WIFI_RAM..WIFI_RAM + WIFI_RAM_LEN])
+    for i in 0u64..2048u64 { w.u16(mut file, mut sys.guest.wifi.io[i]) }
+    w.flag(mut file, mut sys.guest.wifi.enabled)
+    w.flag(mut file, mut sys.guest.wifi.powered)
+    w.u16(mut file, mut sys.guest.wifi.random)
+    w.i32(mut file, mut sys.guest.wifi.timer_error)
+    w.bytes(mut file, mut sys.guest.wifi.bb_regs)
+    w.bytes(mut file, mut sys.guest.wifi.bb_read_only)
+    w.u8(mut file, mut sys.guest.wifi.rf_version)
+    for i in 0u64..64u64 { w.u32(mut file, mut sys.guest.wifi.rf_regs[i]) }
+    w.u32(mut file, mut sys.guest.wifi.channel)
+    w.u64(mut file, mut sys.guest.wifi.us_counter)
+    w.u64(mut file, mut sys.guest.wifi.us_compare)
+    w.flag(mut file, mut sys.guest.wifi.block_beacon_irq)
+    w.u32(mut file, mut sys.guest.wifi.cmd_counter)
+    w.u64(mut file, mut sys.guest.wifi.us_timestamp)
+    for n in 0u64..6u64 {
+        w.flag(mut file, mut sys.guest.wifi.tx[n].valid)
+        w.u16(mut file, mut sys.guest.wifi.tx[n].addr)
+        w.u16(mut file, mut sys.guest.wifi.tx[n].length)
+        w.u8(mut file, mut sys.guest.wifi.tx[n].rate)
+        w.u8(mut file, mut sys.guest.wifi.tx[n].phase)
+        w.i32(mut file, mut sys.guest.wifi.tx[n].phase_time)
+        w.u32(mut file, mut sys.guest.wifi.tx[n].halfword_time_mask)
+    }
+    w.bytes(mut file, mut sys.guest.wifi.tx_buffer)
+    w.bytes(mut file, mut sys.guest.wifi.rx_buffer)
+    w.u32(mut file, mut sys.guest.wifi.rx_buffer_ptr)
+    w.i32(mut file, mut sys.guest.wifi.rx_time)
+    w.u32(mut file, mut sys.guest.wifi.rx_halfword_time_mask)
+    w.u32(mut file, mut sys.guest.wifi.com_status)
+    w.u32(mut file, mut sys.guest.wifi.tx_cur_slot)
+    w.u32(mut file, mut sys.guest.wifi.rx_counter)
+    w.i32(mut file, mut sys.guest.wifi.mp_reply_timer)
+    w.u16(mut file, mut sys.guest.wifi.mp_client_mask)
+    w.u16(mut file, mut sys.guest.wifi.mp_client_fail)
+    w.bytes(mut file, mut sys.guest.wifi.mp_client_replies)
+    w.u16(mut file, mut sys.guest.wifi.mp_last_seqno)
+    w.i32(mut file, mut sys.guest.wifi.us_until_power_on)
+    w.flag(mut file, mut sys.guest.wifi.is_mp)
+    w.flag(mut file, mut sys.guest.wifi.is_mp_client)
+    w.u64(mut file, mut sys.guest.wifi.next_sync)
+    w.u64(mut file, mut sys.guest.wifi.rx_timestamp)
+    assert w.at == at + WIFI_STATE_LEN
+}

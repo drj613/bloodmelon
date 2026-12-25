@@ -11,43 +11,24 @@ extern service TestEntry {
     @c_symbol("core_hooks_test") fn enter() -> std.ffi.CFn<u64>;
 }
 
-fn put32(mut d: Vec<u8>, at: u64, value: u32) {
-    for i in 0u64..4u64 { d[at + i] = (value >> (i.to_u32() * 8u32)).to_u8() }
-}
-
-/// Appends a section of `len` zero bytes and returns where its body starts.
-fn add_section(mut d: Vec<u8>, tag: u32, len: u64) -> u64 {
-    let at: u64 = d.len()
-    for _ in 0u64..16u64 + len { d.push(0u8) }
-    put32(mut d, at, tag)
-    put32(mut d, at + 4u64, (16u64 + len).to_u32())
-    at + 16u64
-}
-
 /// A savestate with the ARM9 about to run the first of two `add` instructions at `HOOKED`.
-fn state() -> Vec<u8> {
-    let d: Vec<u8> = Vec.with_capacity(0x102_4800u64)
-    for _ in 0u64..16u64 { d.push(0u8) }
-    put32(mut d, 0u64, 0x4E4C_454Du32)
-    put32(mut d, 4u64, 14u32)
-    let console: u64 = add_section(mut d, 0x4753_444Eu32, 0x101_833Bu64)
-    put32(mut d, console + 4u64, ADD_R0)          // main RAM
-    put32(mut d, console + 8u64, ADD_R0)
-    let arm9: u64 = add_section(mut d, 0x394D_5241u32, 172u64)
-    put32(mut d, arm9 + 8u64 + 15u64 * 4u64, HOOKED + 4u32)
-    put32(mut d, arm9 + 160u64, ADD_R0)           // the two fetched instructions
-    put32(mut d, arm9 + 164u64, ADD_R0)
-    let _: u64 = add_section(mut d, 0x3531_5043u32, 0xC040u64)
-    let arm7: u64 = add_section(mut d, 0x374D_5241u32, 172u64)
-    put32(mut d, arm7 + 8u64 + 15u64 * 4u64, 0x0238_0004u32)
-    let gpu: u64 = add_section(mut d, 0x4755_5047u32, 572u64)
-    put32(mut d, gpu + 4u64, 1u32 | (50u32 << 8u32))  // VCOUNT written, to take effect: 50
-    let _: u64 = add_section(mut d, 0x4132_5047u32, 4u64)
-    d
+fn state(mut sys: Sys, mut ar: Arena) -> Vec<u8> {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    c9.r[15u64] = HOOKED + 4u32
+    c9.next0 = ADD_R0                               // the two fetched instructions
+    c9.next1 = ADD_R0
+    c7.r[15u64] = 0x0238_0004u32
+    sys.guest.lcd.vcount_written = true             // VCOUNT written, to take effect: 50
+    sys.guest.lcd.next_vcount = 50u32
+    let at: u64 = MAIN_RAM + (HOOKED - 0x0200_0000u32).to_u64()
+    std.bytes.store_u32_le_slice(mut ar.b, at, ADD_R0)
+    std.bytes.store_u32_le_slice(mut ar.b, at + 4u64, ADD_R0)
+    save_state(mut c9, mut c7, mut sys, mut ar)
 }
 
 fn load_and_grant(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
-    assert load_state(d, mut c9, mut c7, mut sys, mut ar).is_none()
+    assert load_state(std.slice.to_vec(d), mut c9, mut c7, mut sys, mut ar).is_none()
     sys.guest.lines[0u64].target = sys.guest.lines[0u64].ts + 1000u64
 }
 
@@ -61,10 +42,12 @@ fn stops_at_hook(mut c9: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
 /// The first fetch after a load reads ITCM when the state's ITCM covers the PC, though the
 /// console was set up with a smaller one.
 fn fetches_from_loaded_itcm(mut d: Vec<u8>, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
-    let cp15: u64 = section(d.view_of(), 0x3531_5043u32, CP15_LEN)
-    put32(mut d, cp15, 0x4_0078u32)               // ITCM on
-    put32(mut d, cp15 + 8u64, 0x22u32)            // 64 MiB of it
-    put32(mut d, cp15 + 12u64 + 8u64, 0xE280_0010u32)
+    let Option.Some(header) = find_section(d.view_of(), "CP15") else { return false }
+    let cp15: u64 = header + 16u64
+    let end: u64 = d.len()
+    std.bytes.store_u32_le_slice(mut d[0u64..end], cp15, 0x4_0078u32)          // ITCM on
+    std.bytes.store_u32_le_slice(mut d[0u64..end], cp15 + 8u64, 0x22u32)       // 64 MiB of it
+    std.bytes.store_u32_le_slice(mut d[0u64..end], cp15 + 12u64 + 8u64, 0xE280_0010u32)
     load_and_grant(d.view_of(), mut c9, mut c7, mut sys, mut ar)
     fetch9(mut c9, mut sys, mut ar, HOOKED + 8u32) == 0xE280_0010u32
 }
@@ -97,8 +80,8 @@ fn postflg_follows_the_pc(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut a
 
 @c_fn("core_hooks_test")
 fn hooks_test(mut ar: Arena) -> u32 {
-    let d: Vec<u8> = state()
     let sys: Sys = Sys.new()
+    let d: Vec<u8> = state(mut sys, mut ar)
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
     load_and_grant(d.view_of(), mut c9, mut c7, mut sys, mut ar)
@@ -118,6 +101,8 @@ fn hooks_test(mut ar: Arena) -> u32 {
 }
 
 test "setting the PC and loading a state" {
+    // a dev build builds `Sys` through temporaries that pass the default 8 MiB stack
+    provide { std.os.Libc } { std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64) }
     provide { std.Unsafe } {
         provide { std.sys.Host, Os, TestEntry, Call } {
             let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)

@@ -20,6 +20,7 @@ const STAT_VMATCH: u32 = 4
 /// DISPSTAT's bits that a write cannot change.
 const STAT_FIXED: u32 = 0x47
 
+@derive(Copy)
 pub struct Lcd {
     total_scanlines: u32 = 0,   // `TotalScanlines`: nonzero ends the frame
     vcount: u32 = 0,

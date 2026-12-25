@@ -5,6 +5,7 @@
 /// POWCNT1, POWCNT2 and BIOSPROT.
 namespace nds;
 
+@derive(Copy)
 pub struct MemCtl {
     powcnt1: u32 = 0,      // `PowerControl9`
     postflg9: u32 = 0,

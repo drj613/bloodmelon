@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The event list and the timers of the `NDSG` section, and the frame counters that only a
+/// savestate uses.
+namespace nds;
+
+/// Event slots in the file. The ids from `EVENTS` up are the DSi's.
+const FILE_EVENT_SLOTS: u64 = 25
+
+/// What the reference's frame loop counts and this one does not use.
+@derive(Copy)
+pub struct FrameCounters {
+    last_sys_clock_cycles: u64 = 0,
+    frame_start_timestamp: u64 = 0,
+    num_lag_frames: u32 = 0,
+    lag_frame_flag: bool = false,
+    running_game: bool = false,
+}
+
+fn walk_events(mut c: Codec, mut e: Events) {
+    for i in 0u64..EVENTS.to_u64() {
+        c.time("event time", mut e.list[i].time)
+        // no device has more than three handlers
+        c.u32_max("FuncID", mut e.list[i].func, 2u32)
+        // the LCD keeps its parameter as a line, the sound unit as ticks to mix
+        let id: u32 = i.to_u32()
+        if id == EVENT_LCD || id == EVENT_SPU || id == EVENT_DISPLAY_FIFO {
+            c.u32_max("event parameter", mut e.list[i].param, 0xFFFFu32)
+        } else {
+            c.u32(mut e.list[i].param)
+        }
+    }
+    // a slot is four words
+    for _ in EVENTS.to_u64() * 4u64..FILE_EVENT_SLOTS * 4u64 { c.dsi_zero("SchedList of a DSi event") }
+    c.u32_max("SchedListMask", mut e.mask, (1u32 << EVENTS) - 1u32)
+}
+
+/// One of the four prescalers, as a shift of the counter.
+fn walk_timer_shift(mut c: Codec, mut v: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(v)
+    if c.mode == .Check && x != 0u32 && x != 2u32 && x != 4u32 && x != 10u32 {
+        c.fail_at(at, "CycleShift = $x is not 0, 2, 4 or 10")
+    }
+    if c.mode == .Load { v = x }
+}
+
+fn walk_timers(mut c: Codec, mut t: Timers) {
+    for i in 0u64..8u64 {
+        c.half_in_u32(mut t.reload[i])
+        c.half_in_u32(mut t.cnt[i])
+        c.u32_max("Counter", mut t.counter[i], (1u32 << 26u32) - 1u32)
+        walk_timer_shift(mut c, mut t.shift[i])
+    }
+    for n in 0u64..2u64 { c.byte_in_u32(mut t.check[n]) }
+    for n in 0u64..2u64 { c.time("timer time", mut t.ts[n]) }
+}

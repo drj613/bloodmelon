@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (RTC.h, RTC.cpp). Copyright 2016-2026 melonDS team.
+
+/// The clock unit's state and the `RTC.` section.
+namespace nds;
+
+@derive(Copy)
+pub struct Rtc {
+    io: u16 = 0,
+    input: u8 = 0,
+    input_bit: u32 = 0,
+    input_pos: u32 = 0,
+    output: [u8; 8] = [0u8; 8],
+    output_bit: u32 = 0,
+    output_pos: u32 = 0,
+    cur_cmd: u8 = 0,
+    // melonDS `RTC::StateData`, saved as its bytes. At power on the date is
+    // 2000-01-01 and status 1 says power was lost, in 24 hour mode.
+    status_reg1: u8 = 0x82,
+    status_reg2: u8 = 0,
+    date_time: [u8; 7] = [0u8, 1, 1, 0, 0, 0, 0],   // BCD: y m d weekday h m s
+    alarm1: [u8; 3] = [0u8; 3],
+    alarm2: [u8; 3] = [0u8; 3],
+    clock_adjust: u8 = 0,
+    free_reg: u8 = 0,
+    irq_flag: u8 = 0,
+    padding: [u8; 2] = [0u8; 2],   // of the reference's struct
+    minute_count: u32 = 0,
+    fout1: u8 = 0,
+    fout2: u8 = 0,
+    alarm_date1: [u8; 3] = [0u8; 3],
+    alarm_date2: [u8; 3] = [0u8; 3],
+    timer_error: i32 = 0,
+    clock_count: u32 = 0,
+}
+
+fn walk_rtc(mut c: Codec, mut r: Rtc) {
+    c.u16(mut r.io)
+    c.u8(mut r.input)
+    c.u32(mut r.input_bit)
+    c.u32(mut r.input_pos)
+    c.u8s(mut r.output)
+    c.u32(mut r.output_bit)
+    c.u32(mut r.output_pos)
+    c.u8(mut r.cur_cmd)
+    c.u8(mut r.status_reg1)
+    c.u8(mut r.status_reg2)
+    c.u8s(mut r.date_time)
+    c.u8s(mut r.alarm1)
+    c.u8s(mut r.alarm2)
+    c.u8(mut r.clock_adjust)
+    c.u8(mut r.free_reg)
+    c.u8(mut r.irq_flag)
+    c.u8s(mut r.padding)
+    c.u32(mut r.minute_count)
+    c.u8(mut r.fout1)
+    c.u8(mut r.fout2)
+    c.u8s(mut r.alarm_date1)
+    c.u8s(mut r.alarm_date2)
+    c.i32(mut r.timer_error)
+    c.u32(mut r.clock_count)
+}

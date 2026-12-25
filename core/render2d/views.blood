@@ -82,6 +82,7 @@ impl Vram for VramB {
 
 /// One line of sprites, rendered a scanline ahead of the line that shows it.
 /// Not part of a savestate. It persists while the engine is off.
+@derive(Copy)
 pub struct SpriteLine {
     /// melonDS `OBJLine`: a colour or palette index and the pixel's flags.
     pub pixels: [u32; 256] = [0u32; 256],

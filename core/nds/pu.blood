@@ -32,6 +32,7 @@ pub fn pu_bits(c: Cpu, ar: Arena, addr: u32) -> u8 {
 /// Run `i` starts at page `at[i]` and ends where the next starts. Its value is the user
 /// byte << 8 | the privileged one. There are at most 17 runs: a clear leaves one, and after
 /// it only the eight current regions are painted. A run being painted over adds up to two.
+@derive(Copy)
 pub struct Runs {
     n: u32 = 1,
     at: [u32; 40] = [0u32; 40],

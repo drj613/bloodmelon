@@ -21,12 +21,14 @@ const PIXEL_MASK: u64 = 131071
 /// Colour, depth and attribute buffers, both layers. Screen pixel `x`, `y` is at
 /// `FIRST_PIXEL + y * STRIDE + x`. A colour is r, g and b (6 bits) in bytes 0 to 2 and
 /// alpha (5 bits) in byte 3.
+@derive(Copy)
 pub struct Pixels {
     pub color: [u32; 131072] = [0u32; 131072],
     pub depth: [u32; 131072] = [0u32; 131072],
     pub attr: [u32; 131072] = [0u32; 131072],
 }
 
+@derive(Copy)
 pub struct Raster {
     pub pixels: Pixels = Pixels {},
     shadows: Shadows = Shadows {},
