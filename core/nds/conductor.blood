@@ -22,6 +22,8 @@ pub const STOP_GX_STALL: u32 = 0x8000_0000
 pub const ERROR_BAD_VECTOR: u32 = 1
 pub const ERROR_GBA_MODE: u32 = 2
 pub const ERROR_STREAM: u32 = 3
+/// Added to the TAG_* of a part that is not written and was called with the stream off.
+pub const ERROR_UNWRITTEN: u32 = 0x100
 
 const FRAME_CLOCKS: u64 = 560190
 
@@ -133,15 +135,11 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
             },
         }
         // checked after a step, so that every call makes some progress
-        if sys.host.stream.fail != 0u32 { return Stopped.Error { why: ERROR_STREAM } }
+        if CHECKED && sys.host.stream.fail != 0u32 { return Stopped.Error { why: ERROR_STREAM } }
         if sys.guest.conductor.error != 0u32 { return Stopped.Error { why: sys.guest.conductor.error } }
         if sys.host.pause {
             sys.host.pause = false
             return Stopped.Paused
-        }
-        if sys.host.pause_in != 0u64 {
-            sys.host.pause_in -= 1u64
-            if sys.host.pause_in == 0u64 { return Stopped.Paused }
         }
     }
 }
@@ -153,22 +151,24 @@ fn begin_slice(mut sys: Sys, mut ar: Arena) {
     sys.guest.conductor.cur_cpu = ARM9
     if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) != 0u32 {
         // the geometry FIFO is full: time passes while the engine works
-        turn_record(mut sys, K_TURN, ARM9, 2u32)
+        if recording(sys) { record_turn(mut sys, ARM9, 2u32) }
         let cycles: u64 = gx_cycles(mut sys, mut ar).to_i32().to_i64().to_u64()
         let to: u64 = sys.guest.lines[0u64].ts.wrapping_add(cycles << 1u64)
         sys.guest.lines[0u64].ts = if to < target { to } else { target }
-        turn_record(mut sys, K_TURN_END, ARM9, 2u32)
+        if recording(sys) { record_turn_end(mut sys, ARM9, 2u32) }
+        count_turn_end(mut sys)
         sys.guest.conductor.phase = PHASE_CPU9_END
     } else if (sys.guest.conductor.cpu_stop & STOP_DMA9) != 0u32 {
-        turn_record(mut sys, K_TURN, ARM9, 1u32)
+        if recording(sys) { record_turn(mut sys, ARM9, 1u32) }
         dma_run(mut sys, mut ar, 0u32)
         for channel in 1u32..4u32 {
             if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) == 0u32 { dma_run(mut sys, mut ar, channel) }
         }
-        turn_record(mut sys, K_TURN_END, ARM9, 1u32)
+        if recording(sys) { record_turn_end(mut sys, ARM9, 1u32) }
+        count_turn_end(mut sys)
         sys.guest.conductor.phase = PHASE_CPU9_END
     } else {
-        turn_record(mut sys, K_TURN, ARM9, 0u32)
+        if recording(sys) { record_turn(mut sys, ARM9, 0u32) }
         sys.guest.conductor.phase = PHASE_CPU9
     }
 }
@@ -176,28 +176,29 @@ fn begin_slice(mut sys: Sys, mut ar: Arena) {
 fn begin_arm7_turn(mut sys: Sys, mut ar: Arena) {
     sys.guest.lines[1u64].target = sys.guest.conductor.slice_end
     if (sys.guest.conductor.cpu_stop & STOP_DMA7) != 0u32 {
-        turn_record(mut sys, K_TURN, ARM7, 1u32)
+        if recording(sys) { record_turn(mut sys, ARM7, 1u32) }
         for channel in 4u32..8u32 { dma_run(mut sys, mut ar, channel) }
-        turn_record(mut sys, K_TURN_END, ARM7, 1u32)
+        if recording(sys) { record_turn_end(mut sys, ARM7, 1u32) }
+        count_turn_end(mut sys)
         run_timers(mut sys, mut ar, ARM7)
     } else {
-        turn_record(mut sys, K_TURN, ARM7, 0u32)
+        if recording(sys) { record_turn(mut sys, ARM7, 0u32) }
         sys.guest.conductor.phase = PHASE_CPU7
     }
 }
 
-/// `what`: 0 the CPU runs, 1 its DMA channels, 2 the ARM9 waits for the geometry FIFO.
-fn turn_record(mut sys: Sys, kind: u32, num: u32, what: u32) {
-    if !sys.host.stream.on { return }
-    let n: u64 = num.to_u64()
-    let state: u32 = sys.guest.lines[n].halted | (sys.guest.lines[n].irq << 8u32)
-    let target: u64 = if kind == K_TURN { sys.guest.lines[n].target } else { 0u64 }
-    note(mut sys, kind, TAG_CPU, what, state, target.to_u32(), (target >> 32u64).to_u32())
-}
-
 fn end_cpu_turn(mut sys: Sys, num: u32) {
     if sys.guest.bad_vector { stop_run(mut sys, ERROR_BAD_VECTOR) }
-    turn_record(mut sys, K_TURN_END, num, 0u32)
+    if recording(sys) { record_turn_end(mut sys, num, 0u32) }
+    count_turn_end(mut sys)
+}
+
+/// `host.pause_in` counts the ends of turns, and the instructions the watched loops see.
+@inline(always)
+fn count_turn_end(mut sys: Sys) {
+    if sys.host.pause_in == 0u64 { return }
+    sys.host.pause_in -= 1u64
+    if sys.host.pause_in == 0u64 { sys.host.pause = true }
 }
 
 fn end_frame(mut sys: Sys) -> Stopped {
@@ -229,6 +230,12 @@ fn sleep_step(mut sys: Sys, mut ar: Arena) -> bool {
     (sys.guest.conductor.cpu_stop & STOP_SLEEP) == 0u32
 }
 
+/// A call into a part that is not written, with no stream to answer it: the run stops.
+@cold
+pub fn unwritten(mut sys: Sys, tag: u32) {
+    if sys.guest.conductor.error == 0u32 { stop_run(mut sys, ERROR_UNWRITTEN + tag) }
+}
+
 /// The console cannot go on: both turns end here.
 pub fn stop_run(mut sys: Sys, why: u32) {
     sys.guest.conductor.error = why
@@ -241,26 +248,26 @@ pub fn halt(mut sys: Sys, num: u32, state: u32) {
     let n: u64 = num.to_u64()
     let before: u32 = sys.guest.lines[n].halted
     let keeps: bool = state == 2u32 && before == 1u32
-    note(mut sys, K_HALT, TAG_SCHED, num, state, before, if keeps { 1u32 } else { 0u32 })
+    if recording(sys) { record_halt(mut sys, num, state, before, keeps) }
     if !keeps { sys.guest.lines[n].halted = state }
 }
 
 /// `StopCPU`: DMA channels take a CPU's bus.
 pub fn stop_cpu(mut sys: Sys, num: u32, mask: u32) {
-    let _: u32 = tap(mut sys, K_STOP, TAG_SCHED, num, mask, 0u32, 0u32, 0u32)
+    if recording(sys) { record_stop(mut sys, num, mask) }
     sys.guest.conductor.cpu_stop |= if num == ARM9 { mask } else { mask << 16u32 }
     halt(mut sys, num, 2u32)
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 pub fn resume_cpu(mut sys: Sys, num: u32, mask: u32) {
-    let _: u32 = tap(mut sys, K_RESUME, TAG_SCHED, num, mask, 0u32, 0u32, 0u32)
+    if recording(sys) { record_resume(mut sys, num, mask) }
     sys.guest.conductor.cpu_stop &= ~(if num == ARM9 { mask } else { mask << 16u32 })
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 pub fn gxfifo_stall(mut sys: Sys, mut ar: Arena) {
-    let _: u32 = tap(mut sys, K_GX_STALL, TAG_SCHED, 0u32, 0u32, 0u32, 0u32, 0u32)
+    if recording(sys) { record_gx_stall(mut sys) }
     if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) == 0u32 {
         sys.guest.conductor.cpu_stop |= STOP_GX_STALL
         // while the ARM7 runs the ARM9 is stopped outright; on the ARM9's time its DMA
@@ -271,21 +278,21 @@ pub fn gxfifo_stall(mut sys: Sys, mut ar: Arena) {
             for channel in 0u32..4u32 { dma_stall(mut sys, mut ar, channel) }
         }
     }
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 pub fn gxfifo_unstall(mut sys: Sys) {
-    let _: u32 = tap(mut sys, K_GX_UNSTALL, TAG_SCHED, 0u32, 0u32, 0u32, 0u32, 0u32)
+    if recording(sys) { record_gx_unstall(mut sys) }
     sys.guest.conductor.cpu_stop &= ~STOP_GX_STALL
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 /// `EnterSleepMode`: HALTCNT of the ARM7.
 pub fn enter_sleep(mut sys: Sys) {
-    let _: u32 = tap(mut sys, K_SLEEP, TAG_SCHED, 0u32, 0u32, 0u32, 0u32, 0u32)
+    if recording(sys) { record_sleep(mut sys) }
     if (sys.guest.conductor.cpu_stop & STOP_SLEEP) == 0u32 {
         sys.guest.conductor.cpu_stop |= STOP_SLEEP
         halt(mut sys, ARM7, 2u32)
     }
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }

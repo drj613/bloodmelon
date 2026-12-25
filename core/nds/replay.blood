@@ -79,8 +79,7 @@ pub fn run_frame(mut actions: StopActions, mut feed: Feed, mut c9: Cpu, mut c7: 
     loop {
         match run(mut c9, mut c7, mut sys, mut ar) {
             Stopped.Frame { lines: _ } => {
-                let now: u64 = sys.guest.events.now
-                note(mut sys, K_FRAME, TAG_HOST, frame.to_u32(), 0u32, now.to_u32(), (now >> 32u64).to_u32())
+                if recording(sys) { record_frame(mut sys, frame) }
                 break
             },
             Stopped.Hook { num, pc, ran } => {
@@ -124,6 +123,9 @@ pub fn follow_all(mut feed: Feed, mut sys: Sys, mut ar: Arena) -> bool needs { s
 fn report_error(sys: Sys, why: u32, frame: u64) needs { std.sys.Stdio } {
     if why == ERROR_STREAM {
         std.sys.Stdio.eprintln("nds: ${stream_failure(sys.host.stream)}")
+    } else if why >= ERROR_UNWRITTEN {
+        let part: str = part_name(why - ERROR_UNWRITTEN)
+        std.sys.Stdio.eprintln("nds: frame $frame: a call to $part, which is not written; only a build with CHECKED true answers it from the stream")
     } else if why == ERROR_GBA_MODE {
         std.sys.Stdio.eprintln("nds: frame $frame: the program asked for GBA mode, which is not supported")
     } else {

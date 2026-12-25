@@ -7,7 +7,10 @@
 /// and each must be the next record of the stream: same caller, depth, CPU, both
 /// timestamps and arguments. A call into a device that is not written does not run.
 /// Instead the calls the reference made during it are made on the core. While the stream
-/// is off, no record is made and such a call returns 0.
+/// is off, no record is made and such a call stops the run.
+///
+/// A part makes no record itself. It tests `recording` and calls the `record_*` function
+/// of the call's kind.
 ///
 /// Devices replace this file: a device joins by adding its tag to `WRITTEN` and taking
 /// over its stubs below.
@@ -100,6 +103,7 @@ pub const RECORD: u64 = 40
 /// the core can stop, one CPU turn, DMA turn or scheduler pass, far fewer are made.
 pub const LOW_RECORDS: u64 = 0x8000
 pub const BUFFER_RECORDS: u64 = 0x2_0000
+const DISPCNT_WORD: u32 = 0x0400_0000 >> 2
 const MAX_DEPTH: u64 = 32
 
 pub const STREAM_ENDED: u32 = 1
@@ -207,14 +211,12 @@ fn advance(mut sys: Sys) {
 }
 
 /// The record of a call made now.
-fn made(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32) -> Rec {
-    if kind == K_TURN_END { sys.host.stream.in_turn = false }
+fn made(sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32) -> Rec {
     let depth: u64 = sys.host.stream.depth
     let from: u32 = if depth != 0u64 { sys.host.stream.open[depth - 1u64] }
         else if kind == K_KEYS || kind == K_TOUCH || kind == K_FRAME { TAG_HOST }
         else if sys.host.stream.in_turn { TAG_CPU }
         else { TAG_SCHED }
-    if kind == K_TURN { sys.host.stream.in_turn = a == 0u32 }
     Rec {
         kind: kind,
         from: from,
@@ -235,30 +237,16 @@ fn same(x: Rec, y: Rec) -> bool {
         && x.ts9 == y.ts9 && x.ts7 == y.ts7 && x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d
 }
 
+/// True while calls are recorded. Call sites test it before a `record_*` function, so that
+/// with `CHECKED` false nothing of the stream is left in them.
+@inline(always)
+pub fn recording(sys: Sys) -> bool { CHECKED && sys.host.stream.on }
+
 /// Takes the stream's next record, which must be this call's, and opens the call. Returns
 /// the record's `d`: with `WILD_D` the answer of a device that is not written.
-@inline(always)
-pub fn tap(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
-    if sys.host.stream.on { open_call(mut sys, kind, to, a, b, c, d, wild) } else { 0u32 }
-}
-
-/// Closes the innermost open call.
-@inline(always)
-pub fn untap(mut sys: Sys) {
-    if sys.host.stream.on && sys.host.stream.depth != 0u64 { sys.host.stream.depth -= 1u64 }
-}
-
-/// A record with nothing inside it.
-@inline(always)
-pub fn note(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32) {
-    let _: u32 = tap(mut sys, kind, to, a, b, c, d, 0u32)
-    untap(mut sys)
-}
-
 @cold
 fn open_call(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
-    if !sys.host.stream.on { return 0u32 }
-    let got: Rec = made(mut sys, kind, to, a, b, c, d)
+    let got: Rec = made(sys, kind, to, a, b, c, d)
     let want: Rec = Rec {}
     if sys.host.stream.fail == 0u32 {
         if !stream_has(sys) {
@@ -288,6 +276,168 @@ fn open_call(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, w
     want.d
 }
 
+/// Closes the innermost open call.
+@inline(never)
+pub fn close_call(mut sys: Sys) {
+    if sys.host.stream.depth != 0u64 { sys.host.stream.depth -= 1u64 }
+}
+
+/// A record with nothing inside it.
+fn note(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32) {
+    let _: u32 = open_call(mut sys, kind, to, a, b, c, d, 0u32)
+    close_call(mut sys)
+}
+
+/// A record that `close_call` ends.
+fn enter_call(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32) {
+    let _: u32 = open_call(mut sys, kind, to, a, b, 0u32, 0u32, 0u32)
+}
+
+// The records of the main loop and the written parts, one function for each kind.
+
+@inline(never)
+pub fn record_frame(mut sys: Sys, frame: u64) {
+    let now: u64 = sys.guest.events.now
+    note(mut sys, K_FRAME, TAG_HOST, frame.to_u32(), 0u32, now.to_u32(), (now >> 32u64).to_u32())
+}
+
+/// Between a turn's records, while the CPU runs (`what` 0), calls are the CPU's.
+fn turn_note(mut sys: Sys, kind: u32, what: u32, state: u32, target: u64) {
+    if kind == K_TURN_END { sys.host.stream.in_turn = false }
+    note(mut sys, kind, TAG_CPU, what, state, target.to_u32(), (target >> 32u64).to_u32())
+    if kind == K_TURN { sys.host.stream.in_turn = what == 0u32 }
+}
+
+fn line_state(sys: Sys, num: u32) -> u32 {
+    let n: u64 = num.to_u64()
+    sys.guest.lines[n].halted | (sys.guest.lines[n].irq << 8u32)
+}
+
+/// `what`: 0 the CPU runs, 1 its DMA channels, 2 the ARM9 waits for the geometry FIFO.
+@inline(never)
+pub fn record_turn(mut sys: Sys, num: u32, what: u32) {
+    let state: u32 = line_state(sys, num)
+    let target: u64 = sys.guest.lines[num.to_u64()].target
+    turn_note(mut sys, K_TURN, what, state, target)
+}
+
+@inline(never)
+pub fn record_turn_end(mut sys: Sys, num: u32, what: u32) {
+    let state: u32 = line_state(sys, num)
+    turn_note(mut sys, K_TURN_END, what, state, 0u64)
+}
+
+/// A read through `io_read`: its record, then the part's answer or the stream's.
+@inline(never)
+pub fn record_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+    let tag: u32 = address_tag(num, addr)
+    let value: u32 = open_call(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
+    if written(tag) {
+        let own: u32 = part_read(mut sys, mut ar, num, width, addr)
+        check_result(mut sys, tag, addr, width, num, value, own)
+        value = own
+    } else {
+        follow(mut sys, mut ar, sys.host.stream.depth)
+    }
+    close_call(mut sys)
+    value
+}
+
+@inline(never)
+pub fn record_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    // The LCD watches engine A's DISPCNT, a register of the 2D engine. This stands in until
+    // the 2D engine's write calls lcd_sees_write: remove it then, or the LCD is told twice.
+    if num == ARM9 && addr >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, width, aligned(width, addr), val) }
+    let tag: u32 = address_tag(num, addr)
+    let _: u32 = open_call(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
+    if written(tag) {
+        part_write(mut sys, mut ar, num, width, addr, val)
+    } else {
+        follow(mut sys, mut ar, sys.host.stream.depth)
+    }
+    close_call(mut sys)
+}
+
+@inline(never)
+pub fn record_pass(mut sys: Sys, mask: u32, sleeping: bool, time: u64) {
+    note(mut sys, K_PASS, TAG_SCHED, mask, if sleeping { 1u32 } else { 0u32 }, time.to_u32(), (time >> 32u64).to_u32())
+}
+
+/// An event of a written part fires; `close_call` ends it.
+@inline(never)
+pub fn record_fire(mut sys: Sys, tag: u32, id: u32, func: u32, param: u32) {
+    let _: u32 = open_call(mut sys, K_FIRE, tag, id, func, param, 0u32, 0u32)
+}
+
+/// `dropped`: the event was scheduled already. `moves`: the running CPU's target moved.
+@inline(never)
+pub fn record_schedule(mut sys: Sys, id: u32, periodic: bool, delay: u32, func: u32, param: u32, dropped: bool, moves: bool, time: u64) {
+    let args: u32 = id | (func << 8u32) | (if periodic { 0x1_0000u32 } else { 0u32 })
+        | (if dropped { 0x2_0000u32 } else { 0u32 }) | (if moves { 0x4_0000u32 } else { 0u32 })
+    note(mut sys, K_SCHEDULE, TAG_SCHED, args, param, delay, time.to_u32())
+}
+
+@inline(never)
+pub fn record_cancel(mut sys: Sys, id: u32) {
+    note(mut sys, K_CANCEL, TAG_SCHED, id, (sys.guest.events.mask >> id) & 1u32, 0u32, 0u32)
+}
+
+@inline(never)
+pub fn record_set_irq(mut sys: Sys, num: u32, irq: u32) { enter_call(mut sys, K_SET_IRQ, TAG_IRQ, num, irq) }
+
+@inline(never)
+pub fn record_clear_irq(mut sys: Sys, num: u32, irq: u32) { enter_call(mut sys, K_CLEAR_IRQ, TAG_IRQ, num, irq) }
+
+@inline(never)
+pub fn record_irq_line(mut sys: Sys, num: u32, line: u32) { note(mut sys, K_IRQ_LINE, TAG_IRQ, num, line, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_stop(mut sys: Sys, num: u32, mask: u32) { enter_call(mut sys, K_STOP, TAG_SCHED, num, mask) }
+
+@inline(never)
+pub fn record_resume(mut sys: Sys, num: u32, mask: u32) { enter_call(mut sys, K_RESUME, TAG_SCHED, num, mask) }
+
+@inline(never)
+pub fn record_halt(mut sys: Sys, num: u32, state: u32, before: u32, keeps: bool) {
+    note(mut sys, K_HALT, TAG_SCHED, num, state, before, if keeps { 1u32 } else { 0u32 })
+}
+
+@inline(never)
+pub fn record_gx_stall(mut sys: Sys) { enter_call(mut sys, K_GX_STALL, TAG_SCHED, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_gx_unstall(mut sys: Sys) { enter_call(mut sys, K_GX_UNSTALL, TAG_SCHED, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_sleep(mut sys: Sys) { enter_call(mut sys, K_SLEEP, TAG_SCHED, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_timers(mut sys: Sys, num: u32, mask: u32, cycles: u32) {
+    let _: u32 = open_call(mut sys, K_TIMERS, TAG_TIMER, num, mask, cycles, 0u32, 0u32)
+}
+
+/// Made before the reload: the record holds the count past the overflow.
+@inline(never)
+pub fn record_timer_overflow(mut sys: Sys, id: u32) {
+    let n: u64 = id.to_u64()
+    note(mut sys, K_TIMER_OVERFLOW, TAG_TIMER, id, sys.guest.timers.counter[n] >> sys.guest.timers.shift[n], 0u32, 0u32)
+}
+
+@inline(never)
+pub fn record_start_frame(mut sys: Sys) { enter_call(mut sys, K_START_FRAME, TAG_LCD, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_blank_frame(mut sys: Sys) { note(mut sys, K_BLANK_FRAME, TAG_LCD, 0u32, 0u32, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_restart_3d(mut sys: Sys) { note(mut sys, K_RESTART_3D, TAG_LCD, 0u32, 0u32, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_lcd_power(mut sys: Sys, val: u32) { enter_call(mut sys, K_LCD_POWER, TAG_LCD, val, 0u32) }
+
+@inline(never)
+pub fn record_map_wram(mut sys: Sys, val: u32) { note(mut sys, K_MAP_WRAM, TAG_MEMCTL, val, 0u32, 0u32, 0u32) }
+
 /// The value the open read returned must be the one its record holds. `a`, `b` and `c` are
 /// the read's arguments.
 @cold
@@ -295,19 +445,23 @@ pub fn check_result(mut sys: Sys, to: u32, a: u32, b: u32, c: u32, want: u32, go
     if !sys.host.stream.on || sys.host.stream.fail != 0u32 || want == got { return }
     // the record as it was made: outside the call it opened
     sys.host.stream.depth -= 1u64
-    sys.host.stream.want = made(mut sys, K_READ, to, a, b, c, want)
-    sys.host.stream.got = made(mut sys, K_READ, to, a, b, c, got)
+    sys.host.stream.want = made(sys, K_READ, to, a, b, c, want)
+    sys.host.stream.got = made(sys, K_READ, to, a, b, c, got)
     sys.host.stream.depth += 1u64
     stream_fail(mut sys, STREAM_RESULT)
 }
 
 /// A call into a device that is not written: its record, then what happened inside it.
+/// The answer is the record's.
 @cold
-pub fn answered(mut sys: Sys, mut ar: Arena, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
-    if !sys.host.stream.on { return 0u32 }
-    let v: u32 = tap(mut sys, kind, to, a, b, c, d, wild)
+fn answered(mut sys: Sys, mut ar: Arena, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
+    if !recording(sys) {
+        unwritten(mut sys, to)
+        return 0u32
+    }
+    let v: u32 = open_call(mut sys, kind, to, a, b, c, d, wild)
     follow(mut sys, mut ar, sys.host.stream.depth)
-    untap(mut sys)
+    close_call(mut sys)
     v
 }
 
@@ -365,7 +519,7 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec, depth: u64) {
         set_clocks(mut sys, r)
     } else if r.ts9 != sys.guest.lines[0u64].ts || r.ts7 != sys.guest.lines[1u64].ts || r.cpu != sys.guest.conductor.cur_cpu {
         sys.host.stream.want = r
-        sys.host.stream.got = made(mut sys, r.kind, r.to, r.a, r.b, r.c, r.d)
+        sys.host.stream.got = made(sys, r.kind, r.to, r.a, r.b, r.c, r.d)
         stream_fail(mut sys, STREAM_CLOCKS)
         return
     }
@@ -402,7 +556,7 @@ fn environment(mut sys: Sys, r: Rec) {
     match r.kind {
         // an unwritten event is fired by the pass, which has cleared its bit
         K_FIRE => sys.guest.events.mask &= ~(1u32 << r.a),
-        K_WRITE => if r.c == ARM9 { lcd_sees_write(mut sys, r.b, aligned(r.b, r.a), r.d) },
+        K_WRITE => if r.c == ARM9 && r.a >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, r.b, aligned(r.b, r.a), r.d) },
         // the main loop makes this record itself; without it, the time the passes reached
         // must still be the frame's
         K_FRAME => if sys.host.stream.harness && sys.guest.events.now != (r.c.to_u64() | (r.d.to_u64() << 32u64)) {
@@ -460,9 +614,8 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
 
 /// A turn's record: its CPU is halted or has an interrupt line as the stream says.
 fn turn_call(mut sys: Sys, r: Rec, c: u32, d: u32) {
-    let n: u64 = sys.guest.conductor.cur_cpu.to_u64()
-    let state: u32 = sys.guest.lines[n].halted | (sys.guest.lines[n].irq << 8u32)
-    note(mut sys, r.kind, r.to, r.a, state, c, d)
+    let state: u32 = line_state(sys, sys.guest.conductor.cur_cpu)
+    turn_note(mut sys, r.kind, r.a, state, c.to_u64() | (d.to_u64() << 32u64))
 }
 
 /// A bus access by a device, or by the host of a harness stream.
@@ -471,14 +624,14 @@ fn bus_call(mut sys: Sys, mut ar: Arena, r: Rec) {
     if r.to == TAG_RAM {
         let size: u32 = width >> 3u32
         if r.kind == K_WRITE {
-            let _: u32 = tap(mut sys, K_WRITE, TAG_RAM, r.a, width, r.c, r.d, 0u32)
+            let _: u32 = open_call(mut sys, K_WRITE, TAG_RAM, r.a, width, r.c, r.d, 0u32)
             let _: bool = if r.c == 0u32 {
                 ram_write9(sys, mut ar, r.a, size, r.d)
             } else {
                 ram_write7(sys, mut ar, r.a, size, r.d)
             }
         } else {
-            let _: u32 = tap(mut sys, K_READ, TAG_RAM, r.a, width, r.c, r.d, 0u32)
+            let _: u32 = open_call(mut sys, K_READ, TAG_RAM, r.a, width, r.c, r.d, 0u32)
             match ram_peek(sys, ar, r.c, r.a, size) {
                 Option.Some(v) => {
                     // a harness stream does not hold the CPU's own writes to RAM
@@ -492,7 +645,7 @@ fn bus_call(mut sys: Sys, mut ar: Arena, r: Rec) {
                 Option.None => {},
             }
         }
-        untap(mut sys)
+        close_call(mut sys)
     } else if r.kind == K_WRITE {
         io_write(mut sys, mut ar, r.c, width, r.a, r.d)
     } else {
@@ -521,14 +674,22 @@ fn ram_peek(sys: Sys, ar: Arena, num: u32, addr: u32, size: u32) -> Option<u32> 
 
 // The unwritten parts the main loop and the written parts call.
 
+/// An event of a part that is not written is due.
+pub fn fire_unwritten(mut sys: Sys, mut ar: Arena, tag: u32, id: u32, func: u32, param: u32) {
+    let _: u32 = answered(mut sys, mut ar, K_FIRE, tag, id, func, param, 0u32, 0u32)
+}
+
 /// `DMA::Run` of channel 0 to 7. Recorded for idle channels too.
 pub fn dma_run(mut sys: Sys, mut ar: Arena, channel: u32) {
-    if !sys.host.stream.on { return }
-    let _: u32 = tap(mut sys, K_DMA_RUN, TAG_DMA, channel, 0u32, 0u32, 0u32, WILD_B | WILD_C | WILD_D)
+    if !recording(sys) {
+        unwritten(mut sys, TAG_DMA)
+        return
+    }
+    let _: u32 = open_call(mut sys, K_DMA_RUN, TAG_DMA, channel, 0u32, 0u32, 0u32, WILD_B | WILD_C | WILD_D)
     sys.host.stream.dma_runs += 1u32
     follow(mut sys, mut ar, sys.host.stream.depth)
     sys.host.stream.dma_runs -= 1u32
-    untap(mut sys)
+    close_call(mut sys)
     // the run moved its CPU's clock; the record after it was made before anything else ran
     if sys.host.stream.fail == 0u32 && stream_has(sys) {
         let r: Rec = next_record(sys)
@@ -555,10 +716,13 @@ pub fn dmas_in_mode(mut sys: Sys, mut ar: Arena, num: u32, mode: u32) -> bool {
 
 /// `GPU3D::Run`; the record holds the engine's own time.
 pub fn gx_run(mut sys: Sys, mut ar: Arena) {
-    if !sys.host.stream.on { return }
-    let _: u32 = tap(mut sys, K_GX_RUN, TAG_GX, 0u32, 0u32, 0u32, 0u32, WILD_A | WILD_B)
+    if !recording(sys) {
+        unwritten(mut sys, TAG_GX)
+        return
+    }
+    let _: u32 = open_call(mut sys, K_GX_RUN, TAG_GX, 0u32, 0u32, 0u32, 0u32, WILD_A | WILD_B)
     follow(mut sys, mut ar, sys.host.stream.depth)
-    untap(mut sys)
+    close_call(mut sys)
 }
 
 /// `GPU3D::CyclesToRunFor`: how far a stalled ARM9 may advance.
@@ -609,6 +773,9 @@ fn hex(v: u32) -> str {
     push_hex(mut out, v.to_u64(), digits, 65u8)
     std.text.from_utf8_lossy(out.view_of())
 }
+
+/// The name of the part with tag `tag`.
+pub fn part_name(tag: u32) -> str { name_of(TAG_NAMES, tag) }
 
 /// One record as `scripts/streamdiff.py` prints it.
 pub fn record_text(r: Rec) -> str {

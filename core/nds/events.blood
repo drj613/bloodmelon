@@ -36,9 +36,8 @@ pub struct Events {
 pub fn schedule_event(mut sys: Sys, id: u32, periodic: bool, delay: u32, func: u32, param: u32) {
     let n: u64 = id.to_u64()
     let arm9: bool = sys.guest.conductor.cur_cpu == ARM9
-    let args: u32 = id | (func << 8u32) | (if periodic { 0x1_0000u32 } else { 0u32 })
     if (sys.guest.events.mask >> id) & 1u32 != 0u32 {
-        note(mut sys, K_SCHEDULE, TAG_SCHED, args | 0x2_0000u32, param, delay, 0u32)
+        if recording(sys) { record_schedule(mut sys, id, periodic, delay, func, param, true, false, 0u64) }
         return
     }
     let from: u64 = if periodic { sys.guest.events.list[n].time }
@@ -50,14 +49,14 @@ pub fn schedule_event(mut sys: Sys, id: u32, periodic: bool, delay: u32, func: u
 
     // `Reschedule`: the CPU that runs stops at the event if it comes before its target
     let moves: bool = if arm9 { time < (sys.guest.lines[0u64].target >> 1u64) } else { time < sys.guest.lines[1u64].target }
-    note(mut sys, K_SCHEDULE, TAG_SCHED, args | (if moves { 0x4_0000u32 } else { 0u32 }), param, delay, time.to_u32())
+    if recording(sys) { record_schedule(mut sys, id, periodic, delay, func, param, false, moves, time) }
     if moves {
         if arm9 { sys.guest.lines[0u64].target = time << 1u64 } else { sys.guest.lines[1u64].target = time }
     }
 }
 
 pub fn cancel_event(mut sys: Sys, id: u32) {
-    note(mut sys, K_CANCEL, TAG_SCHED, id, (sys.guest.events.mask >> id) & 1u32, 0u32, 0u32)
+    if recording(sys) { record_cancel(mut sys, id) }
     sys.guest.events.mask &= ~(1u32 << id)
 }
 
@@ -67,7 +66,7 @@ pub fn begin_pass(mut sys: Sys, time: u64) {
     sys.guest.events.now = time
     sys.guest.conductor.pass_mask = sys.guest.events.mask
     sys.guest.conductor.pass_id = 0u32
-    note(mut sys, K_PASS, TAG_SCHED, sys.guest.events.mask, 0u32, time.to_u32(), (time >> 32u64).to_u32())
+    if recording(sys) { record_pass(mut sys, sys.guest.events.mask, false, time) }
 }
 
 /// Fires the pass's next due event. False: the pass is over.
@@ -95,11 +94,11 @@ fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
     let e: Event = sys.guest.events.list[id.to_u64()]
     let tag: u32 = EVENT_TAGS[id.to_u64()]
     if tag == TAG_LCD {
-        let _: u32 = tap(mut sys, K_FIRE, tag, id, e.func, e.param, 0u32, 0u32)
+        if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
         lcd_event(mut sys, mut ar, id, e.func, e.param)
-        untap(mut sys)
+        if recording(sys) { close_call(mut sys) }
     } else {
-        let _: u32 = answered(mut sys, mut ar, K_FIRE, tag, id, e.func, e.param, 0u32, 0u32)
+        fire_unwritten(mut sys, mut ar, tag, id, e.func, e.param)
     }
 }
 
@@ -137,7 +136,7 @@ pub fn run_system_sleep(mut sys: Sys, mut ar: Arena, time: u64) {
     let offset: u64 = time - sys.guest.events.now
     sys.guest.events.now = time
     let mask: u32 = sys.guest.events.mask
-    note(mut sys, K_PASS, TAG_SCHED, mask, 1u32, time.to_u32(), (time >> 32u64).to_u32())
+    if recording(sys) { record_pass(mut sys, mask, true, time) }
     for id in 0u32..EVENTS {
         let n: u64 = id.to_u64()
         if (mask >> id) & 1u32 != 0u32 && sys.guest.events.list[n].time <= time {

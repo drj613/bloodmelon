@@ -97,7 +97,7 @@ pub struct Host {
     /// `run` returns when the system time reaches it.
     until: u64 = 0xFFFF_FFFF_FFFF_FFFF,
     pause: bool = false,                  // `run` returns at its next chance
-    pause_in: u64 = 0,                    // nonzero: ... after this many steps and instructions
+    pause_in: u64 = 0,                    // nonzero: ... after this many instructions and turn ends
     pause_hit: bool = false,              // `pause_in` ran out inside a turn
     open_bus: bool = false,               // the CPU tests: no registers at all
     /// Stands in for the devices that are not written (stream.blood).

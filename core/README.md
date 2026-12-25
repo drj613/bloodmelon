@@ -15,6 +15,7 @@ The other devices are not in the loop yet. A run reads the
 [tools/refcore](../tools/refcore/README.md): every call between the CPUs, the loop and the
 devices. The core runs its own loop. Each call it makes must be the next record of the
 stream, and a call into a missing device is answered with what the reference did during it.
+Without a stream such a call stops the run with an error that names the device.
 
 ### Build
 
@@ -29,6 +30,10 @@ BLOOD_QUERY_V2_COLD=1 blood test
 Two files are written by `gen.py` from the instruction table of melonDS and are never edited:
 `gen_dispatch.blood` (which function runs each opcode) and `gen_forms.blood` (one function for
 each handler and CPU). Everything else is written by hand.
+
+`checked.blood` holds `CHECKED`. With `false` the core records no calls and reads no stream.
+`./unchecked.sh OUT` builds it that way from a copy of the directory. That build stops at the
+first call into a missing device, so it is for reading the generated code, not for games.
 
 ```sh
 ./gen.py path/to/melonDS/src/ARM_InstrTable.h           # write them
@@ -90,9 +95,9 @@ as `refcore quirks` writes them.
 ### The loop
 
 `run` returns at each frame end and at the stops of `Stopped`: a hook, a system time
-(`host.until`), a pause, or an error. It keeps its place in `Guest.conductor`, so a stop may
-come anywhere, inside a CPU's turn included, and the next call goes on as if there had been
-none.
+(`host.until`), a pause (`host.pause`, or `host.pause_in` counting down instructions and turn
+ends), or an error. It keeps its place in `Guest.conductor`, so a stop may come anywhere,
+inside a CPU's turn included, and the next call goes on as if there had been none.
 
 A device is added by naming its tag in `WRITTEN` (`stream.blood`) and taking over its stubs
 there: its calls then run instead of being answered.

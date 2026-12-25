@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Whether the core can record its calls and answer the parts that are not written from a
+/// boundary stream (stream.blood). unchecked.sh builds the core with this file replaced.
+namespace nds;
+
+pub const CHECKED: bool = true

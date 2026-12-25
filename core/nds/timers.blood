@@ -27,13 +27,13 @@ pub fn run_timers(mut sys: Sys, mut ar: Arena, num: u32) {
     let now: u64 = if num == ARM9 { sys.guest.lines[0u64].ts >> 1u64 } else { sys.guest.lines[1u64].ts }
     let cycles: u32 = (now - sys.guest.timers.ts[n]).to_u32()
     let mask: u32 = sys.guest.timers.check[n]
-    let _: u32 = tap(mut sys, K_TIMERS, TAG_TIMER, num, mask, cycles, 0u32, 0u32)
+    if recording(sys) { record_timers(mut sys, num, mask, cycles) }
     for i in 0u32..4u32 {
         if (mask >> i) & 1u32 != 0u32 { run_timer(mut sys, mut ar, (num << 2u32) + i, cycles) }
     }
     // the count of clocks is signed: a clock behind the timers moves them back
     sys.guest.timers.ts[n] += cycles.to_i32().to_i64().to_u64()
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 @overflow(wrap)
@@ -51,7 +51,7 @@ fn run_timer(mut sys: Sys, mut ar: Arena, id: u32, cycles: u32) {
 @overflow(wrap)
 fn overflow_timer(mut sys: Sys, mut ar: Arena, id: u32) {
     let n: u64 = id.to_u64()
-    note(mut sys, K_TIMER_OVERFLOW, TAG_TIMER, id, sys.guest.timers.counter[n] >> sys.guest.timers.shift[n], 0u32, 0u32)
+    if recording(sys) { record_timer_overflow(mut sys, id) }
     sys.guest.timers.counter[n] += sys.guest.timers.reload[n] << 10u32
     let num: u32 = id >> 2u32
     if (sys.guest.timers.cnt[n] & CNT_IRQ) != 0u32 { set_irq(mut sys, mut ar, num, IRQ_TIMER0 + (id & 3u32)) }

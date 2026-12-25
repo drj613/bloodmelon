@@ -18,7 +18,7 @@ pub fn update_irq(mut sys: Sys, num: u32) {
     let line: u32 = if (sys.guest.irq.ime[n] & 1u32) != 0u32 && (sys.guest.irq.ie[n] & sys.guest.irq.flags[n]) != 0u32 { 1u32 } else { 0u32 }
     if line != sys.guest.lines[n].irq {
         sys.guest.lines[n].irq = line
-        note(mut sys, K_IRQ_LINE, TAG_IRQ, num, line, 0u32, 0u32)
+        if recording(sys) { record_irq_line(mut sys, num, line) }
     }
 }
 
@@ -26,7 +26,7 @@ pub fn update_irq(mut sys: Sys, num: u32) {
 pub fn set_irq(mut sys: Sys, mut ar: Arena, num: u32, irq: u32) {
     let n: u64 = num.to_u64()
     let bit: u32 = 1u32 << irq
-    let _: u32 = tap(mut sys, K_SET_IRQ, TAG_IRQ, num, irq, 0u32, 0u32, 0u32)
+    if recording(sys) { record_set_irq(mut sys, num, irq) }
     sys.guest.irq.flags[n] |= bit
     update_irq(mut sys, num)
     // an enabled ARM7 interrupt ends sleep mode, whatever IME says
@@ -35,14 +35,14 @@ pub fn set_irq(mut sys: Sys, mut ar: Arena, num: u32, irq: u32) {
         sys.guest.conductor.cpu_stop |= STOP_WAKEUP
         restart_3d(mut sys)
     }
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 pub fn clear_irq(mut sys: Sys, num: u32, irq: u32) {
-    let _: u32 = tap(mut sys, K_CLEAR_IRQ, TAG_IRQ, num, irq, 0u32, 0u32, 0u32)
+    if recording(sys) { record_clear_irq(mut sys, num, irq) }
     sys.guest.irq.flags[num.to_u64()] &= ~(1u32 << irq)
     update_irq(mut sys, num)
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 /// `HaltInterrupted`: whether a halted CPU wakes. The ARM9 also needs IME.

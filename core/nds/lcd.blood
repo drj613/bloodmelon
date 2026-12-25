@@ -37,7 +37,7 @@ pub struct Lcd {
 
 /// `StartFrame`: whether the frame feeds the display FIFO, then line 0.
 pub fn start_frame(mut sys: Sys, mut ar: Arena) {
-    let _: u32 = tap(mut sys, K_START_FRAME, TAG_LCD, 0u32, 0u32, 0u32, 0u32, 0u32)
+    if recording(sys) { record_start_frame(mut sys) }
     // the FIFO is fed only for a display or capture that reads it, or a DMA that writes it
     let cnt: u32 = sys.guest.lcd.capture_cnt
     let shows: bool = ((sys.guest.lcd.disp_cnt >> 16u32) & 3u32) == 3u32
@@ -45,25 +45,25 @@ pub fn start_frame(mut sys: Sys, mut ar: Arena) {
     sys.guest.lcd.run_fifo = shows || dmas_in_mode(mut sys, mut ar, ARM9, 4u32)
     sys.guest.lcd.total_scanlines = 0u32
     start_scanline(mut sys, mut ar, 0u32)
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 /// A frame that sleep mode skipped.
 pub fn blank_frame(mut sys: Sys) {
-    note(mut sys, K_BLANK_FRAME, TAG_LCD, 0u32, 0u32, 0u32, 0u32)
+    if recording(sys) { record_blank_frame(mut sys) }
     sys.guest.lcd.total_scanlines = 263u32
 }
 
 /// `Restart3DFrame`, on waking from sleep: only the renderer has work.
 pub fn restart_3d(mut sys: Sys) {
-    note(mut sys, K_RESTART_3D, TAG_LCD, 0u32, 0u32, 0u32, 0u32)
+    if recording(sys) { record_restart_3d(mut sys) }
 }
 
 /// `SetPowerCnt`: POWCNT1 powers the 3D engine's two halves.
 pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {
-    let _: u32 = tap(mut sys, K_LCD_POWER, TAG_LCD, val, 0u32, 0u32, 0u32, 0u32)
+    if recording(sys) { record_lcd_power(mut sys, val) }
     gx_enable(mut sys, mut ar, (val >> 3u32) & 1u32, (val >> 2u32) & 1u32)
-    untap(mut sys)
+    if recording(sys) { close_call(mut sys) }
 }
 
 /// The LCD's two events, `EVENT_LCD` and `EVENT_DISPLAY_FIFO`.
@@ -207,9 +207,8 @@ pub fn lcd_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
     // the rest is the display FIFO, which only drawing reads
 }
 
-/// A write by the ARM9 or its DMA to engine A's DISPCNT.
+/// A write by the ARM9 or its DMA to engine A's DISPCNT (0x04000000 to 0x04000003).
 pub fn lcd_sees_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
-    if (addr & 0xFFFF_FFFCu32) != 0x0400_0000u32 { return }
     let (mask, bits) = in_word(width, addr, val)
     sys.guest.lcd.disp_cnt = (sys.guest.lcd.disp_cnt & ~mask) | bits
 }

@@ -55,56 +55,56 @@ pub fn aligned(width: u32, addr: u32) -> u32 { addr & ~((width >> 3u32) - 1u32) 
 /// A read of `width` bits by CPU `num` or one of its DMA channels. A part that is not there
 /// reads as 0.
 pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
-    let at: u32 = aligned(width, addr)
-    if !sys.host.stream.on {
-        return if sys.host.open_bus { 0u32 } else { part_read(mut sys, mut ar, address_tag(num, addr), num, width, at) }
-    }
-    let tag: u32 = address_tag(num, addr)
-    let value: u32 = tap(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
-    if written(tag) {
-        let own: u32 = part_read(mut sys, mut ar, tag, num, width, at)
-        check_result(mut sys, tag, addr, width, num, value, own)
-        value = own
-    } else {
-        follow(mut sys, mut ar, sys.host.stream.depth)
-    }
-    untap(mut sys)
-    value
+    if recording(sys) { return record_read(mut sys, mut ar, num, width, addr) }
+    if sys.host.open_bus { return 0u32 }
+    part_read(mut sys, mut ar, num, width, addr)
 }
 
 pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    if recording(sys) {
+        record_write(mut sys, mut ar, num, width, addr, val)
+    } else if !sys.host.open_bus {
+        part_write(mut sys, mut ar, num, width, addr, val)
+    }
+}
+
+/// An access that no written part takes. A BIOS and an address that belongs to nothing read
+/// 0 and take no write. A part that is not written stops the run.
+@cold
+fn no_register(mut sys: Sys, num: u32, addr: u32) {
+    // RCNT, which `address_tag` calls nothing, goes with the key registers around it
+    let tag: u32 = if num == ARM7 && (addr & ~1u32) == 0x0400_0134u32 { TAG_KEYS } else { address_tag(num, addr) }
+    if tag != TAG_OTHER && !written(tag) { unwritten(mut sys, tag) }
+}
+
+/// The read of a written part. The part is chosen by the address as given, as
+/// `address_tag` chooses it, and sees the aligned address.
+pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
     let at: u32 = aligned(width, addr)
-    if num == ARM9 { lcd_sees_write(mut sys, width, at, val) }
-    if !sys.host.stream.on {
-        if !sys.host.open_bus { part_write(mut sys, mut ar, address_tag(num, addr), num, width, at, val) }
-        return
-    }
-    let tag: u32 = address_tag(num, addr)
-    let _: u32 = tap(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
-    if written(tag) {
-        part_write(mut sys, mut ar, tag, num, width, at, val)
-    } else {
-        follow(mut sys, mut ar, sys.host.stream.depth)
-    }
-    untap(mut sys)
-}
-
-fn part_read(mut sys: Sys, mut ar: Arena, tag: u32, num: u32, width: u32, addr: u32) -> u32 {
-    match tag {
-        TAG_IRQ => irq_read(sys, num, width, addr),
-        TAG_TIMER => timer_read(mut sys, mut ar, num, width, addr),
-        TAG_MEMCTL => memctl_read(sys, num, width, addr),
-        TAG_LCD => lcd_read(sys, num, width, addr),
-        _ => 0u32,
+    match addr >> 2u32 {
+        0x0100_0001u32 | 0x0100_0019u32 | 0x0100_001Au32 => lcd_read(sys, num, width, at),
+        0x0100_0040u32 | 0x0100_0041u32 | 0x0100_0042u32 | 0x0100_0043u32 => timer_read(mut sys, mut ar, num, width, at),
+        0x0100_0082u32 | 0x0100_0083u32 | 0x0100_0084u32 | 0x0100_0085u32 => irq_read(sys, num, width, at),
+        0x0100_0081u32 | 0x0100_00C0u32 | 0x0100_00C1u32 => memctl_read(sys, num, width, at),
+        // WRAMCNT and BIOSPROT share their words with other parts
+        0x0100_0091u32 if addr == 0x0400_0247u32 => memctl_read(sys, num, width, at),
+        0x0100_00C2u32 if addr == 0x0400_0308u32 => memctl_read(sys, num, width, at),
+        _ => {
+            no_register(mut sys, num, addr)
+            0u32
+        },
     }
 }
 
-fn part_write(mut sys: Sys, mut ar: Arena, tag: u32, num: u32, width: u32, addr: u32, val: u32) {
-    match tag {
-        TAG_IRQ => irq_write(mut sys, mut ar, num, width, addr, val),
-        TAG_TIMER => timer_write(mut sys, mut ar, num, width, addr, val),
-        TAG_MEMCTL => memctl_write(mut sys, mut ar, num, width, addr, val),
-        TAG_LCD => lcd_write(mut sys, num, width, addr, val),
-        _ => {},
+pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    let at: u32 = aligned(width, addr)
+    match addr >> 2u32 {
+        0x0100_0001u32 | 0x0100_0019u32 | 0x0100_001Au32 => lcd_write(mut sys, num, width, at, val),
+        0x0100_0040u32 | 0x0100_0041u32 | 0x0100_0042u32 | 0x0100_0043u32 => timer_write(mut sys, mut ar, num, width, at, val),
+        0x0100_0082u32 | 0x0100_0083u32 | 0x0100_0084u32 | 0x0100_0085u32 => irq_write(mut sys, mut ar, num, width, at, val),
+        0x0100_0081u32 | 0x0100_00C0u32 | 0x0100_00C1u32 => memctl_write(mut sys, mut ar, num, width, at, val),
+        0x0100_0091u32 if addr == 0x0400_0247u32 => memctl_write(mut sys, mut ar, num, width, at, val),
+        0x0100_00C2u32 if addr == 0x0400_0308u32 => memctl_write(mut sys, mut ar, num, width, at, val),
+        _ => no_register(mut sys, num, addr),
     }
 }

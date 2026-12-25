@@ -181,7 +181,7 @@ pub fn bus7_read32(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 { 
 
 /// `MapSharedWRAM`. Like the reference, it does nothing when the value is unchanged.
 pub fn map_swram(mut sys: Sys, val: u32) {
-    note(mut sys, K_MAP_WRAM, TAG_MEMCTL, val, 0u32, 0u32, 0u32)
+    if recording(sys) { record_map_wram(mut sys, val) }
     if val != sys.guest.wramcnt { set_swram(mut sys, val) }
 }
 

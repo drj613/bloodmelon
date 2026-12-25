@@ -162,10 +162,51 @@ fn full_fifo_stops_the_arm9(mut ar: Arena) {
     assert sys.guest.lines[0u64].halted == 2u32
 }
 
-/// The start of a frame and its first slice with both CPUs halted: the LCD's first line,
-/// the ARM9's turn, its timers and the geometry engine, the ARM7 up to the same time, then
-/// the pass.
-fn slice_order(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+/// With the stream off, a turn that belongs to DMA channels stops the run and names them.
+fn unwritten_part_stops(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    // no start of a frame, which asks the DMA about the display FIFO
+    sys.guest.conductor.cpu_stop = STOP_WAKEUP | 1u32
+    // ends a run that goes on
+    sys.host.pause_in = 100u64
+    let why: u32 = match run(mut c9, mut c7, mut sys, mut ar) {
+        Stopped.Error { why } => why,
+        _ => 0u32,
+    }
+    assert why == ERROR_UNWRITTEN + TAG_DMA
+}
+
+/// With the stream off, an address that belongs to nothing and a write to a BIOS read 0 and
+/// change nothing, as in the reference. RCNT is a register of a part that is not written,
+/// though `address_tag` names none for it.
+fn nothing_there_reads_0(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_0070u32) == 0u32
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0070u32, 1u32)
+    io_write(mut sys, mut ar, ARM9, 32u32, 0xFFFF_0100u32, 1u32)
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0000_0104u32, 1u32)
+    assert io_read(mut sys, mut ar, ARM7, 8u32, 0x0000_0106u32) == 0u32
+    assert sys.guest.conductor.error == 0u32
+    let _: u32 = io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0134u32)
+    assert sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_KEYS
+}
+
+/// The LCD watches engine A's DISPCNT, at either half; the write itself is the 2D engine's.
+fn lcd_sees_dispcnt(mut ar: Arena) {
+    let records: [Expect; 2] = [
+        Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_GPU2D, a: 0x0400_0000u32, b: 32u32, d: 0x0001_0100u32 },
+        Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_GPU2D, a: 0x0400_0002u32, b: 16u32, d: 3u32 },
+    ]
+    let sys: Sys = expecting(records)
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0000u32, 0x0001_0100u32)
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0002u32, 3u32)
+    assert made_all(sys, 2u64) && sys.guest.lcd.disp_cnt == 0x0003_0100u32
+}
+
+/// The calls of a frame's start and its first slice with both CPUs halted: the LCD's first
+/// line, the ARM9's turn, its timers and the geometry engine, the ARM7 up to the same time,
+/// then the pass.
+fn first_slice() -> Sys {
     let records: [Expect; 11] = [
         Expect { kind: K_START_FRAME, from: TAG_SCHED, to: TAG_LCD },
         Expect { kind: K_DMA_IN_MODE, from: TAG_LCD, to: TAG_DMA, depth: 1u32, b: 4u32 },
@@ -182,8 +223,24 @@ fn slice_order(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = expecting(records)
     sys.guest.lines[0u64].halted = 1u32
     sys.guest.lines[1u64].halted = 1u32
+    sys
+}
+
+fn slice_order(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = first_slice()
     let _: Stopped = run(mut c9, mut c7, mut sys, mut ar)
     assert sys.host.stream.fail == STREAM_ENDED && sys.host.stream.taken == 11u64
+}
+
+/// `pause_in` counts turn ends: the second is the ARM7's, after its timers.
+fn pause_counts_turn_ends(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = first_slice()
+    sys.host.pause_in = 2u64
+    let paused: bool = match run(mut c9, mut c7, mut sys, mut ar) {
+        Stopped.Paused => true,
+        _ => false,
+    }
+    assert paused && made_all(sys, 10u64)
 }
 
 @c_fn("core_conductor_test")
@@ -194,12 +251,16 @@ fn conductor_test(mut ar: Arena) -> u32 {
     schedules_from_the_cpu_clock()
     halt_outlasts_a_stop()
     line_needs_ime(mut ar)
+    lcd_sees_dispcnt(mut ar)
+    nothing_there_reads_0(mut ar)
     timers_run_late(mut ar)
     sleep_stops_the_timers(mut c9, mut c7, mut ar)
     slice_order(mut c9, mut c7, mut ar)
     scanlines_are_16_bits(mut ar)
     sleep_stops_at_until(mut c9, mut c7, mut ar)
     full_fifo_stops_the_arm9(mut ar)
+    pause_counts_turn_ends(mut c9, mut c7, mut ar)
+    unwritten_part_stops(mut c9, mut c7, mut ar)
     1u32
 }
 
