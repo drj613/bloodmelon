@@ -52,6 +52,12 @@ pub fn address_tag(num: u32, addr: u32) -> u32 {
 /// neighbours). A boundary record holds the address as given.
 pub fn aligned(width: u32, addr: u32) -> u32 { addr & ~((width >> 3u32) - 1u32) }
 
+/// The core answers for part `tag` at the aligned `at`. The ARM9's DMA fill registers are
+/// not written, though the DMA channels are.
+pub fn in_core(num: u32, tag: u32, at: u32) -> bool {
+    written(tag) && !(num == ARM9 && (at & 0xFFFF_FFF0u32) == 0x0400_00E0u32)
+}
+
 /// A read of `width` bits by CPU `num` or one of its DMA channels. A part that is not there
 /// reads as 0.
 pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
@@ -74,7 +80,7 @@ pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, va
 fn no_register(mut sys: Sys, num: u32, addr: u32) {
     // RCNT, which `address_tag` calls nothing, goes with the key registers around it
     let tag: u32 = if num == ARM7 && (addr & ~1u32) == 0x0400_0134u32 { TAG_KEYS } else { address_tag(num, addr) }
-    if tag != TAG_OTHER && !written(tag) { unwritten(mut sys, tag) }
+    if tag != TAG_OTHER && !in_core(num, tag, addr) { unwritten(mut sys, tag) }
 }
 
 /// The read of a written part. The aligned address picks the part.
@@ -83,6 +89,8 @@ pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -
     match at >> 2u32 {
         0x0100_0001u32 | 0x0100_0019u32 | 0x0100_001Au32 => lcd_read(sys, num, width, at),
         0x0100_0040u32 | 0x0100_0041u32 | 0x0100_0042u32 | 0x0100_0043u32 => timer_read(mut sys, mut ar, num, width, at),
+        // the DMA channels, 0x040000B0 to 0x040000DF
+        w if w >= 0x0100_002Cu32 && w < 0x0100_0038u32 => dma_read_register(sys, num, width, at),
         0x0100_0082u32 | 0x0100_0083u32 | 0x0100_0084u32 | 0x0100_0085u32 => irq_read(sys, num, width, at),
         0x0100_0081u32 | 0x0100_00C0u32 | 0x0100_00C1u32 => memctl_read(sys, num, width, at),
         // WRAMCNT and BIOSPROT share their words with other parts
@@ -100,6 +108,7 @@ pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, 
     match at >> 2u32 {
         0x0100_0001u32 | 0x0100_0019u32 | 0x0100_001Au32 => lcd_write(mut sys, num, width, at, val),
         0x0100_0040u32 | 0x0100_0041u32 | 0x0100_0042u32 | 0x0100_0043u32 => timer_write(mut sys, mut ar, num, width, at, val),
+        w if w >= 0x0100_002Cu32 && w < 0x0100_0038u32 => dma_write_register(mut sys, mut ar, num, width, at, val),
         0x0100_0082u32 | 0x0100_0083u32 | 0x0100_0084u32 | 0x0100_0085u32 => irq_write(mut sys, mut ar, num, width, at, val),
         0x0100_0081u32 | 0x0100_00C0u32 | 0x0100_00C1u32 => memctl_write(mut sys, mut ar, num, width, at, val),
         0x0100_0091u32 if at == 0x0400_0247u32 => memctl_write(mut sys, mut ar, num, width, at, val),

@@ -72,12 +72,15 @@ void SetBusTimings(CaseNDS& n, int gbaOwner, bool fast)
     n.Write(1, 0x04000206, fast ? 0x3F : 0, 16);
 }
 
-// Six units of every width and address step from each region into each region.
+// Six units of every width and address step from each region into each region,
+// each CPU with the GBA slot on its side.
 // The source offsets reach the 0x1E and 0x1C positions that main RAM times
 // apart when its address does not increment.
 void Grid(CaseNDS& n)
 {
     for (int cpu = 0; cpu < 2; cpu++)
+    {
+        SetBusTimings(n, cpu, false);
         for (u32 s = 0; s < 10; s++)
             for (u32 d = 0; d < 10; d++)
                 for (u32 width : {0u, Word})
@@ -90,6 +93,7 @@ void Grid(CaseNDS& n)
                                 Enable | width | SrcStep(src) | DstStep(dst) | 6);
                             n.FinishDma(cpu);
                         }
+    }
 }
 
 // Transfers long enough to run through every main RAM burst pattern, both ways.
@@ -127,7 +131,8 @@ void Crossing(CaseNDS& n)
         }
 }
 
-// Turns too short for a transfer, so that it is cut and goes on.
+// Turns too short for a transfer, so that it is cut and goes on. In the last
+// pair a turn of channel 0 ends at its target to the cycle, and channel 1 waits.
 void Cut(CaseNDS& n)
 {
     for (int cpu = 0; cpu < 2; cpu++)
@@ -146,6 +151,8 @@ void Cut(CaseNDS& n)
                 n.FinishDma(cpu, 30);
             }
         }
+        for (int ch = 0; ch < 2; ch++) Set(n, cpu, ch, wram, wram + 0x100, Enable | 40);
+        n.FinishDma(cpu, 30);   // 10 units of 3 cycles
     }
 }
 

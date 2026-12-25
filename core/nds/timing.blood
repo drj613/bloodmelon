@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (NDS.cpp, CP15.cpp). Copyright 2016-2026 melonDS team.
 
-/// The access timing tables in the arena. `BUS_TIMES9` and `BUS_TIMES7` hold the bus
-/// times of each region as four bytes: non-sequential and sequential, 16 and 32 bits.
+/// The access timing tables in the arena. `BUS_TIMES9` and `BUS_TIMES7` hold the times of
+/// each region as four bytes: non-sequential and sequential, 16 and 32 bits. The ARM9's
+/// non-sequential times hold the CPU's 3 extra cycles outside main RAM.
 /// `TIMES9` holds what the ARM9 pays for each 4 KiB page: code, 16 bits, 32 bits and a
 /// sequential 32 bits, with its cache bits applied.
 namespace nds;

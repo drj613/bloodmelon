@@ -145,7 +145,7 @@ run. LCD, card, geometry and scheduler events do, and raise the start signals.
 | `dma-grid` | six units of both widths and every address step, between every pair of memory regions, on both CPUs |
 | `dma-bursts` | 250 units to and from main RAM and each other region, under four GBA slot and Wi-Fi timings |
 | `dma-crossing` | an address that runs into or out of main RAM during a transfer |
-| `dma-cut` | turns too short for the transfer |
+| `dma-cut` | turns too short for the transfer, and a turn that ends at its target to the cycle with a second channel waiting |
 | `dma-count-zero`, `dma-count-mask` | a count of 0, and count bits above a channel's width |
 | `dma-registers` | CNT, SAD, DAD and fill register accesses of 16 and 32 bits, and a channel that starts another |
 | `dma-running-writes` | CNT, SAD and DAD written while a channel runs |

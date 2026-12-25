@@ -305,7 +305,7 @@ pub fn resume_cpu(mut sys: Sys, num: u32, mask: u32) {
     if recording(sys) { close_call(mut sys) }
 }
 
-pub fn gxfifo_stall(mut sys: Sys, mut ar: Arena) {
+pub fn gxfifo_stall(mut sys: Sys) {
     if recording(sys) { record_gx_stall(mut sys) }
     if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) == 0u32 {
         sys.guest.conductor.cpu_stop |= STOP_GX_STALL
@@ -314,7 +314,7 @@ pub fn gxfifo_stall(mut sys: Sys, mut ar: Arena) {
         if sys.guest.conductor.cur_cpu == ARM7 {
             halt(mut sys, ARM9, 2u32)
         } else {
-            for channel in 0u32..4u32 { dma_stall(mut sys, mut ar, channel) }
+            for channel in 0u32..4u32 { dma_stall(mut sys, channel) }
         }
     }
     if recording(sys) { close_call(mut sys) }

@@ -99,21 +99,38 @@ pub fn ram_write9(sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) -> bo
     true
 }
 
+/// Reads RAM or the BIOS as the ARM9 does, at `addr`, which is aligned; false when `addr`
+/// is neither.
+@overflow(wrap)
+@inline(always)
+pub fn ram_read9(sys: Sys, ar: Arena, addr: u32, size: u32, mut to: u32) -> bool {
+    if (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32 {
+        to = load(ar.b[BIOS9..BIOS9 + BIOS9_LEN], (addr & 0xFFFu32).to_u64(), size)
+        return true
+    }
+    let top: u32 = addr >> 24u32
+    if top == 2u32 {
+        to = load(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32).to_u64(), size)
+        return true
+    }
+    if top == 3u32 {
+        to = 0u32
+        if sys.guest.swram9.mapped {
+            let from: u64 = sys.guest.swram9.base + (addr & sys.guest.swram9.mask).to_u64()
+            to = load(ar.b[SWRAM..SWRAM + SWRAM_LEN], from, size)
+        }
+        return true
+    }
+    false
+}
+
 /// Aligns `addr`, which a fetch may pass unaligned.
 @overflow(wrap)
 @inline(always)
 fn bus9_read(mut c: Cpu, mut sys: Sys, mut ar: Arena, at: u32, size: u32) -> u32 {
     let addr: u32 = at & ~(size - 1u32)
-    if (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32 {
-        return load(ar.b[BIOS9..BIOS9 + BIOS9_LEN], (addr & 0xFFFu32).to_u64(), size)
-    }
-    let top: u32 = addr >> 24u32
-    if top == 2u32 { return load(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32).to_u64(), size) }
-    if top == 3u32 {
-        if !sys.guest.swram9.mapped { return 0u32 }
-        let from: u64 = sys.guest.swram9.base + (addr & sys.guest.swram9.mask).to_u64()
-        return load(ar.b[SWRAM..SWRAM + SWRAM_LEN], from, size)
-    }
+    let v: u32 = 0u32
+    if ram_read9(sys, ar, addr, size, mut v) { return v }
     io_read9(mut c, mut sys, mut ar, size << 3u32, addr)
 }
 
@@ -144,28 +161,44 @@ pub fn ram_write7(sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) -> bo
     true
 }
 
+/// Reads RAM or the BIOS as the ARM7 does, at `addr`, which is aligned, with its R15 at
+/// `pc`; false when `addr` is neither.
+@overflow(wrap)
+@inline(always)
+pub fn ram_read7(sys: Sys, ar: Arena, pc: u32, addr: u32, size: u32, mut to: u32) -> bool {
+    if addr < 0x4000u32 {
+        // the BIOS is readable only by code running in it, and below `biosprot` only by
+        // code below it
+        if pc >= 0x4000u32 || (addr < sys.guest.biosprot && pc >= sys.guest.biosprot) {
+            to = 0xFFFF_FFFFu32 >> (32u32 - (size << 3u32))
+            return true
+        }
+        to = load(ar.b[BIOS7..BIOS7 + BIOS7_LEN], addr.to_u64(), size)
+        return true
+    }
+    let top: u32 = addr >> 24u32
+    if top == 2u32 {
+        to = load(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32).to_u64(), size)
+        return true
+    }
+    if top == 3u32 {
+        if (addr & 0x0080_0000u32) == 0u32 && sys.guest.swram7.mapped {
+            let from: u64 = sys.guest.swram7.base + (addr & sys.guest.swram7.mask).to_u64()
+            to = load(ar.b[SWRAM..SWRAM + SWRAM_LEN], from, size)
+            return true
+        }
+        to = load(ar.b[WRAM7..WRAM7 + WRAM7_LEN], (addr & 0xFFFFu32).to_u64(), size)
+        return true
+    }
+    false
+}
+
 @overflow(wrap)
 @inline(always)
 fn bus7_read(mut c: Cpu, mut sys: Sys, mut ar: Arena, at: u32, size: u32) -> u32 {
     let addr: u32 = at & ~(size - 1u32)
-    if addr < 0x4000u32 {
-        // the BIOS is readable only by code running in it, and below `biosprot` only by
-        // code below it
-        let pc: u32 = c.r[15u64]
-        if pc >= 0x4000u32 || (addr < sys.guest.biosprot && pc >= sys.guest.biosprot) {
-            return 0xFFFF_FFFFu32 >> (32u32 - (size << 3u32))
-        }
-        return load(ar.b[BIOS7..BIOS7 + BIOS7_LEN], addr.to_u64(), size)
-    }
-    let top: u32 = addr >> 24u32
-    if top == 2u32 { return load(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32).to_u64(), size) }
-    if top == 3u32 {
-        if (addr & 0x0080_0000u32) == 0u32 && sys.guest.swram7.mapped {
-            let from: u64 = sys.guest.swram7.base + (addr & sys.guest.swram7.mask).to_u64()
-            return load(ar.b[SWRAM..SWRAM + SWRAM_LEN], from, size)
-        }
-        return load(ar.b[WRAM7..WRAM7 + WRAM7_LEN], (addr & 0xFFFFu32).to_u64(), size)
-    }
+    let v: u32 = 0u32
+    if ram_read7(sys, ar, c.r[15u64], addr, size, mut v) { return v }
     io_read7(mut c, mut sys, mut ar, size << 3u32, addr)
 }
 

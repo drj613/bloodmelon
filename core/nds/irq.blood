@@ -5,6 +5,7 @@
 namespace nds;
 
 pub const IRQ_TIMER0: u32 = 3
+pub const IRQ_DMA0: u32 = 8
 
 @derive(Copy)
 pub struct Irq {

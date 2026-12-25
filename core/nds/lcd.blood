@@ -43,7 +43,7 @@ pub fn start_frame(mut sys: Sys, mut ar: Arena) {
     let cnt: u32 = sys.guest.lcd.capture_cnt
     let shows: bool = ((sys.guest.lcd.disp_cnt >> 16u32) & 3u32) == 3u32
         || ((cnt & (1u32 << 25u32)) != 0u32 && ((cnt >> 29u32) & 3u32) != 0u32)
-    sys.guest.lcd.run_fifo = shows || dmas_in_mode(mut sys, mut ar, ARM9, 4u32)
+    sys.guest.lcd.run_fifo = shows || dmas_in_mode(mut sys, ARM9, 4u32)
     sys.guest.lcd.total_scanlines = 0u32
     start_scanline(mut sys, mut ar, 0u32)
     if recording(sys) { close_call(mut sys) }
@@ -70,7 +70,7 @@ pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {
 /// The LCD's two events, `EVENT_LCD` and `EVENT_DISPLAY_FIFO`.
 pub fn lcd_event(mut sys: Sys, mut ar: Arena, id: u32, func: u32, param: u32) {
     if id == EVENT_DISPLAY_FIFO {
-        display_fifo(mut sys, mut ar, param)
+        display_fifo(mut sys, param)
     } else if func == LCD_START_HBLANK {
         start_hblank(mut sys, mut ar, param)
     } else if func == LCD_START_SCANLINE {
@@ -89,9 +89,9 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
     sys.guest.lcd.vcount = v
 
     if v >= 2u32 && v < 194u32 {
-        check_dmas(mut sys, mut ar, ARM9, 3u32)
+        check_dmas(mut sys, ARM9, 3u32)
     } else if v == 194u32 {
-        stop_dmas(mut sys, mut ar, ARM9, 3u32)
+        stop_dmas(mut sys, ARM9, 3u32)
     }
     if v < 192u32 && sys.guest.lcd.run_fifo { schedule_event(mut sys, EVENT_DISPLAY_FIFO, false, 32u32, 0u32, 0u32) }
 
@@ -100,9 +100,9 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
     } else if v == 192u32 {
         set_stat_irq(mut sys, mut ar, ARM9, STAT_VBLANK)
         set_stat_irq(mut sys, mut ar, ARM7, STAT_VBLANK)
-        stop_dmas(mut sys, mut ar, ARM9, 4u32)
-        check_dmas(mut sys, mut ar, ARM9, 1u32)
-        check_dmas(mut sys, mut ar, ARM7, 0x11u32)
+        stop_dmas(mut sys, ARM9, 4u32)
+        check_dmas(mut sys, ARM9, 1u32)
+        check_dmas(mut sys, ARM7, 0x11u32)
         gx_vblank(mut sys, mut ar)
         if sys.guest.lcd.capture_enable {
             sys.guest.lcd.capture_cnt &= 0x7FFF_FFFFu32
@@ -132,7 +132,7 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
 fn start_hblank(mut sys: Sys, mut ar: Arena, line: u32) {
     sys.guest.lcd.stat[0u64] |= STAT_HBLANK
     sys.guest.lcd.stat[1u64] |= STAT_HBLANK
-    if sys.guest.lcd.vcount < 192u32 { check_dmas(mut sys, mut ar, ARM9, 2u32) }
+    if sys.guest.lcd.vcount < 192u32 { check_dmas(mut sys, ARM9, 2u32) }
     // unlike the other two, the HBlank interrupt is raised on every line
     for num in 0u32..2u32 {
         if (sys.guest.lcd.stat[num.to_u64()] & 0x10u32) != 0u32 { set_irq(mut sys, mut ar, num, 1u32) }
@@ -155,9 +155,9 @@ fn set_stat_irq(mut sys: Sys, mut ar: Arena, num: u32, flag: u32) {
 }
 
 /// `DisplayFIFO` for dot `x`: its DMA moves the next 8 pixels in.
-fn display_fifo(mut sys: Sys, mut ar: Arena, x: u32) {
+fn display_fifo(mut sys: Sys, x: u32) {
     if x < 256u32 {
-        check_dmas(mut sys, mut ar, ARM9, 4u32)
+        check_dmas(mut sys, ARM9, 4u32)
         schedule_event(mut sys, EVENT_DISPLAY_FIFO, true, 6u32 * 8u32, 0u32, x + 8u32)
     }
 }

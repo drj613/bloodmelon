@@ -7,8 +7,8 @@ are parts of the video hardware.
 
 Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM, BIOS), CP15
 with the protection unit, the access timing tables, the main loop with its event list,
-interrupts, halt and sleep, the timers, the system control registers and the timing of the
-LCD. The behaviour is that of melonDS 94f9bf5, its bugs included.
+interrupts, halt and sleep, the timers, the DMA channels, the system control registers and
+the timing of the LCD. The behaviour is that of melonDS 94f9bf5, its bugs included.
 
 The other devices are not in the loop yet. A run reads the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
@@ -121,6 +121,7 @@ runs a loop that looks none of them up.
 |---|---|
 | `nds replay` against `refcore run --hash` | Frames of a real program match the reference, call for call |
 | `nds follow` on the streams of `refcore quirks` | Nine of the ten rare scheduler cases. It cannot make the sleeping pass of `sleep` |
+| `nds follow` on the streams of `refcore cases` | DMA and timer cases match, call for call |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
 | `blood test` | Stops, savestates, snapshots and the loop's scheduling rules |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
@@ -139,9 +140,10 @@ runs a loop that looks none of them up.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- DMA, IPC, the cartridge, 3D, sound, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math
-  registers and the keys are not in the loop: nothing runs without a stream. The LCD keeps time
-  but draws nothing, and the display FIFO's pixels are not kept. Their state loads and saves.
+- IPC, the cartridge, 3D, sound, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math registers,
+  the keys and the DMA fill registers are not in the loop: a run stops at its first call into
+  one without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels
+  are not kept. Their state loads and saves.
 - A request for GBA mode ends the run with an error.
 - A savestate with a slot-2 cartridge (`GBCS`) is refused.
 - A savestate holding a value this core would trap on, such as a timer shift of 3, is refused;

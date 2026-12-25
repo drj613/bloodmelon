@@ -1,9 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from melonDS (DMA.h, DMA.cpp). Copyright 2016-2026 melonDS team.
+// Ported from melonDS (DMA.h, DMA.cpp, NDS.cpp). Copyright 2016-2026 melonDS team.
 
-/// The eight DMA channels, four of the ARM9 then four of the ARM7, and the ARM9's fill
-/// registers.
+/// The eight DMA channels, four of the ARM9 then four of the ARM7. A channel that runs stops
+/// its CPU and moves units on that CPU's clock until its count is done, the turn's target is
+/// reached or the geometry FIFO stalls it.
 namespace nds;
+
+// CNT, the upper half of DMAxCNT and the unit count below it
+const DMA_DST_INC: u32 = 0x0060_0000      // both bits: increment, and reload at each start
+const DMA_SRC_INC: u32 = 0x0180_0000      // both bits: increment, and reload at each start
+const DMA_REPEAT: u32 = 0x0200_0000
+const DMA_32BIT: u32 = 0x0400_0000
+const DMA_IRQ: u32 = 0x4000_0000
+const DMA_ENABLE: u32 = 0x8000_0000
+
+/// Units a geometry FIFO transfer moves each time it starts.
+const GX_BATCH: u32 = 112
+
+// NDS.h `Mem9_*` and `Mem7_*`: one bit a region, so that two addresses share a region when
+// the bits meet. An address with no bit shares one with nothing.
+const MEM9_BIOS: u32 = 0x0000_0004
+const MEM9_MAIN_RAM: u32 = 0x0000_0008
+const MEM9_WRAM: u32 = 0x0000_0010
+const MEM9_IO: u32 = 0x0000_0020
+const MEM9_PALETTE: u32 = 0x0000_0040
+const MEM9_OAM: u32 = 0x0000_0080
+const MEM9_VRAM: u32 = 0x0000_0100
+const MEM9_GBA_ROM: u32 = 0x0002_0000
+const MEM9_GBA_RAM: u32 = 0x0004_0000
+const MEM7_BIOS: u32 = 0x0000_0001
+const MEM7_MAIN_RAM: u32 = 0x0000_0002
+const MEM7_WRAM: u32 = 0x0000_0004
+const MEM7_IO: u32 = 0x0000_0008
+const MEM7_WIFI0: u32 = 0x0000_0010
+const MEM7_WIFI1: u32 = 0x0000_0020
+const MEM7_VRAM: u32 = 0x0000_0040
+const MEM7_GBA_ROM: u32 = 0x0000_0100
+const MEM7_GBA_RAM: u32 = 0x0000_0200
 
 @derive(Copy)
 pub struct DmaChannel {
@@ -32,7 +65,8 @@ pub struct Dma {
     fill: [u32; 4] = [0u32; 4],    // DMAxFILL
 }
 
-/// One `DMAx` section.
+/// One `DMAx` section. A burst count past the table, or a table with no last zero to bring
+/// the count back, would index outside the table.
 fn walk_dma_channel(mut c: Codec, mut d: DmaChannel) {
     c.u32(mut d.src_addr)
     c.u32(mut d.dst_addr)
@@ -47,8 +81,434 @@ fn walk_dma_channel(mut c: Codec, mut d: DmaChannel) {
     c.u32(mut d.running)
     c.b32(mut d.in_progress)
     c.b32(mut d.is_gxfifo_dma)
-    c.u32(mut d.mram_burst_count)
+    c.u32_max("DMA burst count", mut d.mram_burst_count, 255u32)
     c.b32(mut d.executing)
     c.b32(mut d.stall)
-    c.u8s(mut d.mram_burst_table)
+    c.u8s_ending_in_0("DMA burst table end", mut d.mram_burst_table)
+}
+
+// Registers: SAD, DAD and CNT of each channel from 0x040000B0, twelve bytes a channel.
+// Each CPU sees its own four. There are no 8-bit accesses, and only CNT takes 16-bit ones.
+
+/// A read of CPU `num` at `at`, from 0x040000B0 to 0x040000DF.
+pub fn dma_read_register(sys: Sys, num: u32, width: u32, at: u32) -> u32 {
+    let rel: u32 = at - 0x0400_00B0u32
+    let n: u64 = (num * 4u32 + rel / 12u32).to_u64()
+    let reg: u32 = (rel % 12u32) / 4u32
+    if width == 32u32 {
+        match reg {
+            0u32 => sys.guest.dma.channel[n].src_addr,
+            1u32 => sys.guest.dma.channel[n].dst_addr,
+            _ => sys.guest.dma.channel[n].cnt,
+        }
+    } else if width == 16u32 && reg == 2u32 {
+        (sys.guest.dma.channel[n].cnt >> ((at & 2u32) * 8u32)) & 0xFFFFu32
+    } else {
+        0u32
+    }
+}
+
+pub fn dma_write_register(mut sys: Sys, mut ar: Arena, num: u32, width: u32, at: u32, val: u32) {
+    let rel: u32 = at - 0x0400_00B0u32
+    let n: u64 = (num * 4u32 + rel / 12u32).to_u64()
+    let reg: u32 = (rel % 12u32) / 4u32
+    if width == 32u32 {
+        match reg {
+            0u32 => sys.guest.dma.channel[n].src_addr = val,
+            1u32 => sys.guest.dma.channel[n].dst_addr = val,
+            _ => write_cnt(mut sys, mut ar, n, val),
+        }
+    } else if width == 16u32 && reg == 2u32 {
+        let old: u32 = sys.guest.dma.channel[n].cnt
+        let half: u32 = val & 0xFFFFu32
+        let new: u32 = if (at & 2u32) == 0u32 { (old & 0xFFFF_0000u32) | half } else { (old & 0xFFFFu32) | (half << 16u32) }
+        write_cnt(mut sys, mut ar, n, new)
+    }
+}
+
+/// `DMA::WriteCnt`. Setting the enable bit latches the addresses and the start mode.
+fn write_cnt(mut sys: Sys, mut ar: Arena, n: u64, val: u32) {
+    let old: u32 = sys.guest.dma.channel[n].cnt
+    sys.guest.dma.channel[n].cnt = val
+    if (old & DMA_ENABLE) != 0u32 || (val & DMA_ENABLE) == 0u32 { return }
+
+    sys.guest.dma.channel[n].cur_src_addr = sys.guest.dma.channel[n].src_addr
+    sys.guest.dma.channel[n].cur_dst_addr = sys.guest.dma.channel[n].dst_addr
+    sys.guest.dma.channel[n].dst_addr_inc = match val & DMA_DST_INC {
+        0x0020_0000u32 => -1i32,
+        0x0040_0000u32 => 0i32,
+        _ => 1i32,
+    }
+    sys.guest.dma.channel[n].src_addr_inc = match val & DMA_SRC_INC {
+        0x0080_0000u32 => -1i32,
+        0x0100_0000u32 => 0i32,
+        _ => 1i32,
+    }
+    let cpu: u32 = if n < 4u64 { ARM9 } else { ARM7 }
+    let mode: u32 = if cpu == ARM9 { (val >> 27u32) & 7u32 } else { ((val >> 28u32) & 3u32) | 0x10u32 }
+    sys.guest.dma.channel[n].start_mode = mode
+    if (mode & 7u32) == 0u32 {
+        start_dma(mut sys, n)
+    } else if mode == 0x05u32 || mode == 0x12u32 {
+        cart_check_dma(mut sys, mut ar, cpu)
+    } else if mode == 0x07u32 {
+        gx_check_dma(mut sys, mut ar)
+    }
+}
+
+/// `DMA::Start`: sets up one batch and takes the CPU's bus. A channel that is running
+/// stays as it is.
+fn start_dma(mut sys: Sys, n: u64) {
+    if sys.guest.dma.channel[n].running != 0u32 { return }
+    let id: u32 = n.to_u32()
+    if recording(sys) {
+        let d: DmaChannel = sys.guest.dma.channel[n]
+        record_dma_start(mut sys, id, d.src_addr, d.dst_addr, d.cnt)
+    }
+    let cpu: u32 = id >> 2u32
+    let num: u32 = id & 3u32
+    let cnt: u32 = sys.guest.dma.channel[n].cnt
+
+    if !sys.guest.dma.channel[n].in_progress {
+        // ARM9 counts are 21 bits, ARM7 channel 3 has 16 and the others 14; 0 is the most
+        let mask: u32 = if cpu == ARM9 { 0x001F_FFFFu32 } else if num == 3u32 { 0xFFFFu32 } else { 0x3FFFu32 }
+        let count: u32 = cnt & mask
+        sys.guest.dma.channel[n].rem_count = if count == 0u32 { mask + 1u32 } else { count }
+    }
+    let left: u32 = sys.guest.dma.channel[n].rem_count
+    sys.guest.dma.channel[n].iter_count = if sys.guest.dma.channel[n].start_mode == 7u32 && left > GX_BATCH { GX_BATCH } else { left }
+
+    if (cnt & DMA_SRC_INC) == DMA_SRC_INC { sys.guest.dma.channel[n].cur_src_addr = sys.guest.dma.channel[n].src_addr }
+    if (cnt & DMA_DST_INC) == DMA_DST_INC { sys.guest.dma.channel[n].cur_dst_addr = sys.guest.dma.channel[n].dst_addr }
+
+    sys.guest.dma.channel[n].is_gxfifo_dma = cpu == ARM9 && (sys.guest.dma.channel[n].cur_src_addr >> 24u32) == 2u32
+        && sys.guest.dma.channel[n].cur_dst_addr == 0x0400_0400u32 && sys.guest.dma.channel[n].dst_addr_inc == 0i32
+    sys.guest.dma.channel[n].running = 2u32
+    // the reference drops the burst table and keeps the count
+    sys.guest.dma.channel[n].mram_burst_table = [0u8; 256]
+    sys.guest.dma.channel[n].in_progress = true
+    stop_cpu(mut sys, cpu, 1u32 << num)
+    if recording(sys) { close_call(mut sys) }
+}
+
+/// `CheckDMAs`: starts the enabled channels of CPU `num` that wait for `mode`.
+pub fn check_dmas(mut sys: Sys, num: u32, mode: u32) {
+    if recording(sys) { record_dma_check(mut sys, num, mode) }
+    let first: u64 = num.to_u64() * 4u64
+    for n in first..first + 4u64 {
+        if sys.guest.dma.channel[n].start_mode == mode && (sys.guest.dma.channel[n].cnt & DMA_ENABLE) != 0u32 {
+            start_dma(mut sys, n)
+        }
+    }
+    if recording(sys) { close_call(mut sys) }
+}
+
+/// `StopDMAs`: disables the channels of CPU `num` in `mode`.
+pub fn stop_dmas(mut sys: Sys, num: u32, mode: u32) {
+    if recording(sys) { record_dma_stop_mode(mut sys, num, mode) }
+    let first: u64 = num.to_u64() * 4u64
+    for n in first..first + 4u64 {
+        if sys.guest.dma.channel[n].start_mode == mode { sys.guest.dma.channel[n].cnt &= ~DMA_ENABLE }
+    }
+}
+
+/// `DMAsInMode`: an enabled channel of CPU `num` is in `mode`.
+pub fn dmas_in_mode(mut sys: Sys, num: u32, mode: u32) -> bool {
+    let first: u64 = num.to_u64() * 4u64
+    let found: bool = false
+    for n in first..first + 4u64 {
+        if sys.guest.dma.channel[n].start_mode == mode && (sys.guest.dma.channel[n].cnt & DMA_ENABLE) != 0u32 { found = true }
+    }
+    if recording(sys) { record_dma_in_mode(mut sys, num, mode, found) }
+    found
+}
+
+/// `DMA::StallIfRunning`: a channel that is moving units now stops after the current one.
+pub fn dma_stall(mut sys: Sys, channel: u32) {
+    let n: u64 = channel.to_u64()
+    if recording(sys) { record_dma_stall(mut sys, channel, sys.guest.dma.channel[n].executing) }
+    if sys.guest.dma.channel[n].executing { sys.guest.dma.channel[n].stall = true }
+}
+
+/// `DMA::Run` of channel 0 to 7. Recorded for idle channels too.
+pub fn dma_run(mut sys: Sys, mut ar: Arena, channel: u32) {
+    let n: u64 = channel.to_u64()
+    if recording(sys) {
+        let d: DmaChannel = sys.guest.dma.channel[n]
+        record_dma_run(mut sys, channel, d.running, d.rem_count, d.iter_count)
+    }
+    if sys.guest.dma.channel[n].running != 0u32 {
+        if channel < 4u32 { run9(mut sys, mut ar, n) } else { run7(mut sys, mut ar, n) }
+    }
+    if recording(sys) { close_call(mut sys) }
+}
+
+@inline(never)
+fn run9(mut sys: Sys, mut ar: Arena, n: u64) { run_channel(ARM9, mut sys, mut ar, n) }
+@inline(never)
+fn run7(mut sys: Sys, mut ar: Arena, n: u64) { run_channel(ARM7, mut sys, mut ar, n) }
+
+/// `DMA::Run9` and `DMA::Run7`. `cpu` is a constant in each caller.
+@inline(always)
+fn run_channel(cpu: u32, mut sys: Sys, mut ar: Arena, n: u64) {
+    let line: u64 = cpu.to_u64()
+    if sys.guest.lines[line].ts >= sys.guest.lines[line].target { return }
+
+    sys.guest.dma.channel[n].executing = true
+    // the first unit after a start pays the non-sequential times
+    let first: bool = sys.guest.dma.channel[n].running == 2u32
+    sys.guest.dma.channel[n].running = 1u32
+
+    // a write of CNT during the run does not change its width
+    let wide: bool = (sys.guest.dma.channel[n].cnt & DMA_32BIT) != 0u32
+    if cpu == ARM9 {
+        if wide { transfer9_32(first, mut sys, mut ar, n) } else { transfer9_16(first, mut sys, mut ar, n) }
+    } else {
+        if wide { transfer7_32(first, mut sys, mut ar, n) } else { transfer7_16(first, mut sys, mut ar, n) }
+    }
+
+    sys.guest.dma.channel[n].executing = false
+    sys.guest.dma.channel[n].stall = false
+    finish(cpu, mut sys, mut ar, n)
+}
+
+// One loop for each CPU and width, so that neither is looked at in it.
+@inline(never)
+fn transfer9_16(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM9, false, first, mut sys, mut ar, n) }
+@inline(never)
+fn transfer9_32(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM9, true, first, mut sys, mut ar, n) }
+@inline(never)
+fn transfer7_16(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM7, false, first, mut sys, mut ar, n) }
+@inline(never)
+fn transfer7_32(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM7, true, first, mut sys, mut ar, n) }
+
+/// Moves units until the batch is done, the channel is stalled or the CPU's target is
+/// reached. A write can change any of these, and the channel's own registers, so each unit
+/// reads them again.
+@overflow(wrap)
+@inline(always)
+fn transfer(cpu: u32, wide: bool, first: bool, mut sys: Sys, mut ar: Arena, n: u64) {
+    let line: u64 = cpu.to_u64()
+    let size: u32 = if wide { 4u32 } else { 2u32 }
+    let burststart: bool = first
+    while sys.guest.dma.channel[n].iter_count > 0u32 && !sys.guest.dma.channel[n].stall {
+        let from: u32 = sys.guest.dma.channel[n].cur_src_addr
+        let src: Side = side(cpu, sys, ar, from, wide)
+        let dst: Side = side(cpu, sys, ar, sys.guest.dma.channel[n].cur_dst_addr, wide)
+        let cycles: u32 = unit_timing(cpu, wide, burststart, src, dst, mut sys.guest.dma.channel[n])
+        // the ARM9's clock runs at twice the bus clock
+        sys.guest.lines[line].ts += (if cpu == ARM9 { cycles << 1u32 } else { cycles }).to_u64()
+        burststart = false
+
+        let val: u32 = dma_read(cpu, mut sys, mut ar, from, size)
+        dma_write(cpu, mut sys, mut ar, sys.guest.dma.channel[n].cur_dst_addr, size, val)
+
+        sys.guest.dma.channel[n].cur_src_addr += sys.guest.dma.channel[n].src_addr_inc.to_u32() * size
+        sys.guest.dma.channel[n].cur_dst_addr += sys.guest.dma.channel[n].dst_addr_inc.to_u32() * size
+        sys.guest.dma.channel[n].iter_count -= 1u32
+        sys.guest.dma.channel[n].rem_count -= 1u32
+
+        if sys.guest.lines[line].ts >= sys.guest.lines[line].target { break }
+    }
+}
+
+/// What follows a run: nothing while units of the batch are left, the CPU's bus back when
+/// the batch is done, and the end of the transfer when the count is.
+fn finish(cpu: u32, mut sys: Sys, mut ar: Arena, n: u64) {
+    let num: u32 = n.to_u32() & 3u32
+    if sys.guest.dma.channel[n].rem_count != 0u32 {
+        if sys.guest.dma.channel[n].iter_count == 0u32 {
+            sys.guest.dma.channel[n].running = 0u32
+            resume_cpu(mut sys, cpu, 1u32 << num)
+            if cpu == ARM9 && sys.guest.dma.channel[n].start_mode == 0x07u32 { gx_check_dma(mut sys, mut ar) }
+        }
+        return
+    }
+
+    if (sys.guest.dma.channel[n].cnt & DMA_REPEAT) == 0u32 { sys.guest.dma.channel[n].cnt &= ~DMA_ENABLE }
+    if (sys.guest.dma.channel[n].cnt & DMA_IRQ) != 0u32 { set_irq(mut sys, mut ar, cpu, IRQ_DMA0 + num) }
+    sys.guest.dma.channel[n].running = 0u32
+    sys.guest.dma.channel[n].in_progress = false
+    resume_cpu(mut sys, cpu, 1u32 << num)
+    if sys.guest.dma.channel[n].start_mode == (if cpu == ARM9 { 0x05u32 } else { 0x12u32 }) {
+        cart_check_dma(mut sys, mut ar, cpu)
+    }
+}
+
+/// One end of a unit: the region of its address and the bus times there.
+@derive(Copy)
+struct Side {
+    area: u32,
+    n: u32,
+    s: u32,
+}
+
+@overflow(wrap)
+@inline(always)
+fn side(cpu: u32, sys: Sys, ar: Arena, addr: u32, wide: bool) -> Side {
+    let width: u64 = if wide { 2u64 } else { 0u64 }
+    if cpu == ARM9 {
+        let area: u32 = area9(sys, addr)
+        let at: u64 = BUS_TIMES9 + (addr >> 14u32).to_u64() * 4u64 + width
+        // `BUS_TIMES9` holds the CPU's non-sequential times, 3 cycles over the bus's
+        // everywhere but main RAM
+        let penalty: u32 = if area == MEM9_MAIN_RAM { 0u32 } else { 3u32 }
+        Side { area: area, n: ar.b[at].to_u32() - penalty, s: ar.b[at + 1u64].to_u32() }
+    } else {
+        let at: u64 = BUS_TIMES7 + (addr >> 15u32).to_u64() * 4u64 + width
+        Side { area: area7(sys, addr), n: ar.b[at].to_u32(), s: ar.b[at + 1u64].to_u32() }
+    }
+}
+
+@inline(always)
+fn area9(sys: Sys, addr: u32) -> u32 {
+    match addr >> 24u32 {
+        2u32 => MEM9_MAIN_RAM,
+        3u32 => MEM9_WRAM,
+        4u32 => MEM9_IO,
+        5u32 => MEM9_PALETTE,
+        6u32 => MEM9_VRAM,
+        7u32 => MEM9_OAM,
+        // EXMEMCNT gives the GBA slot to one CPU; to the other nothing is there
+        8u32 | 9u32 => if (sys.guest.exmemcnt0 & 0x80u32) == 0u32 { MEM9_GBA_ROM } else { 0u32 },
+        10u32 => if (sys.guest.exmemcnt0 & 0x80u32) == 0u32 { MEM9_GBA_RAM } else { 0u32 },
+        255u32 => if addr >= 0xFFFF_0000u32 { MEM9_BIOS } else { 0u32 },
+        _ => 0u32,
+    }
+}
+
+@inline(always)
+fn area7(sys: Sys, addr: u32) -> u32 {
+    match addr >> 24u32 {
+        0u32 => if addr < 0x0001_0000u32 { MEM7_BIOS } else { 0u32 },
+        2u32 => MEM7_MAIN_RAM,
+        3u32 => MEM7_WRAM,
+        4u32 => if addr < 0x0480_0000u32 { MEM7_IO }
+            else if addr < 0x0480_8000u32 { MEM7_WIFI0 }
+            else if addr < 0x0481_0000u32 { MEM7_WIFI1 }
+            else { 0u32 },
+        6u32 => MEM7_VRAM,
+        8u32 | 9u32 => if (sys.guest.exmemcnt0 & 0x80u32) != 0u32 { MEM7_GBA_ROM } else { 0u32 },
+        10u32 => if (sys.guest.exmemcnt0 & 0x80u32) != 0u32 { MEM7_GBA_RAM } else { 0u32 },
+        _ => 0u32,
+    }
+}
+
+/// `DMA::UnitTimings9_16`, `9_32`, `7_16` and `7_32`: the bus cycles of one unit. A
+/// transfer with main RAM at one end and an incrementing address there follows a burst
+/// table, whose count the channel keeps.
+@overflow(wrap)
+@inline(always)
+fn unit_timing(cpu: u32, wide: bool, first: bool, src: Side, dst: Side, mut d: DmaChannel) -> u32 {
+    let main: u32 = if cpu == ARM9 { MEM9_MAIN_RAM } else { MEM7_MAIN_RAM }
+    // main RAM bursts differently with these at the other end
+    let slow: u32 = if cpu == ARM9 { MEM9_GBA_ROM } else { MEM7_GBA_ROM | MEM7_WIFI0 | MEM7_WIFI1 }
+    if src.area == main {
+        if dst.area == main { return if wide { 18u32 } else { 16u32 } }
+        if d.src_addr_inc > 0i32 {
+            if first || d.mram_burst_table[d.mram_burst_count.to_u64()] == 0u8 {
+                load_read_bursts(mut d, wide, (dst.area & slow) != 0u32, dst.n, dst.s)
+            }
+            return next_burst(mut d)
+        }
+        // TODO in the reference: not quite right for the GBA slot
+        let back: u32 = if !wide {
+            if (d.cur_src_addr & 0x1Fu32) == 0x1Eu32 { 7u32 } else { 8u32 }
+        } else {
+            if (d.cur_src_addr & 0x1Fu32) != 0x1Cu32 { 9u32 } else if dst.n == 2u32 { 7u32 } else { 8u32 }
+        }
+        back + (if first { dst.n } else { dst.s })
+    } else if dst.area == main {
+        if d.dst_addr_inc > 0i32 {
+            if first || d.mram_burst_table[d.mram_burst_count.to_u64()] == 0u8 {
+                load_write_bursts(mut d, wide, (src.area & slow) != 0u32, src.n, src.s)
+            }
+            return next_burst(mut d)
+        }
+        (if first { src.n } else { src.s }) + (if wide { 8u32 } else { 7u32 })
+    } else if (src.area & dst.area) != 0u32 {
+        src.n + dst.n + 1u32
+    } else if first {
+        src.n + dst.n
+    } else {
+        src.s + dst.s
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+fn next_burst(mut d: DmaChannel) -> u32 {
+    let cycles: u32 = d.mram_burst_table[d.mram_burst_count.to_u64()].to_u32()
+    d.mram_burst_count += 1u32
+    cycles
+}
+
+/// A burst table from main RAM to a bus with times `n` and `s`; `slow`: the GBA slot, or
+/// Wi-Fi for the ARM7.
+@inline(never)
+fn load_read_bursts(mut d: DmaChannel, wide: bool, slow: bool, n: u32, s: u32) {
+    if !wide {
+        if !slow { load_bursts(mut d, MRAM_READ16_BUS) }
+        else if s == 4u32 { load_bursts(mut d, MRAM_READ16_GBA4) }
+        else { load_bursts(mut d, MRAM_READ16_GBA6) }
+    } else if slow {
+        if s == 8u32 { load_bursts(mut d, MRAM_READ32_GBA4) } else { load_bursts(mut d, MRAM_READ32_GBA6) }
+    } else if n == 2u32 {
+        load_bursts(mut d, MRAM_READ32_BUS16)
+    } else {
+        load_bursts(mut d, MRAM_READ32_BUS32)
+    }
+}
+
+/// A burst table from a bus with times `n` and `s` to main RAM.
+@inline(never)
+fn load_write_bursts(mut d: DmaChannel, wide: bool, slow: bool, n: u32, s: u32) {
+    if !wide {
+        if !slow { load_bursts(mut d, MRAM_WRITE16_BUS) }
+        else if s == 4u32 { load_bursts(mut d, MRAM_WRITE16_GBA4) }
+        else { load_bursts(mut d, MRAM_WRITE16_GBA6) }
+    } else if slow {
+        if s == 8u32 { load_bursts(mut d, MRAM_WRITE32_GBA4) } else { load_bursts(mut d, MRAM_WRITE32_GBA6) }
+    } else if n == 2u32 {
+        load_bursts(mut d, MRAM_WRITE32_BUS16)
+    } else {
+        load_bursts(mut d, MRAM_WRITE32_BUS32)
+    }
+}
+
+/// The channel's table becomes `table`, which ends in the zero that restarts it.
+fn load_bursts(mut d: DmaChannel, table: [u8]) {
+    d.mram_burst_count = 0u32
+    d.mram_burst_table = [0u8; 256]
+    let _ = std.slice.copy_bytes(mut d.mram_burst_table[0u64..table.len()], table)
+}
+
+/// A unit's read, on the bus of CPU `cpu`.
+@inline(always)
+fn dma_read(cpu: u32, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u32 {
+    let al: u32 = addr & ~(size - 1u32)
+    let v: u32 = 0u32
+    let ram: bool = if cpu == ARM9 {
+        ram_read9(sys, ar, al, size, mut v)
+    } else {
+        ram_read7(sys, ar, sys.guest.lines[1u64].pc, al, size, mut v)
+    }
+    if !ram {
+        io_read(mut sys, mut ar, cpu, size << 3u32, addr)
+    } else if recording(sys) {
+        record_ram_read(mut sys, cpu, size << 3u32, addr, v)
+    } else {
+        v
+    }
+}
+
+/// A unit's write, on the bus of CPU `cpu`.
+@inline(always)
+fn dma_write(cpu: u32, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    let ram: bool = if cpu == ARM9 { ram_write9(sys, mut ar, addr, size, val) } else { ram_write7(sys, mut ar, addr, size, val) }
+    if !ram {
+        io_write(mut sys, mut ar, cpu, size << 3u32, addr, val)
+    } else if recording(sys) {
+        record_ram_write(mut sys, cpu, size << 3u32, addr, val)
+    }
 }

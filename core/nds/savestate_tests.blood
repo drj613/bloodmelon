@@ -190,6 +190,12 @@ fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) 
     sys.guest.powcnt2 = 4u32
     assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": POWCNT2 = 4 is out of range (limit 3)")
     sys.guest.powcnt2 = 0u32
+    sys.guest.dma.channel[5u64].mram_burst_count = 256u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": DMA burst count = 256 is out of range (limit 255)")
+    sys.guest.dma.channel[5u64].mram_burst_count = 0u32
+    sys.guest.dma.channel[7u64].mram_burst_table[255u64] = 2u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": DMA burst table end = 2 is out of range (limit 0)")
+    sys.guest.dma.channel[7u64].mram_burst_table[255u64] = 0u8
     sys.guest.timers.counter[7u64] = 1u32 << 26u32
     assert refusal(mut c9, mut c7, mut sys, mut ar)
         .ends_with(": Counter = 67108864 is out of range (limit 67108863)")

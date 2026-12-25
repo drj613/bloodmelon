@@ -291,6 +291,15 @@ pub fn Codec.u8s(mut c: Codec, mut v: [u8]) {
     c.pos += n
 }
 
+/// Bytes of which the last must be 0.
+pub fn Codec.u8s_ending_in_0(mut c: Codec, name: str, mut v: [u8]) {
+    let last: u64 = c.pos + v.len() - 1u64
+    c.u8s(mut v)
+    if c.mode == .Check && last < c.src.len() && c.src[last] != 0u8 {
+        c.fail_at(last, "$name = ${c.src[last]} is out of range (limit 0)")
+    }
+}
+
 pub fn Codec.u16s(mut c: Codec, mut v: [u16]) {
     for i in 0..v.len() { c.u16(mut v[i]) }
 }

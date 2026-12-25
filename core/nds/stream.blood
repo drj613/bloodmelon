@@ -39,6 +39,7 @@ pub const K_SLEEP: u32 = 18
 pub const K_DMA_CHECK: u32 = 19
 pub const K_DMA_STOP_MODE: u32 = 20
 pub const K_DMA_IN_MODE: u32 = 21
+pub const K_DMA_START: u32 = 22
 pub const K_DMA_RUN: u32 = 23
 pub const K_DMA_STALL: u32 = 24
 pub const K_TIMERS: u32 = 25
@@ -46,12 +47,14 @@ pub const K_TIMER_OVERFLOW: u32 = 26
 pub const K_GX_RUN: u32 = 27
 pub const K_GX_CYCLES: u32 = 28
 pub const K_GX_CHECK_IRQ: u32 = 29
+pub const K_GX_CHECK_DMA: u32 = 30
 pub const K_GX_VBLANK: u32 = 31
 pub const K_GX_ENABLE: u32 = 32
 pub const K_START_FRAME: u32 = 34
 pub const K_BLANK_FRAME: u32 = 35
 pub const K_RESTART_3D: u32 = 36
 pub const K_LCD_POWER: u32 = 37
+pub const K_CART_DMA: u32 = 38
 pub const K_CART_SELECT: u32 = 39
 pub const K_SPU_POWER: u32 = 40
 pub const K_WIFI_POWER: u32 = 42
@@ -87,7 +90,7 @@ pub const TAG_OTHER: u32 = 21
 
 /// The parts that are in the core: a call into one runs.
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
-    | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD)
+    | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -145,9 +148,6 @@ pub struct Stream {
     /// No loop of the core runs: records at depth 0 are calls made by the host, which also
     /// sets the clocks (`refcore quirks`).
     harness: bool = false,
-    /// DMA runs open: only DMA moves a CPU's clock from outside, so these take it from
-    /// the stream.
-    dma_runs: u32 = 0,
     fail: u32 = 0,               // STREAM_*, the first one
     failed_at: u64 = 0,
     want: Rec = Rec {},
@@ -336,7 +336,7 @@ pub fn record_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32)
     let tag: u32 = address_tag(num, aligned(width, addr))
     let at: u64 = sys.host.stream.taken
     let value: u32 = open_call(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
-    if written(tag) {
+    if in_core(num, tag, aligned(width, addr)) {
         let own: u32 = part_read(mut sys, mut ar, num, width, addr)
         check_result(mut sys, at, tag, addr, width, num, value, own)
         value = own
@@ -354,7 +354,7 @@ pub fn record_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32
     if num == ARM9 && addr >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, width, aligned(width, addr), val) }
     let tag: u32 = address_tag(num, aligned(width, addr))
     let _: u32 = open_call(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
-    if written(tag) {
+    if in_core(num, tag, aligned(width, addr)) {
         part_write(mut sys, mut ar, num, width, addr, val)
     } else {
         follow(mut sys, mut ar, sys.host.stream.depth)
@@ -442,6 +442,55 @@ pub fn record_lcd_power(mut sys: Sys, val: u32) { enter_call(mut sys, K_LCD_POWE
 @inline(never)
 pub fn record_map_wram(mut sys: Sys, val: u32) { note(mut sys, K_MAP_WRAM, TAG_MEMCTL, val, 0u32, 0u32, 0u32) }
 
+/// SAD, DAD and CNT of channel `id`; `close_call` ends it.
+@inline(never)
+pub fn record_dma_start(mut sys: Sys, id: u32, src: u32, dst: u32, cnt: u32) {
+    let _: u32 = open_call(mut sys, K_DMA_START, TAG_DMA, id, src, dst, cnt, 0u32)
+}
+
+/// A run of channel `id`, idle or not; `close_call` ends it.
+@inline(never)
+pub fn record_dma_run(mut sys: Sys, id: u32, running: u32, rem: u32, iter: u32) {
+    let _: u32 = open_call(mut sys, K_DMA_RUN, TAG_DMA, id, running, rem, iter, 0u32)
+}
+
+@inline(never)
+pub fn record_dma_stall(mut sys: Sys, id: u32, executing: bool) {
+    note(mut sys, K_DMA_STALL, TAG_DMA, id, if executing { 1u32 } else { 0u32 }, 0u32, 0u32)
+}
+
+@inline(never)
+pub fn record_dma_check(mut sys: Sys, num: u32, mode: u32) { enter_call(mut sys, K_DMA_CHECK, TAG_DMA, num, mode) }
+
+@inline(never)
+pub fn record_dma_stop_mode(mut sys: Sys, num: u32, mode: u32) { note(mut sys, K_DMA_STOP_MODE, TAG_DMA, num, mode, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_dma_in_mode(mut sys: Sys, num: u32, mode: u32, found: bool) {
+    note(mut sys, K_DMA_IN_MODE, TAG_DMA, num, mode, 0u32, if found { 1u32 } else { 0u32 })
+}
+
+/// A DMA channel's read of RAM or a BIOS. A harness stream does not hold the CPU's own
+/// writes to RAM, so there the value is the stream's.
+@inline(never)
+pub fn record_ram_read(mut sys: Sys, num: u32, width: u32, addr: u32, value: u32) -> u32 {
+    let at: u64 = sys.host.stream.taken
+    let want: u32 = open_call(mut sys, K_READ, TAG_RAM, addr, width, num, value, WILD_D)
+    close_call(mut sys)
+    if sys.host.stream.harness { return want }
+    if want != value && sys.host.stream.fail == 0u32 {
+        sys.host.stream.want = made(sys, K_READ, TAG_RAM, addr, width, num, want)
+        sys.host.stream.got = made(sys, K_READ, TAG_RAM, addr, width, num, value)
+        fail_record(mut sys, STREAM_RAM_VALUE, at)
+    }
+    value
+}
+
+@inline(never)
+pub fn record_ram_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
+    note(mut sys, K_WRITE, TAG_RAM, addr, width, num, val)
+}
+
 /// The value the open read returned must be the one its record, number `at`, holds. `a`, `b`
 /// and `c` are the read's arguments.
 @cold
@@ -497,10 +546,6 @@ pub fn follow_one(mut sys: Sys, mut ar: Arena) -> bool {
     true
 }
 
-fn takes_clocks(sys: Sys, r: Rec) -> bool {
-    sys.host.stream.dma_runs != 0u32 || (sys.host.stream.harness && r.depth == 0u32)
-}
-
 fn set_clocks(mut sys: Sys, r: Rec) {
     sys.guest.lines[0u64].ts = r.ts9
     sys.guest.lines[1u64].ts = r.ts7
@@ -520,7 +565,8 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
         stream_fail(mut sys, STREAM_DEPTH)
         return
     }
-    if takes_clocks(sys, r) {
+    // with no loop running, a call from outside the written parts sets the clocks
+    if sys.host.stream.harness && r.depth == 0u32 {
         set_clocks(mut sys, r)
     } else if r.ts9 != sys.guest.lines[0u64].ts || r.ts7 != sys.guest.lines[1u64].ts || r.cpu != sys.guest.conductor.cur_cpu {
         sys.host.stream.want = r
@@ -532,11 +578,6 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
     if !written(r.to) {
         environment(mut sys, r)
         advance(mut sys)
-        if r.kind == K_DMA_RUN && sys.host.stream.harness {
-            sys.host.stream.dma_runs += 1u32
-            follow(mut sys, mut ar, r.depth.to_u64() + 1u64)
-            sys.host.stream.dma_runs -= 1u32
-        }
         return
     }
 
@@ -587,10 +628,15 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_STOP => stop_cpu(mut sys, r.a, r.b),
         K_RESUME => resume_cpu(mut sys, r.a, r.b),
         K_HALT => halt(mut sys, r.a, r.b),
-        K_GX_STALL => gxfifo_stall(mut sys, mut ar),
+        K_GX_STALL => gxfifo_stall(mut sys),
         K_GX_UNSTALL => gxfifo_unstall(mut sys),
         K_SLEEP => enter_sleep(mut sys),
         K_TIMERS => run_timers(mut sys, mut ar, r.a),
+        K_DMA_CHECK => check_dmas(mut sys, r.a, r.b),
+        K_DMA_STOP_MODE => stop_dmas(mut sys, r.a, r.b),
+        K_DMA_IN_MODE => { let _ = dmas_in_mode(mut sys, r.a, r.b) },
+        K_DMA_RUN => dma_run(mut sys, mut ar, r.a),
+        K_DMA_STALL => dma_stall(mut sys, r.a),
         K_MAP_WRAM => map_swram(mut sys, r.a),
         K_START_FRAME => start_frame(mut sys, mut ar),
         K_BLANK_FRAME => blank_frame(mut sys),
@@ -660,20 +706,12 @@ fn bus_call(mut sys: Sys, mut ar: Arena, r: Rec) {
 /// What a device reads from RAM. Nothing for the BIOS, whose protection depends on the
 /// ARM7's R15.
 fn ram_peek(sys: Sys, ar: Arena, num: u32, addr: u32, size: u32) -> Option<u32> {
-    let al: u32 = ~(size - 1u32)
     let top: u32 = addr >> 24u32
-    if top == 2u32 { return Option.Some(load(ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], (addr & 0x3F_FFFFu32 & al).to_u64(), size)) }
-    if top != 3u32 { return Option.None }
-    if num == ARM9 {
-        if !sys.guest.swram9.mapped { return Option.Some(0u32) }
-        let at: u64 = sys.guest.swram9.base + (addr & sys.guest.swram9.mask & al).to_u64()
-        return Option.Some(load(ar.b[SWRAM..SWRAM + SWRAM_LEN], at, size))
-    }
-    if (addr & 0x0080_0000u32) == 0u32 && sys.guest.swram7.mapped {
-        let at: u64 = sys.guest.swram7.base + (addr & sys.guest.swram7.mask & al).to_u64()
-        return Option.Some(load(ar.b[SWRAM..SWRAM + SWRAM_LEN], at, size))
-    }
-    Option.Some(load(ar.b[WRAM7..WRAM7 + WRAM7_LEN], (addr & 0xFFFFu32 & al).to_u64(), size))
+    if top != 2u32 && top != 3u32 { return Option.None }
+    let at: u32 = addr & ~(size - 1u32)
+    let v: u32 = 0u32
+    let _: bool = if num == ARM9 { ram_read9(sys, ar, at, size, mut v) } else { ram_read7(sys, ar, 0u32, at, size, mut v) }
+    Option.Some(v)
 }
 
 // The unwritten parts the main loop and the written parts call.
@@ -683,39 +721,14 @@ pub fn fire_unwritten(mut sys: Sys, mut ar: Arena, tag: u32, id: u32, func: u32,
     let _: u32 = answered(mut sys, mut ar, K_FIRE, tag, id, func, param, 0u32, 0u32)
 }
 
-/// `DMA::Run` of channel 0 to 7. Recorded for idle channels too.
-pub fn dma_run(mut sys: Sys, mut ar: Arena, channel: u32) {
-    if !recording(sys) {
-        unwritten(mut sys, TAG_DMA)
-        return
-    }
-    let _: u32 = open_call(mut sys, K_DMA_RUN, TAG_DMA, channel, 0u32, 0u32, 0u32, WILD_B | WILD_C | WILD_D)
-    sys.host.stream.dma_runs += 1u32
-    follow(mut sys, mut ar, sys.host.stream.depth)
-    sys.host.stream.dma_runs -= 1u32
-    close_call(mut sys)
-    // the run moved its CPU's clock; the record after it was made before anything else ran
-    if sys.host.stream.fail == 0u32 && stream_has(sys) {
-        let r: Rec = next_record(sys)
-        let n: u64 = (channel >> 2u32).to_u64()
-        sys.guest.lines[n].ts = if n == 0u64 { r.ts9 } else { r.ts7 }
-    }
+/// `GPU3D::CheckFIFODMA`: starts the geometry FIFO's channels when its FIFO has room.
+pub fn gx_check_dma(mut sys: Sys, mut ar: Arena) {
+    let _: u32 = answered(mut sys, mut ar, K_GX_CHECK_DMA, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
 }
 
-pub fn dma_stall(mut sys: Sys, mut ar: Arena, channel: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_DMA_STALL, TAG_DMA, channel, 0u32, 0u32, 0u32, WILD_B)
-}
-
-pub fn check_dmas(mut sys: Sys, mut ar: Arena, num: u32, mode: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_DMA_CHECK, TAG_DMA, num, mode, 0u32, 0u32, 0u32)
-}
-
-pub fn stop_dmas(mut sys: Sys, mut ar: Arena, num: u32, mode: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_DMA_STOP_MODE, TAG_DMA, num, mode, 0u32, 0u32, 0u32)
-}
-
-pub fn dmas_in_mode(mut sys: Sys, mut ar: Arena, num: u32, mode: u32) -> bool {
-    answered(mut sys, mut ar, K_DMA_IN_MODE, TAG_DMA, num, mode, 0u32, 0u32, WILD_D) != 0u32
+/// `NDSCartSlot::CheckDMA`: starts CPU `num`'s card channels when the card has a word.
+pub fn cart_check_dma(mut sys: Sys, mut ar: Arena, num: u32) {
+    let _: u32 = answered(mut sys, mut ar, K_CART_DMA, TAG_CART, num, 0u32, 0u32, 0u32, 0u32)
 }
 
 /// `GPU3D::Run`; the record holds the engine's own time.
