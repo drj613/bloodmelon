@@ -3,8 +3,8 @@
 A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emulator core to
 [Blood](https://github.com/anomalyco/blood).
 
-It does not run a game yet. The CPUs, the 3D geometry engine and both renderers are written and
-match melonDS on recorded input. Next is the main loop, then the other devices.
+It does not run a game yet. The CPUs, the main loop, the 3D geometry engine and both renderers
+are written and match melonDS on recorded input. Next are the other devices.
 
 | Path | What it is |
 |---|---|

@@ -5,6 +5,27 @@
 /// melonDS does prints the same lines.
 namespace nds;
 
+/// The CP15 writes of melonDS's direct boot: what `putest` and `tlbtest` start from.
+fn direct_boot_cp15(mut c: Cpu, mut sys: Sys, mut ar: Arena) {
+    let writes: [(u32, u32); 24] = [
+        (0x100u32, 0x0005_2078u32), (0x200u32, 0x42u32), (0x201u32, 0x42u32), (0x300u32, 0x2u32),
+        (0x502u32, 0x1511_1011u32), (0x503u32, 0x0510_0011u32),
+        (0x600u32, 0x0400_0033u32), (0x601u32, 0x0400_0033u32),
+        (0x610u32, 0x0200_002Bu32), (0x611u32, 0x0200_002Bu32),
+        (0x620u32, 0u32), (0x621u32, 0u32),
+        (0x630u32, 0x0800_0035u32), (0x631u32, 0x0800_0035u32),
+        (0x640u32, 0x0300_001Bu32), (0x641u32, 0x0300_001Bu32),
+        (0x650u32, 0u32), (0x651u32, 0u32),
+        (0x660u32, 0xFFFF_001Du32), (0x661u32, 0xFFFF_001Du32),
+        (0x670u32, 0x027F_F017u32), (0x671u32, 0x027F_F017u32),
+        (0x910u32, 0x0300_000Au32), (0x911u32, 0x20u32),
+    ]
+    for i in 0u64..24u64 {
+        let (id, value) = writes[i]
+        cp15_write(mut c, mut sys, mut ar, id, value)
+    }
+}
+
 @overflow(wrap)
 fn pu_draw(mut s: u64) -> u32 {
     s = s * 6364136223846793005u64 + 1442695040888963407u64

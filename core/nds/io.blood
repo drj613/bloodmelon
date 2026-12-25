@@ -8,6 +8,8 @@ namespace nds;
 pub fn address_tag(num: u32, addr: u32) -> u32 {
     let top: u32 = addr >> 24u32
     if top != 4u32 {
+        // a CPU's own BIOS is memory to a record, as main RAM is
+        if (num == ARM7 && addr < 0x4000u32) || (num == ARM9 && (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32) { return TAG_RAM }
         return match top {
             2u32 | 3u32 => TAG_RAM,
             5u32 | 7u32 => TAG_GPU2D,
@@ -46,17 +48,22 @@ pub fn address_tag(num: u32, addr: u32) -> u32 {
     else { TAG_OTHER }
 }
 
+/// The address the registers see: aligned to the access (`NDS::ARM9Write16` and its
+/// neighbours). A boundary record holds the address as given.
+pub fn aligned(width: u32, addr: u32) -> u32 { addr & ~((width >> 3u32) - 1u32) }
+
 /// A read of `width` bits by CPU `num` or one of its DMA channels. A part that is not there
 /// reads as 0.
 pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+    let at: u32 = aligned(width, addr)
     if !sys.host.stream.on {
-        return if sys.host.open_bus { 0u32 } else { part_read(mut sys, mut ar, address_tag(num, addr), num, width, addr) }
+        return if sys.host.open_bus { 0u32 } else { part_read(mut sys, mut ar, address_tag(num, addr), num, width, at) }
     }
     let tag: u32 = address_tag(num, addr)
     let value: u32 = tap(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
     if written(tag) {
-        let own: u32 = part_read(mut sys, mut ar, tag, num, width, addr)
-        check_result(mut sys, value, own)
+        let own: u32 = part_read(mut sys, mut ar, tag, num, width, at)
+        check_result(mut sys, tag, addr, width, num, value, own)
         value = own
     } else {
         follow(mut sys, mut ar, sys.host.stream.depth)
@@ -66,15 +73,16 @@ pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> 
 }
 
 pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
-    if num == ARM9 { lcd_sees_write(mut sys, width, addr, val) }
+    let at: u32 = aligned(width, addr)
+    if num == ARM9 { lcd_sees_write(mut sys, width, at, val) }
     if !sys.host.stream.on {
-        if !sys.host.open_bus { part_write(mut sys, mut ar, address_tag(num, addr), num, width, addr, val) }
+        if !sys.host.open_bus { part_write(mut sys, mut ar, address_tag(num, addr), num, width, at, val) }
         return
     }
     let tag: u32 = address_tag(num, addr)
     let _: u32 = tap(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
     if written(tag) {
-        part_write(mut sys, mut ar, tag, num, width, addr, val)
+        part_write(mut sys, mut ar, tag, num, width, at, val)
     } else {
         follow(mut sys, mut ar, sys.host.stream.depth)
     }

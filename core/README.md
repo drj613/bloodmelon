@@ -113,6 +113,7 @@ again. A CPU with no hooks, no trace and no pending pause runs a loop that looks
 | `blood test` | The arena's size, stops and state loading, and the loop's scheduling rules |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
+| `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/mainloop` | [Programs for the main loop](../tools/testroms/mainloop/README.md) match |
 | `./smc.py REF ./nds --random 400 [--hooks]` | Self-modifying programs match, with and without hooks |
 | `nds tlbtest SEED OPS` | The translation cache, one-step block transfers and fast jumps agree with the slow paths |
 | `nds putest SEED N` | The protection maps and page times after each change, one hash a line |

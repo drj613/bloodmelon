@@ -84,11 +84,11 @@ PLANTS = {
 CLEAN = "clean"
 
 
-def build(name, source, work, blood):
+def build(name, edits, source, work, blood):
     src = work / "build" / name
     shutil.rmtree(src, ignore_errors=True)
     shutil.copytree(source, src, ignore=shutil.ignore_patterns(".blood"))
-    for edit in PLANTS.get(name, []):
+    for edit in edits:
         edit.apply(src)
     out = work / "bin" / name
     out.parent.mkdir(exist_ok=True)
@@ -118,26 +118,30 @@ def fewest(catches):
     return sorted(best)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(plants=PLANTS, suite=remap.HERE, description=__doc__):
+    """`suite` is a directory with cases/; its own plants come from its plants.py."""
+    p = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ref", required=True, help="refcore built with REFCORE_HOOKS=ON")
     p.add_argument("--source", type=Path, default=CORE, help="default: core/nds")
     p.add_argument("--work", required=True, type=Path)
     p.add_argument("--blood", default="blood")
     p.add_argument("--jobs", type=int, default=2)
-    p.add_argument("names", nargs="*", help="of %s" % ", ".join([CLEAN, *PLANTS]))
+    p.add_argument("names", nargs="*", help="of %s" % ", ".join([CLEAN, *plants]))
     args = p.parse_args()
-    unknown = set(args.names) - {CLEAN, *PLANTS}
+    unknown = set(args.names) - {CLEAN, *plants}
     if unknown:
         p.error("no plant called %s" % ", ".join(sorted(unknown)))
     work = args.work.resolve()
     ref = str(Path(shutil.which(args.ref)).resolve())
-    programs = remap.cases() + ["gen-%d" % s for s in remap.SEEDS]
-    expected = remap.known()
+    programs = remap.cases(suite)
+    if suite == remap.HERE:
+        programs += ["gen-%d" % s for s in remap.SEEDS]
+    everyday_suite = remap.EVERYDAY if suite == remap.HERE else programs
+    expected = remap.known(suite)
     bios = remap.zero_bios(work)
 
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        list(pool.map(lambda n: remap.record(n, ref, work / "programs" / n), programs))
+        list(pool.map(lambda n: remap.record(n, ref, work / "programs" / n, suite), programs))
 
         def fails(core, name):
             found = remap.replay(str(core), work / "programs" / name, bios)
@@ -146,8 +150,8 @@ def main():
             return found is not None
 
         catches, bad = {}, []
-        for plant in args.names or [CLEAN, *PLANTS]:
-            core = build(plant, args.source.resolve(), work, args.blood)
+        for plant in args.names or [CLEAN, *plants]:
+            core = build(plant, plants.get(plant, []), args.source.resolve(), work, args.blood)
             caught = [n for n, hit in zip(programs, pool.map(lambda n: fails(core, n), programs)) if hit]
             if plant == CLEAN:
                 if caught:
@@ -162,7 +166,7 @@ def main():
                                                              len(caught) - len(hand)), flush=True)
 
     for plant, caught in catches.items():
-        everyday = [n for n in remap.EVERYDAY if n in caught]
+        everyday = [n for n in everyday_suite if n in caught]
         print("%-20s everyday: %s" % (plant, " ".join(everyday) or "none"))
         if caught and not everyday:
             bad.append(plant)
@@ -170,7 +174,7 @@ def main():
         print("FAILED: %s" % " ".join(bad))
         return 1
     if not args.names:
-        print("fewest programs that catch all %d plants: %s" % (len(PLANTS), " ".join(fewest(catches))))
+        print("fewest programs that catch all %d plants: %s" % (len(plants), " ".join(fewest(catches))))
     return 0
 
 

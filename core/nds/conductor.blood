@@ -81,6 +81,8 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
                 }
             },
             PHASE_SLEEP => {
+                // a step is not cut at `until`: where steps end shifts the due events
+                if sys.guest.events.now >= sys.host.until { return Stopped.Target }
                 let awake: bool = sys.guest.events.now < sys.guest.conductor.frame_target && sleep_step(mut sys, mut ar)
                 let over: bool = sys.guest.events.now >= sys.guest.conductor.frame_target
                 if awake || over {
@@ -213,7 +215,8 @@ fn stopped_in_turn(mut sys: Sys, num: u32, pc: u32, ran: bool) -> Stopped {
     Stopped.Hook { num: num, pc: pc, ran: ran }
 }
 
-/// Time passes to the next event that wakes, or the frame's end. True when it woke.
+/// Time passes to the next event sleep mode steps to, or to the frame's end. True when the
+/// console woke.
 @overflow(wrap)
 fn sleep_step(mut sys: Sys, mut ar: Arena) -> bool {
     let next: u64 = next_target_sleep(sys)

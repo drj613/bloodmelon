@@ -125,6 +125,43 @@ fn sleep_stops_the_timers(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     assert io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0100u32) == 0u32
 }
 
+/// `TotalScanlines` is 16 bits wide.
+fn scanlines_are_16_bits(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    lcd_event(mut sys, mut ar, EVENT_LCD, LCD_FINISH_FRAME, 0x1_0107u32)
+    assert sys.guest.lcd.total_scanlines == 0x107u32
+}
+
+/// Sleep mode stops at `host.until` as a running frame does, at the end of the step that
+/// reaches it, and goes on from there.
+fn sleep_stops_at_until(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.guest.events.list[EVENT_SPU.to_u64()].time = 1000u64
+    sys.guest.events.mask = 1u32 << EVENT_SPU
+    enter_sleep(mut sys)
+    sys.host.until = 500u64
+    let stopped: bool = match run(mut c9, mut c7, mut sys, mut ar) {
+        Stopped.Target => true,
+        _ => false,
+    }
+    assert stopped && sys.guest.events.now == 1000u64
+    sys.host.until = 0xFFFF_FFFF_FFFF_FFFFu64
+    let lines: u32 = match run(mut c9, mut c7, mut sys, mut ar) {
+        Stopped.Frame { lines } => lines,
+        _ => 0u32,
+    }
+    assert lines == 263u32 && sys.guest.events.now == 560190u64
+}
+
+/// A geometry FIFO that fills on the ARM7's time stops the ARM9 outright. No program
+/// reaches this: only the ARM9 writes the FIFO.
+fn full_fifo_stops_the_arm9(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.guest.conductor.cur_cpu = ARM7
+    gxfifo_stall(mut sys, mut ar)
+    assert sys.guest.lines[0u64].halted == 2u32
+}
+
 /// The start of a frame and its first slice with both CPUs halted: the LCD's first line,
 /// the ARM9's turn, its timers and the geometry engine, the ARM7 up to the same time, then
 /// the pass.
@@ -160,6 +197,9 @@ fn conductor_test(mut ar: Arena) -> u32 {
     timers_run_late(mut ar)
     sleep_stops_the_timers(mut c9, mut c7, mut ar)
     slice_order(mut c9, mut c7, mut ar)
+    scanlines_are_16_bits(mut ar)
+    sleep_stops_at_until(mut c9, mut c7, mut ar)
+    full_fifo_stops_the_arm9(mut ar)
     1u32
 }
 

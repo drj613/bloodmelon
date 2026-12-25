@@ -116,5 +116,6 @@ pub fn set_pc(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) {
     let held: i32 = c.cycles
     jump_to(c.num, mut c, mut sys, mut ar, addr, false)
     c.cycles = held
+    sys.guest.lines[c.num.to_u64()].pc = c.r[15u64]
     forget_stop(mut sys.host.hooks[c.num.to_u64()])
 }

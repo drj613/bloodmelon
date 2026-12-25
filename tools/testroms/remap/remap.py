@@ -3,10 +3,11 @@
 """Builds DS programs that change the memory map while they run, records them on the
 reference and replays them on another core. See README.md.
 
-    remap.py --ref REFCORE --core CORE [--work DIR] [--jobs N] [--all | NAME...]
+    remap.py --ref REFCORE --core CORE [--suite DIR] [--work DIR] [--jobs N] [--all | NAME...]
 
 Without names, the programs of the everyday suite run. A name is a file in cases/ without
-its suffix, or gen-SEED.
+its suffix, or gen-SEED. With --suite, the programs are those of DIR/cases, all of them run
+by default, and DIR/known.tsv lists their expected differences.
 """
 import argparse
 import concurrent.futures
@@ -44,14 +45,15 @@ class Failure(Exception):
     pass
 
 
-def cases():
-    return sorted(p.stem for p in (HERE / "cases").glob("*.S"))
+def cases(suite=HERE):
+    return sorted(p.stem for p in (suite / "cases").glob("*.S"))
 
 
-def known():
+def known(suite=HERE):
     """name -> how the core's message starts, for the differences that are expected."""
+    path = suite / "known.tsv"
     rows = {}
-    for line in (HERE / "known.tsv").read_text().splitlines():
+    for line in path.read_text().splitlines() if path.exists() else []:
         if line and not line.startswith("#"):
             name, message = line.split("\t")
             rows[name] = message
@@ -78,13 +80,13 @@ def assemble(source, define, cpu, arch, base, out):
     return data + bytes(-len(data) % 512)
 
 
-def build(name, out):
+def build(name, out, suite=HERE):
     """Writes out/NAME.nds: a cartridge header, then one binary for each CPU."""
     if name.startswith("gen-"):
         source = out / (name + ".S")
         source.write_text(gen.program(int(name[4:])))
     else:
-        source = HERE / "cases" / (name + ".S")
+        source = suite / "cases" / (name + ".S")
     arm9 = assemble(source, "ARM9", "arm946e-s", "armv5te", ARM9_BASE, out)
     arm7 = assemble(source, "ARM7", "arm7tdmi", "armv4t", ARM7_BASE, out)
     header = bytearray(0x200)
@@ -129,10 +131,10 @@ def check_program(stream):
             raise Failure("the %s did not finish in %d frames on the reference" % (CPU[cpu], FRAMES))
 
 
-def record(name, ref, out):
+def record(name, ref, out, suite=HERE):
     """Builds the program and runs it on the reference: start state, stream, per-frame hashes."""
     out.mkdir(parents=True, exist_ok=True)
-    rom = build(name, out)
+    rom = build(name, out, suite)
     checked([ref, "run", "--rom", str(rom), "--frames", str(FRAMES), "--hash", "all,insns",
              "--out", str(out / "ref.tsv"), "--stream", str(out / "stream.bin"),
              "--stream-start", str(out / "start.state")])
@@ -170,6 +172,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ref", required=True, help="refcore built with REFCORE_HOOKS=ON")
     p.add_argument("--core", required=True, help="the core under test: CORE replay STATE STREAM FRAMES BIOSDIR")
+    p.add_argument("--suite", help="a directory with its own cases/ and known.tsv")
     p.add_argument("--work", help="keep the ROMs and streams here")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--all", action="store_true", help="every case and %d generated programs" % len(SEEDS))
@@ -179,17 +182,23 @@ def main():
         if not shutil.which(program):
             p.error("%s is not a program" % program)
     ref, core = (str(Path(shutil.which(x)).resolve()) for x in (args.ref, args.core))
-    names = cases() + ["gen-%d" % s for s in SEEDS] if args.all else args.names or EVERYDAY
+    suite = Path(args.suite).resolve() if args.suite else HERE
+    if args.suite:
+        names = cases(suite) if args.all else args.names or cases(suite)
+    else:
+        names = cases(suite) + ["gen-%d" % s for s in SEEDS] if args.all else args.names or EVERYDAY
+    if not names:
+        p.error("%s has no cases" % suite)
 
     temp = None if args.work else tempfile.TemporaryDirectory(prefix="remap-")
     work = Path(args.work or temp.name).resolve()
     bios = zero_bios(work)
-    expected = known()
+    expected = known(suite)
 
     def one(name):
         out = work / name
         try:
-            record(name, ref, out)
+            record(name, ref, out, suite)
             found = replay(core, out, bios)
         except Failure as e:
             return name, "BROKEN", str(e)

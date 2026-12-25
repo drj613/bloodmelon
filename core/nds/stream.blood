@@ -13,6 +13,8 @@
 /// over its stubs below.
 namespace nds;
 
+// The numbers are the stream format's. The kinds with no constant are calls between two
+// devices that are not written: the player takes their records and makes nothing of them.
 pub const K_FRAME: u32 = 1
 pub const K_TURN: u32 = 2
 pub const K_TURN_END: u32 = 3
@@ -34,7 +36,6 @@ pub const K_SLEEP: u32 = 18
 pub const K_DMA_CHECK: u32 = 19
 pub const K_DMA_STOP_MODE: u32 = 20
 pub const K_DMA_IN_MODE: u32 = 21
-pub const K_DMA_START: u32 = 22
 pub const K_DMA_RUN: u32 = 23
 pub const K_DMA_STALL: u32 = 24
 pub const K_TIMERS: u32 = 25
@@ -42,18 +43,14 @@ pub const K_TIMER_OVERFLOW: u32 = 26
 pub const K_GX_RUN: u32 = 27
 pub const K_GX_CYCLES: u32 = 28
 pub const K_GX_CHECK_IRQ: u32 = 29
-pub const K_GX_CHECK_DMA: u32 = 30
 pub const K_GX_VBLANK: u32 = 31
 pub const K_GX_ENABLE: u32 = 32
-pub const K_GX_XPOS: u32 = 33
 pub const K_START_FRAME: u32 = 34
 pub const K_BLANK_FRAME: u32 = 35
 pub const K_RESTART_3D: u32 = 36
 pub const K_LCD_POWER: u32 = 37
-pub const K_CART_DMA: u32 = 38
 pub const K_CART_SELECT: u32 = 39
 pub const K_SPU_POWER: u32 = 40
-pub const K_SAMPLE: u32 = 41
 pub const K_WIFI_POWER: u32 = 42
 pub const K_MAP_WRAM: u32 = 43
 pub const K_KEYS: u32 = 44
@@ -291,12 +288,16 @@ fn open_call(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, w
     want.d
 }
 
-/// The value the open call returned must be the one its record holds.
+/// The value the open read returned must be the one its record holds. `a`, `b` and `c` are
+/// the read's arguments.
 @cold
-pub fn check_result(mut sys: Sys, want: u32, got: u32) {
+pub fn check_result(mut sys: Sys, to: u32, a: u32, b: u32, c: u32, want: u32, got: u32) {
     if !sys.host.stream.on || sys.host.stream.fail != 0u32 || want == got { return }
-    sys.host.stream.want.d = want
-    sys.host.stream.got.d = got
+    // the record as it was made: outside the call it opened
+    sys.host.stream.depth -= 1u64
+    sys.host.stream.want = made(mut sys, K_READ, to, a, b, c, want)
+    sys.host.stream.got = made(mut sys, K_READ, to, a, b, c, got)
+    sys.host.stream.depth += 1u64
     stream_fail(mut sys, STREAM_RESULT)
 }
 
@@ -350,9 +351,8 @@ fn set_clocks(mut sys: Sys, r: Rec) {
 
 /// Makes the call that `r` records, or takes `r` when no written part is involved.
 fn take_record(mut sys: Sys, mut ar: Arena, r: Rec, depth: u64) {
-    // inside a call that did not run, a record from a written part is one the core would
-    // have had to make by itself
-    if depth != 0u64 && written(r.from) {
+    // a written part's own call, met here, is one the core would have had to make by itself
+    if r.depth != 0u32 && written(r.from) {
         sys.host.stream.want = r
         stream_fail(mut sys, STREAM_NOT_MADE)
         return
@@ -402,7 +402,16 @@ fn environment(mut sys: Sys, r: Rec) {
     match r.kind {
         // an unwritten event is fired by the pass, which has cleared its bit
         K_FIRE => sys.guest.events.mask &= ~(1u32 << r.a),
-        K_WRITE => if r.c == ARM9 { lcd_sees_write(mut sys, r.b, r.a, r.d) },
+        K_WRITE => if r.c == ARM9 { lcd_sees_write(mut sys, r.b, aligned(r.b, r.a), r.d) },
+        // the main loop makes this record itself; without it, the time the passes reached
+        // must still be the frame's
+        K_FRAME => if sys.host.stream.harness && sys.guest.events.now != (r.c.to_u64() | (r.d.to_u64() << 32u64)) {
+            sys.host.stream.want = r
+            sys.host.stream.got = r
+            sys.host.stream.got.c = sys.guest.events.now.to_u32()
+            sys.host.stream.got.d = (sys.guest.events.now >> 32u64).to_u32()
+            stream_fail(mut sys, STREAM_DIFFERS)
+        },
         _ => {},
     }
 }
@@ -430,33 +439,30 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_BLANK_FRAME => blank_frame(mut sys),
         K_RESTART_3D => restart_3d(mut sys),
         K_LCD_POWER => lcd_power(mut sys, mut ar, r.a),
-        K_PASS => {
-            let time: u64 = r.c.to_u64() | (r.d.to_u64() << 32u64)
-            if r.b == 0u32 {
-                run_system(mut sys, mut ar, time)
-            } else {
-                // the host, in sleep mode, moves the timers along before the pass
-                sys.guest.timers.ts[0u64] = time
-                sys.guest.timers.ts[1u64] = time
-                run_system_sleep(mut sys, mut ar, time)
-            }
+        // a sleep pass follows the host moving the timers along, which only the main loop does
+        K_PASS => if r.b == 0u32 {
+            run_system(mut sys, mut ar, r.c.to_u64() | (r.d.to_u64() << 32u64))
+        } else {
+            sys.host.stream.want = r
+            stream_fail(mut sys, STREAM_CANNOT)
         },
         K_TURN => {
-            let _: Rec = made(mut sys, r.kind, r.to, r.a, r.b, r.c, r.d)
-            let n: u64 = sys.guest.conductor.cur_cpu.to_u64()
-            sys.guest.lines[n].target = r.c.to_u64() | (r.d.to_u64() << 32u64)
-            advance(mut sys)
+            sys.guest.lines[sys.guest.conductor.cur_cpu.to_u64()].target = r.c.to_u64() | (r.d.to_u64() << 32u64)
+            turn_call(mut sys, r, r.c, r.d)
         },
-        K_TURN_END => {
-            let _: Rec = made(mut sys, r.kind, r.to, r.a, r.b, r.c, r.d)
-            advance(mut sys)
-        },
-        K_FRAME => advance(mut sys),
+        K_TURN_END => turn_call(mut sys, r, 0u32, 0u32),
         _ => {
             sys.host.stream.want = r
             stream_fail(mut sys, STREAM_CANNOT)
         },
     }
+}
+
+/// A turn's record: its CPU is halted or has an interrupt line as the stream says.
+fn turn_call(mut sys: Sys, r: Rec, c: u32, d: u32) {
+    let n: u64 = sys.guest.conductor.cur_cpu.to_u64()
+    let state: u32 = sys.guest.lines[n].halted | (sys.guest.lines[n].irq << 8u32)
+    note(mut sys, r.kind, r.to, r.a, state, c, d)
 }
 
 /// A bus access by a device, or by the host of a harness stream.
@@ -595,20 +601,12 @@ fn name_of(names: str, n: u32) -> str {
     "$n"
 }
 
+/// `%X`.
 fn hex(v: u32) -> str {
-    let digits: str = "0123456789ABCDEF"
+    let digits: u32 = 1
+    while digits < 8u32 && (v >> (digits * 4u32)) != 0u32 { digits += 1u32 }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    let shift: u32 = 28u32
-    let started: bool = false
-    loop {
-        let d: u32 = (v >> shift) & 15u32
-        if d != 0u32 || started || shift == 0u32 {
-            out.push_byte(digits.byte(d.to_u64()))
-            started = true
-        }
-        if shift == 0u32 { break }
-        shift -= 4u32
-    }
+    push_hex(mut out, v.to_u64(), digits, 65u8)
     std.text.from_utf8_lossy(out.view_of())
 }
 

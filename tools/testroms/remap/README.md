@@ -20,6 +20,8 @@ You need clang, ld.lld, Python 3, a refcore built with `-DREFCORE_HOOKS=ON`, and
 
 The exit status is 0 when every program agrees, or differs exactly as `known.tsv` says.
 `--work DIR` keeps the ROMs, streams and reference output. No BIOS or game files are needed.
+`--suite DIR` runs the programs of another directory with the same runner, such as the
+[main loop programs](../mainloop/README.md).
 
 ## Programs
 

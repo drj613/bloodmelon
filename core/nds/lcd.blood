@@ -35,7 +35,7 @@ pub struct Lcd {
     disp_cnt: u32 = 0,
 }
 
-/// The line starts: flags, DMA, the VBlank at line 192 and the line match.
+/// `StartFrame`: whether the frame feeds the display FIFO, then line 0.
 pub fn start_frame(mut sys: Sys, mut ar: Arena) {
     let _: u32 = tap(mut sys, K_START_FRAME, TAG_LCD, 0u32, 0u32, 0u32, 0u32, 0u32)
     // the FIFO is fed only for a display or capture that reads it, or a DMA that writes it
@@ -75,10 +75,11 @@ pub fn lcd_event(mut sys: Sys, mut ar: Arena, id: u32, func: u32, param: u32) {
     } else if func == LCD_START_SCANLINE {
         start_scanline(mut sys, mut ar, param)
     } else if func == LCD_FINISH_FRAME {
-        sys.guest.lcd.total_scanlines = param
+        sys.guest.lcd.total_scanlines = param & 0xFFFFu32
     }
 }
 
+/// The line starts: flags, DMA, the VBlank at line 192 and the line match.
 @overflow(wrap)
 fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
     sys.guest.lcd.stat[0u64] &= ~STAT_HBLANK
@@ -187,10 +188,16 @@ pub fn lcd_read(sys: Sys, num: u32, width: u32, addr: u32) -> u32 {
     (word >> shift) & (0xFFFF_FFFFu32 >> (32u32 - width))
 }
 
-pub fn lcd_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
+/// The bits of the word holding `addr` that an access of `width` bits covers, and `val`
+/// moved onto them.
+fn in_word(width: u32, addr: u32, val: u32) -> (u32, u32) {
     let shift: u32 = (addr & 3u32) * 8u32
     let mask: u32 = (0xFFFF_FFFFu32 >> (32u32 - width)) << shift
-    let bits: u32 = (val << shift) & mask
+    (mask, (val << shift) & mask)
+}
+
+pub fn lcd_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
+    let (mask, bits) = in_word(width, addr, val)
     if (addr & 0xFCu32) == 0x04u32 {
         if (mask & 0xFFFFu32) != 0u32 { set_stat(mut sys, num, bits & 0xFFFFu32, mask & 0xFFFFu32) }
         if (mask >> 16u32) != 0u32 { set_vcount(mut sys, bits >> 16u32, mask >> 16u32) }
@@ -203,7 +210,6 @@ pub fn lcd_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
 /// A write by the ARM9 or its DMA to engine A's DISPCNT.
 pub fn lcd_sees_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
     if (addr & 0xFFFF_FFFCu32) != 0x0400_0000u32 { return }
-    let shift: u32 = (addr & 3u32) * 8u32
-    let mask: u32 = (0xFFFF_FFFFu32 >> (32u32 - width)) << shift
-    sys.guest.lcd.disp_cnt = (sys.guest.lcd.disp_cnt & ~mask) | ((val << shift) & mask)
+    let (mask, bits) = in_word(width, addr, val)
+    sys.guest.lcd.disp_cnt = (sys.guest.lcd.disp_cnt & ~mask) | bits
 }

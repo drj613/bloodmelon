@@ -6,12 +6,9 @@ namespace nds;
 
 pub const EVENT_LCD: u32 = 0
 pub const EVENT_SPU: u32 = 1
-pub const EVENT_WIFI: u32 = 2
 pub const EVENT_RTC: u32 = 3
 pub const EVENT_DISPLAY_FIFO: u32 = 4
 pub const EVENT_SPI: u32 = 9
-pub const EVENT_DIV: u32 = 10
-pub const EVENT_SQRT: u32 = 11
 /// The DS's events. The ids above them are the DSi's.
 pub const EVENTS: u32 = 12
 
