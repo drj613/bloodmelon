@@ -199,13 +199,14 @@ fn check_file(mut e: Engine, path: str, file: Vec<u8>, mut totals: Totals) -> bo
                         report(path, p, "power-on state hash", ours, want)?
                         return false
                     }
+                    power_on = false
                 } else {
                     load_state(file, p.at, mut e.g[0], mut e.ram[0])
                 }
                 p.at += n
             }
             POKE => {
-                poke(mut e, word(file, p.at), word(file, p.at + 1))
+                poke(mut e.g[0], mut e.ram[0], word(file, p.at), word(file, p.at + 1))
                 p.at += 2
             }
             COMMAND | FINISH_WORK | CLIP_READ => {
@@ -262,17 +263,17 @@ fn check_file(mut e: Engine, path: str, file: Vec<u8>, mut totals: Totals) -> bo
 }
 
 /// Writes a value that something other than a command wrote in the reference.
-fn poke(mut e: Engine, field: u32, value: u32) {
+fn poke(mut g: geometry.Geometry, mut ram: render3d.PolygonRam, field: u32, value: u32) {
     match field {
-        0 => { e.g[0].cycle_count = value.to_i32() }
-        1 => { e.g[0].gx_stat = value }
-        2 => { e.g[0].disp_cnt = value }
-        3 => { e.g[0].zero_dot_limit = value }
-        4 => { e.g[0].proj_stack_pointer = value }
-        5 => { e.g[0].tex_stack_pointer = value }
-        6 => { e.g[0].num_push_pop = value }
-        7 => { e.g[0].num_test = value }
-        _ => { e.ram[0].render_count = value }
+        0 => { g.cycle_count = value.to_i32() }
+        1 => { g.gx_stat = value }
+        2 => { g.disp_cnt = value }
+        3 => { g.zero_dot_limit = value }
+        4 => { g.proj_stack_pointer = value }
+        5 => { g.tex_stack_pointer = value }
+        6 => { g.num_push_pop = value }
+        7 => { g.num_test = value }
+        _ => { ram.render_count = value }
     }
 }
 
@@ -343,7 +344,11 @@ fn operations(file: Vec<u8>) -> Vec<Op> {
                 ops.push(Op { kind })
                 at += EXPECTED_WORDS + 1
             }
-            _ => { at += EXPECTED_WORDS }
+            CLIP_READ => {
+                ops.push(Op { kind })
+                at += EXPECTED_WORDS
+            }
+            _ => { assert false }
         }
     }
     ops
@@ -356,19 +361,7 @@ fn replay(mut g: geometry.Geometry, mut ram: render3d.PolygonRam, ops: Vec<Op>, 
         let op: Op = ops[i]
         match op.kind {
             COMMAND => { if run { g.execute(mut ram, op.a.to_u32(), op.b) } }
-            POKE => {
-                match op.a {
-                    0 => { g.cycle_count = op.b.to_i32() }
-                    1 => { g.gx_stat = op.b }
-                    2 => { g.disp_cnt = op.b }
-                    3 => { g.zero_dot_limit = op.b }
-                    4 => { g.proj_stack_pointer = op.b }
-                    5 => { g.tex_stack_pointer = op.b }
-                    6 => { g.num_push_pop = op.b }
-                    7 => { g.num_test = op.b }
-                    _ => { ram.render_count = op.b }
-                }
-            }
+            POKE => { poke(mut g, mut ram, op.a.to_u32(), op.b) }
             FINISH_WORK => { if run { g.finish_work(op.a.to_u32().to_i32()) } }
             VBLANK => { if run { g.vblank(mut ram, op.a != 0) } }
             CLIP_READ => { if run { g.update_clip_matrix() } }

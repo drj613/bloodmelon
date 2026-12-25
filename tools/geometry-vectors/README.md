@@ -33,7 +33,7 @@ minutes.
 | `g3dvec bench [--repeat N] FILE...` | instructions and cycles of the commands in the reference |
 | `run.py --work DIR VECTORS...` | builds the checker and compares |
 | `run.py --work DIR --bench N --reference G3DVEC VECTORS...` | counts both engines in turn N times |
-| `plant.py --work DIR VECTORS...` | puts eight errors into a copy of the engine, one at a time, and checks that the vectors catch each |
+| `plant.py --work DIR VECTORS...` | puts eleven errors into a copy of the engine, one at a time, and checks that the vectors catch each |
 
 The checker prints the first difference of each file with the record, command and value, and
 exits with 1 if there is any.

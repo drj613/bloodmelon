@@ -121,10 +121,8 @@ pub fn vertex_words(v: render3d.Vertex) -> [u32; 17] {
     w[9] = flag(v.clipped)
     for i in 0u64..2 { w[10 + i] = v.final_position[i].to_u32() }
     for i in 0u64..3 { w[12 + i] = v.final_color[i].to_u32() }
-    // the reference leaves the hi-res position of a clipped vertex with W 0 unwritten
-    if !(v.clipped && v.position[3] == 0) {
-        for i in 0u64..2 { w[15 + i] = v.hires_position[i].to_u32() }
-    }
+    // the reference leaves these unwritten in a clipped vertex with W 0. The files hold 0
+    for i in 0u64..2 { w[15 + i] = v.hires_position[i].to_u32() }
     w
 }
 

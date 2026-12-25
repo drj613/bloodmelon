@@ -27,7 +27,7 @@ fn Geometry.box_test(mut g: Geometry) {
 
     // -z, +z, -x, +x, -y, +y, each in the reference's corner order
     let faces: [[u64; 4]; 6] = [
-        [0u64, 1u64, 3u64, 2u64], [4u64, 5u64, 7u64, 6u64], [0u64, 2u64, 6u64, 4u64],
+        [0u64, 1u64, 3u64, 2u64], [6u64, 4u64, 5u64, 7u64], [0u64, 2u64, 6u64, 4u64],
         [1u64, 3u64, 7u64, 5u64], [0u64, 1u64, 5u64, 4u64], [3u64, 2u64, 6u64, 7u64],
     ]
     for f in 0u64..6 {

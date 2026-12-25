@@ -77,6 +77,7 @@ fn Geometry.stall_polygon_pipeline(mut g: Geometry, delay: i32, after_vertex: i3
 }
 
 /// The delay of commands 0x23 to 0x28.
+@inline(always)
 fn Geometry.vertex_delay(mut g: Geometry) {
     if g.vertex_slots_free & 1 == 0 { g.next_vertex_slot() } else { g.add_cycles(1) }
     g.normal_pipeline = 0
@@ -84,6 +85,7 @@ fn Geometry.vertex_delay(mut g: Geometry) {
 
 /// The delay of commands that can start 6 cycles after a vertex: 0x20, 0x30, 0x31, 0x72.
 @overflow(wrap)
+@inline(always)
 fn Geometry.delayed6(mut g: Geometry) {
     if g.vertex_pipeline > 2 {
         g.add_cycles(g.vertex_pipeline - 2 + 1)
@@ -96,6 +98,7 @@ fn Geometry.delayed6(mut g: Geometry) {
 /// The delay of commands that can start 8 cycles after a vertex: 0x29, 0x2A, 0x2B, 0x33,
 /// 0x34, 0x41, 0x60, 0x71.
 @overflow(wrap)
+@inline(always)
 fn Geometry.delayed8(mut g: Geometry) {
     if g.vertex_pipeline > 0 {
         g.add_cycles(g.vertex_pipeline + 1)
@@ -107,6 +110,7 @@ fn Geometry.delayed8(mut g: Geometry) {
 
 /// The delay of every other command, which can start 4 cycles after a vertex.
 @overflow(wrap)
+@inline(always)
 fn Geometry.delayed4(mut g: Geometry) {
     g.add_cycles(g.normal_pipeline + 1)
     g.normal_pipeline = 0

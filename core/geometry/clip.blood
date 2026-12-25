@@ -12,11 +12,8 @@ namespace geometry;
 /// more (undefined there); those vertices are dropped here.
 fn clip_polygon(mut v: [render3d.Vertex; 10], n: u64, start: u64, polygon_attr: u32,
                 attributes: bool) -> u64 {
-    // most polygons lie inside, and then every pass copies the vertices unchanged
-    if all_inside(v, n, start) {
-        reset_colour_fraction(mut v, n)
-        return n
-    }
+    // most polygons lie inside, and no pass changes those
+    if all_inside(v, n, start) { return n }
     // polygon attribute bit 12 clips at the far plane; clear, it drops the polygon
     let far_clips: bool = polygon_attr & (1u32 << 12) != 0
     let m: u64 = clip_axis(mut v, n, start, 2, !far_clips, attributes)
@@ -55,7 +52,8 @@ fn all_inside(v: [render3d.Vertex; 10], n: u64, start: u64) -> bool {
     true
 }
 
-/// The reference does this after each axis.
+/// Sets the fraction of each colour to its highest, as a vertex command does. The reference
+/// does this after each axis.
 @overflow(wrap)
 fn reset_colour_fraction(mut v: [render3d.Vertex; 10], n: u64) {
     for i in 0u64..n {

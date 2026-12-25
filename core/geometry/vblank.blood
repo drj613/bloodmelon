@@ -20,12 +20,17 @@ pub fn Geometry.vblank(mut g: Geometry, mut ram: render3d.PolygonRam, rendering:
     g.flush_request = 0
 }
 
+/// The half of polygon and vertex RAM in use, 0 or 1. A savestate can hold any value in
+/// `cur_ram_bank`, and the reference only tests it for 0.
+@inline(always)
+fn Geometry.ram_bank(g: Geometry) -> u64 { if g.cur_ram_bank != 0 { 1u64 } else { 0u64 } }
+
 /// Opaque polygons first, then translucent ones, each in the order submitted. Then a
 /// stable sort by `sort_key`: of all of them, or with `SWAP_BUFFERS` bit 0 (manual order)
 /// of the opaque ones only.
 @overflow(wrap)
 fn order_polygons(g: Geometry, mut ram: render3d.PolygonRam) {
-    let base: u64 = g.cur_ram_bank.to_u64() * 2048
+    let base: u64 = g.ram_bank() * 2048
     let n: u64 = g.num_polygons.to_u64()
     let opaque: u64 = 0
     let translucent: u64 = g.num_opaque_polygons.to_u64()

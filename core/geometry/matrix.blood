@@ -73,6 +73,7 @@ fn translate(mut m: [i32; 16], x: i32, y: i32, z: i32) {
 
 /// Recomputes the clip matrix if a command changed the position or projection matrix
 /// since. The caller calls this too, before the clip matrix registers are read.
+@inline(always)
 pub fn Geometry.update_clip_matrix(mut g: Geometry) {
     if !g.clip_matrix_dirty { return }
     g.clip_matrix_dirty = false

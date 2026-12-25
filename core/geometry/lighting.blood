@@ -46,7 +46,7 @@ fn Geometry.light_vector(mut g: Geometry, param: u32) {
         // 12 bits dropped, negated, then sign extended from 11 bits
         g.light_direction[l][r] = (((-(row[r] >> 12)) << 21) >> 21).to_i16()
     }
-    // the reciprocal rounds in another order: sign extend, drop 12 bits, then negate
+    // the reciprocal takes z in another order: sign extended, 12 bits dropped, then negated
     let den: i32 = -((row[2] << 9) >> 21) + 512
     g.spec_recip[l] = if den == 0 { 0 } else { (1i32 << 18) / den }
     g.add_cycles(5)

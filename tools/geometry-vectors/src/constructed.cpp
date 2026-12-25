@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <memory>
 
+#include "expose.h"
 #include "hooks.h"
 #include "record.h"
 
@@ -13,19 +14,6 @@ namespace g3dvec
 {
 namespace
 {
-// FinishWork is private. Naming a private member in an explicit template
-// instantiation is allowed, and hands out its member pointer.
-struct FinishWorkTag
-{
-    using type = void (GPU3D::*)(s32) noexcept;
-    friend type Get(FinishWorkTag);
-};
-template <typename Tag, typename Tag::type Member> struct Expose
-{
-    friend typename Tag::type Get(Tag) { return Member; }
-};
-template struct Expose<FinishWorkTag, &GPU3D::FinishWork>;
-
 struct Random
 {
     u64 state;
@@ -119,7 +107,7 @@ public:
     }
 
     // The FIFO runs dry for this many cycles.
-    void Idle(s32 cycles) { (Gpu.*Get(FinishWorkTag{}))(cycles); }
+    void Idle(s32 cycles) { (Gpu.*Get(FinishWork{}))(cycles); }
 
     // A box wide and deep enough that only its top or bottom face reaches the view.
     void Slab()
@@ -248,6 +236,29 @@ public:
             std::vector<u32> table;
             for (int i = 0; i < 32; i++) table.push_back(Rng.Next());
             Command(0x34, table);
+        }
+    }
+
+    // A vector matrix of twice the identity takes a light or a normal past the 11 bits
+    // that lighting keeps. These parameters give a zero divisor for the specular
+    // reciprocal, a z whose sign depends on when it is negated, and a specular level
+    // whose square needs an 11th bit.
+    void Doubled()
+    {
+        Command(0x10, 2);
+        Command(0x17, {0x2000, 0, 0, 0, 0x2000, 0, 0, 0, 0x2000, 0, 0, 0});
+        Command(0x32, 0x40000000 | (256u << 20));
+        Command(0x32, 0x80000000 | (512u << 20));
+        Command(0x32, 768); // x -256
+        for (u32 l = 0; l < 3; l++) Command(0x33, (l << 30) | 0x7FFF);
+        Command(0x30, 0);
+        Command(0x31, 0x7FFF); // specular only, without the table
+        Command(0x29, 0x001F00C7);
+        Command(0x40, 0);
+        for (u32 normal : {256u | (256u << 20), 256u << 20, 512u << 20})
+        {
+            Command(0x21, normal);
+            Vertex();
         }
     }
 
@@ -394,6 +405,7 @@ void Lighting(Stream& s)
     {
         // reset keeps the specular reciprocals, which the next lights then use
         if (rng.Chance(3)) s.Reset();
+        if (rng.Chance(10)) s.Doubled();
         s.Command(0x10, rng.Chance(60) ? 2 : 1);
         if (rng.Chance(30)) s.Command(0x15);
         if (rng.Chance(30)) s.Gentle(0x1A);

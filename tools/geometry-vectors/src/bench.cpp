@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "expose.h"
 #include "vectors.h"
 
 using melonDS::GPU3D;
@@ -16,25 +17,6 @@ namespace g3dvec
 {
 namespace
 {
-// The FIFO read and FinishWork are private. See constructed.cpp.
-template <typename Tag, typename Tag::type Member> struct Expose
-{
-    friend typename Tag::type Get(Tag) { return Member; }
-};
-using Entry = decltype(std::declval<GPU3D&>().CmdPIPE.Read());
-struct FifoReadTag
-{
-    using type = Entry (GPU3D::*)() noexcept;
-    friend type Get(FifoReadTag);
-};
-struct FinishTag
-{
-    using type = void (GPU3D::*)(s32) noexcept;
-    friend type Get(FinishTag);
-};
-template struct Expose<FifoReadTag, &GPU3D::CmdFIFORead>;
-template struct Expose<FinishTag, &GPU3D::FinishWork>;
-
 struct Op
 {
     u32 kind, a, b;
@@ -111,14 +93,14 @@ void Replay(GPU3D& gpu, const std::vector<Op>& ops, bool run)
             entry.Param = op.b;
             gpu.CmdPIPE.Write(entry);
             if (run) gpu.ExecuteCommand();
-            else (gpu.*Get(FifoReadTag{}))();
+            else (gpu.*Get(FifoRead{}))();
             break;
         }
         case kPoke:
             WriteField(gpu, static_cast<Field>(op.a), op.b);
             break;
         case kFinishWork:
-            if (run) (gpu.*Get(FinishTag{}))(op.a);
+            if (run) (gpu.*Get(FinishWork{}))(op.a);
             break;
         case kVBlank:
             if (!run) break;

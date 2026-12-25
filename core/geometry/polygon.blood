@@ -85,7 +85,7 @@ fn submit_polygon(mut g: Geometry, mut ram: render3d.PolygonRam) {
     }
     g.vertex_slot_counter = 1
 
-    let bank: u64 = g.cur_ram_bank.to_u64()
+    let bank: u64 = g.ram_bank()
     let slot: u64 = bank * 2048 + g.num_polygons.to_u64()
     g.num_polygons += 1
     let attr: u32 = g.cur_polygon_attr
