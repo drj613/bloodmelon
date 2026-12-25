@@ -26,8 +26,6 @@ namespace cpufuzz
 {
 namespace
 {
-// ---- counting inside the dispatch tables ------------------------------------
-
 using Handler = void (*)(ARM*);
 constexpr size_t kMaxHandlers = 512;
 
@@ -96,8 +94,6 @@ bool InstallCounters(std::string& err)
     return true;
 }
 
-// ---- main RAM write tracking ------------------------------------------------
-
 u8* g_main = nullptr;
 size_t g_page = 4096;
 std::vector<u32> g_dirty;                 // page numbers written since the last reset
@@ -126,8 +122,6 @@ extern "C" void __wrap__ZN7melonDS14ARMInterpreter9A_BLX_IMMEPNS_3ARME(ARM* cpu)
 }
 
 const std::vector<std::string>& HandlerNames() { return TheNames().list; }
-
-// ---- the console ------------------------------------------------------------
 
 struct Snapshot
 {

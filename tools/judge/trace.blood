@@ -372,8 +372,6 @@ fn finish_trace(mut c: std.sys.IoChild, mut p: Pipe, stall_ns: u64) fails { Fail
     }
 }
 
-// ---- what differed ----------------------------------------------------------
-
 pub fn hex8(v: u32) -> str { hex(v.to_u64(), 8u64) }
 pub fn hex16(v: u64) -> str { hex(v, 16u64) }
 

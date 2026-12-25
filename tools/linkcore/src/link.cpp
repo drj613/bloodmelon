@@ -84,8 +84,6 @@ u64 Link::Clock(int id) { return Ports[id].con->Clock(); }
 
 bool Link::HostGone() const { return LastHost >= 0 && !(Connected & (1 << LastHost)); }
 
-// ---- scheduling ---------------------------------------------------------
-
 // Reads the reply queue without taking from it. `used` is how many entries the
 // call consumes if it returns now.
 bool Link::RepliesComplete(int id, u64 ts, u16 aidmask, u16 connected, size_t* used, u16* ret, u16* senders) const
@@ -232,8 +230,6 @@ void Link::Quit()
     for (auto& p : Ports) p.cv.notify_all();
 }
 
-// ---- log, record and replay ---------------------------------------------
-
 void Link::LogCall(int id, Call c, const u8* data, int len, u64 ts, s64 ret, u16 aid, u16 mask)
 {
     if (!Log || QuitFlag) return;
@@ -321,8 +317,6 @@ void Link::StopRecording()
     std::unique_lock<std::mutex> l(M);
     for (auto& p : Ports) { p.recording = false; p.record.clear(); }
 }
-
-// ---- the transport calls ------------------------------------------------
 
 void Link::Begin(int id)
 {
@@ -600,8 +594,6 @@ u16 Link::RecvReplies(int id, u8* data, u64 ts, u16 aidmask)
     Record(id, Call::RecvReplies, ret, ts, 0, std::move(kept));
     return ret;
 }
-
-// ---- pair states --------------------------------------------------------
 
 namespace
 {

@@ -185,8 +185,6 @@ public:
     void ARMN##Write16(u32 a, u16 v) override { Write(NUM, 16, a, v, [&] { NDS::ARMN##Write16(a, v); }); } \
     void ARMN##Write32(u32 a, u32 v) override { Write(NUM, 32, a, v, [&] { NDS::ARMN##Write32(a, v); }); }
 
-// ---- record -------------------------------------------------------------
-
 struct Recorder
 {
     FILE* f = nullptr;
@@ -288,8 +286,6 @@ void OnTurn(uint32_t cpu, bool begin)
         Emit(K_END, cpu, 0, 0, (u32)(InsnIndex(cpu) - R.startInsns), n.Ts(cpu), 0);
     }
 }
-
-// ---- replay -------------------------------------------------------------
 
 struct Replayer
 {

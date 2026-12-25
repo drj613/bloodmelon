@@ -9,8 +9,8 @@ Little-endian. Four parts, back to back, all records of fixed size:
 | profiles | `profile_count` x 128 |
 | vectors | `vector_count` x 704 |
 
-The file size is exactly the sum. `examples/read.blood` reads it with these offsets and
-nothing else. All `u32` fields are 4-byte aligned within their record.
+The file size is exactly the sum. All `u32` fields are 4-byte aligned within their record.
+[examples/read.blood](examples/read.blood) reads a file using only these offsets.
 
 ## Header
 
@@ -175,10 +175,9 @@ cartridge accesses in any vector.
 ## Cycle counts and bus timing
 
 Cycle counts follow from the reference's formulas, the CP15 state (which decides what is
-TCM or cached; a cached access is charged a fixed 3) and the bus timing tables of a
-console after reset. The vectors do not carry the tables. `cpufuzz timings` prints them;
-for the reference these vectors were made with (cycles per non-sequential and sequential
-access, 16 and 32 bits wide):
+TCM or cached; a cached access is charged a fixed 3) and the bus timing tables of a console
+after reset. The vectors do not carry the tables. `cpufuzz timings` prints them. These are the
+reference's, in cycles per non-sequential and sequential access, 16 and 32 bits wide:
 
 | CPU | Address range | N16 | S16 | N32 | S32 |
 |---|---|---:|---:|---:|---:|
@@ -201,12 +200,12 @@ its side.
 
 ## `ub_mask`
 
-Bits that say a result rests on something the C++ standard does not fix. See README.md
-for the source lines.
+Bits that say a result rests on something the C++ standard does not fix.
+[README.md](README.md#compiler-dependent-results) lists the source lines.
 
 | Bit | Meaning | What the reference build does |
 |---:|---|---|
-| 1 | shift count of 32 or more in a carry computation | carry is bit `(s - 1) mod 32` |
+| 1 | shift count of 32 or more in a carry computation | carry is bit `(s - 1) mod 32`, as on hardware |
 | 2 | `1 << 31` on a signed int | `0x80000000` |
 | 4 | signed 64-bit overflow in a long multiply-accumulate | wraps |
 | 8 | TCM size field 23 or more | DTCM becomes 4 KiB, ITCM size 0 |

@@ -1,11 +1,8 @@
 # Where the reference and the documentation disagree
 
-For information. The port copies the reference, and so do the vectors.
-
-Sources: the ARM Architecture Reference Manual (ARM ARM), the ARM946E-S Technical
-Reference Manual, and GBATEK. "Reference" is the melonDS interpreter the vectors come
-from (upstream `94f9bf5`). This list covers behaviour found while writing the generator;
-it is not an audit of every instruction against the manuals.
+The port and the vectors copy the reference, the melonDS interpreter at upstream `94f9bf5`.
+The documentation is the ARM Architecture Reference Manual (ARM ARM), the ARM946E-S Technical
+Reference Manual and GBATEK. This list is not an audit of every instruction.
 
 ## Data aborts (ARM9)
 

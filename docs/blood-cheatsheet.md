@@ -1,32 +1,28 @@
 # Blood cheat sheet for emulator code
 
-Blood 0.0.21 on Linux x86-64, rerun with the same results on 0.0.22. Every claim comes from a program in
-[blood-examples/](blood-examples/) that was compiled and run, or is marked "read only"
-(taken from `blood guide` or the standard library source, not run).
+Blood 0.0.22, Linux x86-64. Claims come from the programs in [blood-examples/](blood-examples/),
+run on 0.0.21 with the same results on 0.0.22. "Read only" marks claims from `blood guide` or the
+standard library source that have not been run.
 
-Where 0.0.20 differs, the line says so.
+## Traps that give a wrong result
 
-## Read this first: ways to get a wrong result
-
-The compiler accepts all of these and says nothing.
+The compiler accepts all of these without a message.
 
 | Trap | What happens | Do this |
 |---|---|---|
-| `f(mut if c { a } else { b })`, also `match`, `??`, `o?`, `loop`, `try`, `o?.push(x)` | `f` changes a copy. Upstream #1982 | Name the place in each branch |
-| `let x = if c { a } else { b }` then write `x` | `x` is a copy, although `let x = a` would move. #2791 | Write through `a` or `b` |
+| `f(mut if c { a } else { b })`, also `match`, `??`, `o?`, `loop`, `try`, `o?.push(x)` | `f` changes a copy. #1982 | Name the place in each branch |
+| `let x = if c { a } else { b }`, then write `x` | `x` is a copy, although `let x = a` would move. #2791 | Write through `a` or `b` |
 | `let p = v[i]` or `let p = s.field`, then write `p` | `p` is a deep copy. #649 | `v[i].n = 1`, or pass `mut v[i]` |
 | `x += f(mut x)` | What `f` wrote to `x` is lost. #1215 | Call first, then add |
 | `f(v, g(mut v))` | `f` sees `v` after `g` changed it. #917 | Bind `g`'s result first |
 | A local `Vec` or `Bytes` whose pointer C or generated code keeps | It is freed after its last Blood use, not at scope end. #717 | Keep it in a longer-lived struct, or use `mmap` |
 | Rebuild after moving two calls around | The old code can be linked. #2519. Deleting `.blood` does not help, and the stale code can come from a build in another folder | `BLOOD_QUERY_V2_COLD=1 blood build ...` |
 
-`tools/blood-check` finds the first three. Run it on your code before you trust a test
-failure that looks impossible.
+[`tools/blood-check`](../tools/blood-check/README.md) finds the first three.
 
-## Versions and commands
+## Commands
 
 ```sh
-blood --version                        # blood 0.0.21
 blood run prog.blood                   # one file
 blood build --release -o prog          # a package
 blood test                             # builds with --dev unless --release is given
@@ -34,13 +30,13 @@ blood bench
 blood guide <topic>                    # language, ownership, bytes, ffi, perf, traps, ...
 ```
 
-`--release` keeps overflow, shift, division and bounds checks. They end the process with
-exit status 101 and a `blood trap:` line (`01b_traps.blood`).
+`--release` keeps overflow, shift, division and bounds checks. A failed check ends the process
+with exit status 101 and a `blood trap:` line (`01b_traps.blood`).
 
 ## Package layout
 
-A directory with `package.blood`, and `.blood` files that start with `namespace <name>`.
-The entry is `"<name>.main"`.
+A package is a directory with `package.blood` and `.blood` files that start with
+`namespace <name>`. The entry is `"<name>.main"`.
 
 ```blood
 Package {
@@ -50,27 +46,27 @@ Package {
 }
 ```
 
-Several packages go under a `workspace.blood` with `Workspace { members: ["app", "lib"] }`.
-A dependency is `deps: [Dep { name: "lib", source: .Path { path: "../lib" } }]`. Tests go
-in `*_tests.blood` files.
+Several packages go under a `workspace.blood` with `Workspace { members: ["app", "lib"] }`. A
+dependency is `deps: [Dep { name: "lib", source: .Path { path: "../lib" } }]`. Tests go in
+`*_tests.blood` files.
 
 ## Integers
 
 `01_ints.blood`, `02_bits_flags.blood`.
 
 - `u8` to `u64` and `i8` to `i64`. There is no implicit conversion.
-- `x.to_u8()`, `to_i32()` and the rest truncate. They never trap. A negative `i64` turned
-  into `u64` wraps silently (#594).
+- `x.to_u8()`, `to_i32()` and the rest truncate and never trap. A negative `i64` turned into
+  `u64` wraps silently (#594).
 - Sign-extend through the signed type: `b.to_i8().to_i32().to_u32()`.
-- `+ - *` trap on overflow, `<<` and `>>` trap when the count is at least the width, and
-  `/ 0` traps.
-- Wrapping: `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul`, or `@overflow(wrap)` on
-  the whole function. Under `@overflow(wrap)` shift counts are masked, so `1u32 << 33` is
-  `2`. ARM's rules for counts of 32 and more need their own branch.
+- `+ - *` trap on overflow, `<<` and `>>` trap when the count is at least the width, and `/ 0`
+  traps.
+- To wrap, use `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul`, or `@overflow(wrap)` on the
+  whole function. Under `@overflow(wrap)` shift counts are masked, so `1u32 << 33` is `2`. ARM's
+  rules for counts of 32 and more need their own branch.
 - There is no `wrapping_shl`. Use a small `@overflow(wrap)` function.
 - `>>` on a signed type is arithmetic.
-- An untyped literal shifted by a narrow count takes the count's type, so `(1 << p) > x`
-  can trap (#1672). Write `1u64 << p`.
+- An untyped literal shifted by a narrow count takes the count's type, so `(1 << p) > x` can trap
+  (#1672). Write `1u64 << p`.
 
 ### Rotates, bit fields, carry, overflow, long multiply
 
@@ -102,40 +98,36 @@ m.ram[at].to_i8().to_i32().to_u32()               // LDRSB
 std.slice.copy_bytes(mut dst[0..n], src[a..a + n])
 ```
 
-The same calls take a `Vec<u8>` or an inline array. Unaligned offsets are fine. An
-unaligned guest access still needs its own rule, such as `addr & 0x3F_FFFC`.
+The same calls take a `Vec<u8>` or an inline array. Unaligned offsets are fine. An unaligned
+guest access still needs its own rule, such as `addr & 0x3F_FFFC`.
 
 ## State layout
 
 `03_structs.blood`, `04_heap_state.blood`, `split/`.
 
 - Structs hold fixed arrays inline (`r: [u32; 16]`, `ram: [u8; 4194304]`).
-- `mut n.arm9, mut n.bus` passes two parts of one struct to a function at once. It passes
-  addresses: the callee saw the same address before and after a million calls, and the
-  allocation and buffer-copy counters did not move (`split/`). No two `mut` arguments may
-  overlap.
-- `Box.new(value)` builds `value` on the stack first. With the default 8 MiB stack, a
-  4 MiB array inside a larger struct crashed a `--dev` build and ran in `--release`. An
-  8 MiB array crashes `--dev` and `blood test`. When one stack frame would pass 16 MiB the
-  compiler refuses with `stack frame size ... exceeds limit`; an 8 MiB array in a nested
-  struct returned from a function is already enough. `ulimit -s unlimited` helps the dev
-  build. A `Vec<u8>` for the big regions avoids all of it.
-- Since 0.0.21 the handle inside `Box` is private. Write through a one-element slice:
+- `mut n.arm9, mut n.bus` passes two parts of one struct by address, with no copy. Two `mut`
+  arguments may not overlap.
+- `Box.new(value)` builds `value` on the stack first. With the default 8 MiB stack, a 4 MiB array
+  inside a larger struct crashes a `--dev` build but runs in `--release`, and an 8 MiB array also
+  crashes `blood test`. A stack frame over 16 MiB is refused (`stack frame size ... exceeds
+  limit`); an 8 MiB array in a nested struct returned from a function is enough.
+  `ulimit -s unlimited` helps the dev build. A `Vec<u8>` for big regions avoids all of this.
+- From 0.0.21 the handle inside `Box` is private. Write through a one-element slice:
 
 ```blood
 let s: [Nds] = b.view_of_mut()     // does not exist on 0.0.20
 run(mut s[0], 1000u64)
 ```
 
-- `let p = v[i]` copies. See the table at the top.
 - `b.view()` reads through a `Box`. `std.mem.size_of<T>()` gives the size.
-- A struct with a `fn` pointer field counts as holding a view, which makes some correct
-  code fail to compile (#2157).
+- A struct with a `fn` pointer field counts as holding a view, which makes some correct code fail
+  to compile (#2157).
 
 ## Bounds and overflow checks
 
-Instructions per iteration of one load and one store at a scattered address
-(`interp/`, default `--release`):
+Instructions per iteration of one load and one store at a scattered address (`interp/`, default
+`--release`):
 
 | Form | Instructions | Checks left |
 |---|---:|---|
@@ -147,8 +139,8 @@ Instructions per iteration of one load and one store at a scattered address
 | inline `[u8; 65536]`, masked index | 7.25 | none, and the loop is unrolled |
 | `mut [u8]` parameter, `requires ram.len() == 65536`, masked index | 7.25 | none |
 
-The last row is the one to use. Keep memory in a `Vec<u8>` or an array, and give hot
-functions a slice with the length stated:
+Use the last form: keep memory in a `Vec<u8>` or an array, and give hot functions a slice with
+the length stated.
 
 ```blood
 fn run(mut ram: [u8], steps: u64) requires ram.len() == 65536u64 {
@@ -159,42 +151,34 @@ fn run(mut ram: [u8], steps: u64) requires ram.len() == 65536u64 {
 run(mut heap.ram.view_of_mut(), n)
 ```
 
-There is no unchecked indexing in the standard library. To see what survived, use
+There is no unchecked indexing. To see which checks remain, use
 `blood profile ENTRY --static` or `--fn NAME --asm` (read only), or
 `blood build --release --symbols` then `objdump -d`.
 
 ## Dispatch
 
-Instructions per guest instruction in a 16-operation interpreter, 8 million steps
-(`interp/`):
+Use a `match`: it compiles to a bounds check and one jump. Instructions per guest instruction in
+a 16-operation interpreter (`interp/`):
 
 | Form | Default release | `--lto thin` |
 |---|---:|---:|
-| `match` with the bodies inline | 22.9 | 19.0 |
-| `match` calling small functions, no annotation | 22.9 | 19.0 |
+| `match` with the bodies inline, or calling small functions | 22.9 | 19.0 |
 | `match` calling `@inline(never)` functions | 25.7 | 21.7 |
 | table of `fn` values | 57.7 | 27.7 |
 | table of `CFn` addresses called with `@indirect` | 63.7 | 42.7 |
 
-Use a `match`. It compiles to a bounds check and one jump through a table. A table of `fn`
-values copies each 16-byte entry around and calls an empty drop function several times.
-`--lto thin` removes those calls.
+A handler that ends in `next(...)` compiles to a jump in `--release`, but nothing guarantees it
+and the `--dev` build overflows its stack.
 
-Tail calls: a handler that ends in `next(...)` was turned into a jump in `--release`
-(30.7 instructions against 24.6 for a plain loop over the same 4 operations). Nothing
-guarantees it, and the `--dev` build of the same program overflows its stack. Don't
-depend on it.
-
-Refused syntax: `table[i](x)` (#969, bind `let f = table[i]` first), and a `const` array
-of functions (#2446, build the table at run time). `06_fnptr.blood`.
+Refused syntax: `table[i](x)` (#969; bind `let f = table[i]` first) and a `const` array of
+functions (#2446; build the table at run time). `06_fnptr.blood`.
 
 ## Inlining
 
-- `@inline` is a hint. `@inline(never)` is obeyed. `@inline(always)` is sometimes ignored
-  (#2423, read only). `@cold` marks slow paths (read only).
+- `@inline` is a hint. `@inline(never)` is obeyed. `@inline(always)` is sometimes ignored (#2423,
+  read only). `@cold` marks slow paths (read only).
 - A release build of a large program is split into objects, and calls between them are not
-  inlined (#3423, read only). `--lto thin` fixes it, and in the table above it saves 4
-  instructions per dispatch even in a tiny program.
+  inlined (#3423, read only). `--lto thin` fixes it.
 
 ## Threads and atomics
 
@@ -213,10 +197,10 @@ ready.store(1u32, std.sync.Ordering.Release)
 ready.load(std.sync.Ordering.Acquire)
 ```
 
-`PoolTasks` runs forks on OS threads. `BLOOD_THREADS` sets the width (read only).
-`blood check` can accept a `fork` that `blood build` refuses (#2658), so build before
-believing it. `.load()` on a `view Atomic<T>` parameter or on an element of a slice that a
-call returns fails to compile (#1946, #3002, read only).
+`PoolTasks` runs forks on OS threads. `BLOOD_THREADS` sets the width (read only). `blood check`
+can accept a `fork` that `blood build` refuses (#2658), so build before believing it. `.load()`
+on a `view Atomic<T>` parameter, or on an element of a slice that a call returns, fails to
+compile (#1946, #3002, read only).
 
 ## FFI
 
@@ -232,12 +216,12 @@ provide { std.Unsafe } {
 }
 ```
 
-- Every C symbol is listed in `ffi.symbols` in `package.blood`. Wildcards work (`jit_*`).
-- `std.ffi.MutPtr.from_raw<u32>(addr)` then `.read()`, `.write(v)`, `.read_at(i)`,
+- List every C symbol in `ffi.symbols` in `package.blood`. Wildcards work (`jit_*`).
+- `std.ffi.MutPtr.from_raw<u32>(addr)`, then `.read()`, `.write(v)`, `.read_at(i)`,
   `.write_at(i, v)`, `.add(i)`. These need `std.Unsafe`.
 - `@repr(C)` structs passed as `mut s: S` arrive as `S*`. `@ptr [T]` arrives as `T*`.
-- `std.sys.Fs` has read-only mappings (`mmap_ro_os`, `mmap_ro_fd`, read only). For
-  anything writable, declare `mmap` yourself.
+- `std.sys.Fs` has read-only mappings (`mmap_ro_os`, `mmap_ro_fd`, read only). For anything
+  writable, declare `mmap` yourself.
 - Two mappings of one `memfd` page give mirrored memory (`ffimap/`).
 
 ## Generated code (JIT)
@@ -245,31 +229,34 @@ provide { std.Unsafe } {
 `jit/` runs in both `--release` and `--dev`.
 
 1. `mmap` a writable page, write the bytes, `mprotect` it to read and execute.
-2. Call it: declare `@indirect fn run(fp: u64, mut cpu: Cpu) -> u32;` in an extern
-   service, and put `"@indirect"` in `ffi.symbols`.
-3. Call back into Blood: write the callee as `@c_fn("jit_helper") fn helper(mut cpu: Cpu,
-   x: u32) -> u32`, get its address with `@c_symbol("jit_helper") fn helper() ->
-   std.ffi.CFn<u64>;` and `std.ffi.CFn.raw(...)`.
-4. A trap inside a callback ends the process with status 101 and the usual message. It
-   does not unwind through your generated frames.
-5. A `SIGSEGV` handler can repair a page and resume, which is what fastmem needs. Declare
-   it `@c_fn("name", signal_safe: true)`.
+2. To call it, declare `@indirect fn run(fp: u64, mut cpu: Cpu) -> u32;` in an extern service and
+   put `"@indirect"` in `ffi.symbols`.
+3. To call back into Blood, write the callee as
+   `@c_fn("jit_helper") fn helper(mut cpu: Cpu, x: u32) -> u32` and get its address with
+   `@c_symbol("jit_helper") fn helper() -> std.ffi.CFn<u64>;` and `std.ffi.CFn.raw(...)`.
+4. A trap inside a callback ends the process with status 101 and the usual message. It does not
+   unwind through your generated frames.
+5. A `SIGSEGV` handler can repair a page and resume, which is what fastmem needs. Declare it
+   `@c_fn("name", signal_safe: true)`.
 
-Rules that cost me time: a `@c_fn` may not need a service that has an `@indirect`
-function, so keep those in a service of their own. A signal-safe callback cannot open a
-`provide`, so it cannot get `std.Unsafe`. Use `memcpy` through FFI there. Calling into a
-`@c_fn` through `@indirect` cost 38 instructions more than a direct call, 21 with
-`--lto thin` (`interp/`, `cfn` against `call`).
+Limits:
+
+- A `@c_fn` may not need a service that has an `@indirect` function, so keep those in a service
+  of their own.
+- A signal-safe callback cannot open a `provide`, so it has no `std.Unsafe`. Use `memcpy`
+  through FFI there.
+- A call into a `@c_fn` through `@indirect` costs 38 instructions more than a direct call, 21
+  with `--lto thin` (`interp/`, `cfn` against `call`).
 
 ## OS access
 
-- **Sockets**, `09_sockets.blood`. `std.sys.Unix.listen/connect/accept`,
-  `std.sys.Net.listen/connect/accept/send/recv`. `std.os.Fd` is linear: `defer
-  std.sys.Net.close_quiet(move fd)` right after opening it.
-- **Subprocesses**, `10_process_signals.blood`. `std.sys.command("sh")`, `std.sys.arg`,
-  `std.sys.Process.run_status(c)` returns status, stdout and stderr. A timeout
-  (`c.timeout_ns`) is an error of kind `TimedOut`, not a result.
-- **Signals**: `std.sys.Signals.open([std.sys.Signal.Usr1])` and `wait`, under
+- Sockets (`09_sockets.blood`): `std.sys.Unix.listen/connect/accept`,
+  `std.sys.Net.listen/connect/accept/send/recv`. `std.os.Fd` is linear:
+  `defer std.sys.Net.close_quiet(move fd)` right after opening it.
+- Subprocesses (`10_process_signals.blood`): `std.sys.command("sh")`, `std.sys.arg`,
+  `std.sys.Process.run_status(c)` returns status, stdout and stderr. A timeout (`c.timeout_ns`)
+  is an error of kind `TimedOut`, not a result.
+- Signals: `std.sys.Signals.open([std.sys.Signal.Usr1])` and `wait`, under
   `provide { std.sys.Signals.Live }`.
 
 ## Libraries
@@ -290,8 +277,8 @@ cli.parse<Run>(std.os.args())?         // cli.report(err) prints usage errors
 ```
 
 PNG is not in `std`. It is in the `image` package that ships with the toolchain source
-(`pkg/image`). The example's header shows the workspace it needs; a path outside the
-workspace is refused.
+(`pkg/image`). The example's header shows the workspace it needs; a path outside the workspace
+is refused.
 
 ## Tests and benchmarks
 
@@ -311,44 +298,32 @@ pub fn bench_dispatch(mut b: std.perf.Bencher) -> u64 {
 A benchmark that needs a service is refused. For instruction counts inside a program, call
 `perf_event_open` through `syscall` (`interp/count.blood`).
 
-## Sanitizers, PGO, LTO
+## Sanitizers and PGO
 
-- `--lto thin` and `--lto full` built and ran.
-- `--asan`, `--tsan`, `--ubsan` exist. They need Clang's compiler-rt libraries, which this
-  machine lacks, so none ran (read only).
-- `--pgo generate`, then `--pgo use=merged.profdata`. The generate build failed to link
-  here for the same reason (#660 is a related Fedora bug). Read only.
+`--asan`, `--tsan`, `--ubsan` and `--pgo generate` need Clang's compiler-rt libraries (#660 is a
+related Fedora bug). `--pgo use=merged.profdata` applies a profile. Read only.
 
 ## Compile time and memory
 
-Generated packages with many opcode handlers, each in its own function, dispatched by one
-`match` over `u32`. Cold builds, one run each, `BLOOD_JOBS=2`, on an i7-8565U that was
-doing other work. Memory is the peak of the whole process tree.
+A generated package of 30,000 lines, one function per opcode, builds cold in 14 s with a 300 MB
+peak and rebuilds after a one-line change in 2 s (i7-8565U, `BLOOD_JOBS=2`). One large function
+is where it goes wrong:
 
-| Lines | `check` | `build --release` | rebuild, one line changed | `test` |
-|---:|---:|---:|---:|---:|
-| 5,000 | 1.2 s, 116 MB | 3.8 s, 338 MB | 1.0 s, 166 MB | 2.9 s, 198 MB |
-| 30,000 | 3.4 s, 221 MB | 14.1 s, 299 MB | 1.9 s, 189 MB | 7.5 s, 311 MB |
-
-On the same inputs 0.0.20 took 3.6 s, 11.4 s, 2.0 s and 8.2 s at 30,000 lines.
-
-One function is where it goes wrong:
-
-- A `match` whose arms each have a `let` and an array access uses memory in proportion to
-  the square of the arm count: 1,024 arms 240 MB, 2,048 arms 620 MB. A 4,096-arm version
-  was killed at 1.5 GB. The same 4,096 arms with one function each: 300 MB, 3.5 s.
+- A `match` whose arms each have a `let` and an array access uses memory in proportion to the
+  square of the arm count: 1,024 arms 240 MB, 2,048 arms 620 MB, 4,096 arms over 1.5 GB. With one
+  function per arm, 4,096 arms take 300 MB and 3.5 s.
 - About 254 `let` statements in one block are refused with "nesting exceeds maximum resolve
   depth" (#2438).
 - A very long flat function can overflow the compiler's stack (#2668, read only).
 
-So generate one function per opcode and keep the dispatch arms to a call.
+So generate one function per opcode and keep each dispatch arm to a call.
 
-## Other things that will bite
+## Other traps
 
-- A method that calls a free function of the same name could call itself (#2630). The
-  upstream reproduction behaves on 0.0.21 and crashed or hung on 0.0.20.
-- x86-64 release builds can get `bitmask().reverse_bits().swap_bytes()` wrong with newer
-  Clang (#3249, read only: it did not reproduce with Clang 22).
-- `view std.Vec<T>` or `view Bytes` no longer passes where a generic `[T]` is wanted
-  (#3077). Call `.view_of()`.
-- Type aliases need a `where` rule. `type Step = fn(u64) -> u64` is refused.
+- A method that calls a free function of the same name could call itself (#2630). The upstream
+  reproduction behaves on 0.0.21 and crashed or hung on 0.0.20.
+- x86-64 release builds can get `bitmask().reverse_bits().swap_bytes()` wrong with newer Clang
+  (#3249, read only: it did not reproduce with Clang 22).
+- `view std.Vec<T>` or `view Bytes` no longer passes where a generic `[T]` is wanted (#3077).
+  Call `.view_of()`.
+- A type alias needs a `where` rule. `type Step = fn(u64) -> u64` is refused.

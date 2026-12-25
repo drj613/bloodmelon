@@ -59,7 +59,7 @@ FileHandle* OpenFile(const std::string& path, FileMode mode)
     return f ? new FileHandle{f} : nullptr;
 }
 
-// The host's melonDS configuration directory is deliberately never read.
+// The host's melonDS configuration directory is never read.
 FileHandle* OpenLocalFile(const std::string&, FileMode) { return nullptr; }
 bool FileExists(const std::string& name) { return access(name.c_str(), F_OK) == 0; }
 bool LocalFileExists(const std::string&) { return false; }

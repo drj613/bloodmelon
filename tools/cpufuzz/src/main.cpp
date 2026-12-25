@@ -196,8 +196,6 @@ size_t CheckAll(Ref& ref, const File& f, bool forward, size_t show)
     return failed;
 }
 
-// ---- planted errors ----------------------------------------------------------
-
 struct Plant
 {
     const char* group;
@@ -317,8 +315,6 @@ int RunPlants(Ref& ref, const File& f)
     file_plant("file: profile CP15", damaged);
     return bad;
 }
-
-// ---- commands ----------------------------------------------------------------
 
 void Coverage(Ref& ref, const File& f)
 {

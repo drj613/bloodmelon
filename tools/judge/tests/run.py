@@ -59,8 +59,6 @@ def expect(result, code, what=None, **fields):
     return report
 
 
-# ---- compare ---------------------------------------------------------------
-
 @case
 def match_all_frames(j):
     r = expect(judge(j, "compare"), OK, verdict="match", frames_matched=6, frames_requested=6)
@@ -226,8 +224,6 @@ def missing_program(j):
     assert done.returncode == FAIL and "spawn" in done.stdout, done
 
 
-# ---- bisect ----------------------------------------------------------------
-
 def bisect(j, a=(), b=(), frames=6, extra=(), stale=False):
     with tempfile.TemporaryDirectory() as tmp:
         work = os.path.join(tmp, "work")
@@ -343,8 +339,6 @@ def bisect_dump_missing_with_an_old_one_left(j):
 def bisect_dump_that_is_not_the_run(j):
     expect(bisect(j, b=["insn=3:9:5:2", "dump_other=palette.bin"]), FAIL, "does not reproduce run")
 
-
-# ---- suite -----------------------------------------------------------------
 
 @case
 def suite_all_match(j):

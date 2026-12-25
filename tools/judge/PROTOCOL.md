@@ -1,10 +1,8 @@
 # Judge emulator protocol, version 1
 
 The judge compares two emulator programs, side A and side B. Either side can be any
-executable that implements this document. `tools/refcore` is the reference implementation.
-
-Both sides must start the same way: see "Start state and determinism" in
-[`../refcore/README.md`](../refcore/README.md).
+executable that implements this document. [`refcore`](../refcore/README.md) is the reference.
+Both sides start as its "Start state and determinism" section says.
 
 A change to anything below is a new protocol version. Both sides and the judge move together.
 
@@ -30,16 +28,16 @@ The judge appends the user's `--emu-arg` values, then `--a-arg`/`--b-arg`, after
 `trace` writes its records to stdout.
 
 Exit status 0 means success. `trace` exits 3 if the window was not finished. Any other
-non-zero status is a failure. The judge treats early end of output, a stall, a timeout,
-a non-zero exit and malformed output as failures, never as a match.
+non-zero status is a failure. Early end of output, a stall, a timeout, a non-zero exit and
+malformed output are failures, never a match.
 
-Output is ASCII. A program must not depend on anything else in the files the judge
-writes to or reads from: before each `bisect` step the judge removes the event logs and
-dump files of an earlier run.
+Output is ASCII. A program must not depend on anything else in the files the judge writes to
+or reads from: before each `bisect` step the judge removes the event logs and dump files of an
+earlier run.
 
 ## `run`
 
-Text, one `\n`-terminated line at a time, **flushed after every frame**:
+Text, one `\n`-terminated line at a time, flushed after every frame:
 
 ```
 # judge-run v1
@@ -129,8 +127,8 @@ Event and function ids are melonDS's scheduler numbers.
 
 ## The three commands must agree
 
-`judge bisect` reads `trace` and `dumpstate` only if they are the same execution as `run`.
-Each side is checked against its own `run` record of the traced or dumped frame:
+`judge bisect` uses `trace` and `dumpstate` output only if it is the same execution as `run`.
+It checks each side against that side's `run` record of the traced or dumped frame:
 
 - each memory, framebuffer and audio dump, and `state.mln`, hashes to its column;
 - per CPU, the number and the xxh64 of the trace records equal the `insns` columns;

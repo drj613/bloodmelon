@@ -90,8 +90,6 @@ static bool ParseGroups(const std::string& list, u32& mask)
     return true;
 }
 
-// ---- IO-visible state ---------------------------------------------------
-
 struct IoReg { u8 cpu; u8 width; u32 addr; };
 
 // Registers read through the core's own IO read path. Only registers whose
@@ -164,8 +162,6 @@ static void CollectIO(NDS& nds, std::vector<u32>& values, std::vector<std::strin
         put("TIMER%u:%s", t, "COUNTER", nds.Timers[t].Counter);
     }
 }
-
-// ---- memory regions -----------------------------------------------------
 
 struct Region { const char* name; const u8* data; size_t size; };
 
@@ -275,8 +271,6 @@ static bool SaveStateToBuffer(NDS& nds, std::vector<u8>& buf, u32& len)
     return true;
 }
 
-// ---- columns shared with replay -------------------------------------------
-
 void PrintCpuColumns(FILE* out, NDS& nds)
 {
     for (ARM* c : {(ARM*)&nds.ARM9, (ARM*)&nds.ARM7})
@@ -292,8 +286,6 @@ void PrintRamColumns(FILE* out, NDS& nds)
     for (u32 g : {H_MAINRAM, H_SWRAM, H_WRAM7, H_ITCM, H_DTCM})
         fprintf(out, "\t%016" PRIx64, HashRegions(Regions(nds, g)));
 }
-
-// ---- run ------------------------------------------------------------------
 
 int CmdRun(const Options& o)
 {
@@ -427,8 +419,6 @@ int CmdRun(const Options& o)
     if (ferror(out) || (out != stdout ? fclose(out) : fflush(out))) { fprintf(stderr, "refcore: write failed\n"); return 1; }
     return StopRequested ? 1 : 0;
 }
-
-// ---- dumpstate --------------------------------------------------------------
 
 static bool WriteFile(const std::string& path, const void* data, size_t n)
 {

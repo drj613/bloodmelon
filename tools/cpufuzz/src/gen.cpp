@@ -628,8 +628,6 @@ bool Attempt(Ref& ref, const std::vector<Profile>& profiles, const Request& q, R
     return true;
 }
 
-// ---- encodings ---------------------------------------------------------------
-
 u32 AluImmShift(u32 cond, u32 alu, u32 s, u32 rn, u32 rd, u32 amount, u32 type, u32 rm)
 {
     return cond << 28 | alu << 21 | s << 20 | rn << 16 | rd << 12 | amount << 7 | type << 5 | rm;
@@ -670,8 +668,6 @@ u32 Cp15Value(u32 id, Rng& r)
     if (id >= 0x200 && id < 0x600) return r.Chance(50) ? r.U32() : (r.Below(2) ? 0x33333333 : 0x00000042);
     return Value(r);
 }
-
-// ---- the request list --------------------------------------------------------
 
 struct Builder
 {

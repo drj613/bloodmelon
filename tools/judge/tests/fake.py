@@ -88,8 +88,6 @@ class Fake:
     def num(self, key, default=None):
         return int(self.f[key]) if key in self.f else default
 
-    # ---- the machine -------------------------------------------------------
-
     def insn_fault(self):
         """(frame, cpu, index in frame, register) of a wrong result."""
         if not self.has("insn"):
@@ -175,8 +173,6 @@ class Fake:
             (c9 + 5, c7 + 2, frame * 1000 + 9, "dma_start", 0, 0x02002000, dma, 0x84000040),
             (c9 + 18, last7, frame * 1000 + 50, "io_write", 0x20, 0x04000208, value, 0),
         ]
-
-    # ---- run ---------------------------------------------------------------
 
     def header(self, groups):
         cols = "frame nds_frame lag lines arm9_ts arm7_ts sys_ts".split()
@@ -272,8 +268,6 @@ class Fake:
         if self.has("stall_end"):
             time.sleep(3600)
 
-    # ---- trace -------------------------------------------------------------
-
     def trace(self):
         first, end = int(self.o["from"]), int(self.o["to"])
         if self.has("events") and not self.has("noevents"):
@@ -300,8 +294,6 @@ class Fake:
                 lines = lines[:-1]
             with open(self.o["events"], "w") as out:
                 out.write("\n".join(lines) + "\n")
-
-    # ---- dumpstate ---------------------------------------------------------
 
     def dumpstate(self):
         frame = int(self.o["at"]) - 1

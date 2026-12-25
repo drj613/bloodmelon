@@ -149,8 +149,6 @@ int CmdBench(const Options& o)
     return (out != stdout ? fclose(out) : fflush(out)) ? 1 : 0;
 }
 
-// ---- profile ------------------------------------------------------------
-
 static u64* Samples;
 static size_t SampleCap, SampleCount;
 static const volatile int* CurCpu;

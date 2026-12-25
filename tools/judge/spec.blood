@@ -112,8 +112,6 @@ pub fn is_output_column(c: str) -> bool {
 
 pub struct Usage { pub message: str }
 
-// ---- reports ----------------------------------------------------------------
-
 @derive(std.Json)
 pub struct ValueDiff { pub name: str, pub a: str, pub b: str }
 

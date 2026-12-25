@@ -32,8 +32,6 @@ SENDS = ("SendPacket", "SendCmd", "SendReply", "SendAck")
 STEPS = ["a", "b", "c", "fill", "load", "change", "swap", "stock", "stockjoin", "count", "solo"]
 
 
-# ---- running --------------------------------------------------------------
-
 def load1():
     return os.getloadavg()[0]
 
@@ -199,8 +197,6 @@ def run_steps(cfg, steps, jobs):
         time.sleep(1)
     return failed
 
-
-# ---- reading results ------------------------------------------------------
 
 def read_log(run):
     with open(os.path.join(run, "link.jsonl")) as f:
@@ -430,8 +426,6 @@ def instructions(run, phases, consoles):
                                    "arm7 p99": percentile(arm7, 0.99)}
     return out
 
-
-# ---- the report -----------------------------------------------------------
 
 def report(cfg):
     ran = lambda step: os.path.exists(os.path.join(cfg.dir(step), "stats.txt"))

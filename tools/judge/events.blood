@@ -158,8 +158,6 @@ pub fn event_precedes(line: str, d: InsnDiff) -> bool {
     shown.late && number(f[2]) < shown.at
 }
 
-// ---- memory diffs ------------------------------------------------------------
-
 fn base_of(area: str) -> u64 {
     match area {
         "mainram" => 0x0200_0000u64,
