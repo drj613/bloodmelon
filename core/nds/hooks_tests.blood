@@ -65,9 +65,9 @@ fn error_ends_the_turn(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: 
     load_and_grant(d, mut c9, mut c7, mut sys, mut ar)
     remove_hook(mut sys.host.hooks[0u64], HOOKED)
     c9.next0 = LDR_R2
-    c9.r[1u64] = 0x0400_0130u32
+    c9.r[1u64] = 0x0400_0000u32
     let stopped: bool = run_cpu(mut c9, mut sys, mut ar)
-    let named: bool = sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_KEYS
+    let named: bool = sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_GPU2D
     assert add_hook(mut sys.host.hooks[0u64], HOOKED)
     !stopped && named && c9.r[0u64] == 0u32
 }

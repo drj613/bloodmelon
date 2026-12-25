@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
 
-/// The event list and the timers of the `NDSG` section, and the frame counters that only a
-/// savestate uses.
+/// The event list and the timers of the `NDSG` section, and the frame counters.
 namespace nds;
 
 /// Event slots in the file. The ids from `EVENTS` up are the DSi's.
 const FILE_EVENT_SLOTS: u64 = 25
 
-/// What the reference's frame loop counts and this one does not use.
+/// What the frame loop keeps for the host. `NumFrames` is in `Conductor`, the lag flag in
+/// `Keys`.
 @derive(Copy)
 pub struct FrameCounters {
-    last_sys_clock_cycles: u64 = 0,
     frame_start_timestamp: u64 = 0,
     num_lag_frames: u32 = 0,
-    lag_frame_flag: bool = false,
     running_game: bool = false,
 }
 

@@ -20,6 +20,19 @@ def one(file, old, new=""):
     return [Edit(file, old, new)]
 
 
+def more_cases(width, way, case):
+    """Gives the ARM7 a register at a width at which it has none: the case goes in front of
+    the interrupt controller's IME of that width."""
+    if width == 8:
+        head = "        0x0400_0208u32 => irq_%s(" % way
+    else:
+        head = "        0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0214u32 => irq_%s(" % way
+    head += "sys, ARM7, %du32" % width if way == "read" else "mut sys, mut ar, ARM7, %du32" % width
+    if "%s" in case:
+        case %= "v" if width == 8 else "val"
+    return Edit("io7.blood", head, "        " + case + "\n" + head)
+
+
 def line_test(line, extra=""):
     """The work of a line is skipped while a `VCOUNT` write is pending."""
     return one("lcd.blood", "if v == %du32 {" % line, "if v == %du32 && !sys.guest.lcd.vcount_written%s {" % (line, extra))
@@ -69,10 +82,11 @@ PLANTS = {
     "bios7-too-long": one("io.blood", BIOS7, "(num == ARM7 && addr <= 0x4000u32)"),
     "bios9-too-long": one("io.blood", BIOS9, "(num == ARM9 && addr >= 0xFFFF_0000u32 && addr <= 0xFFFF_1000u32)"),
     # interrupts and halt
-    "ime-high-half": one("irq.blood", "0x08u32 => {\n", "0x08u32 | 0x0Au32 | 0x0Bu32 => {\n"),
-    "ie-high-half": one("irq.blood", "0x12u32 => if width == 16u32 {\n", "0x12u32 => if false {\n"),
-    "arm7-if16": one("irq.blood", "0x14u32 => if width == 32u32 || (width == 16u32 && num == ARM9)",
-                     "0x14u32 => if width == 32u32 || width == 16u32"),
+    "ime-high-half": one("io9.blood", "0x0400_0208u32 => irq_write(mut sys, mut ar, ARM9, 8u32, addr, v)",
+                         "0x0400_0208u32 | 0x0400_020Au32 | 0x0400_020Bu32 => irq_write(mut sys, mut ar, ARM9, 8u32, addr & ~3u32, v)"),
+    "ie-high-half": one("irq.blood", "0x12u32 => {\n", "0x12u32 => if false {\n"),
+    "arm7-if16": one("io7.blood", "0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0212u32 => irq_write(",
+                     "0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0212u32 | 0x0400_0214u32 => irq_write("),
     "arm7-needs-ime": one("irq.blood", "if num == ARM9 && (sys.guest.irq.ime[0u64]",
                           "if (sys.guest.irq.ime[num.to_u64()]"),
     "arm9-wakes-without-ime": one("irq.blood", "if num == ARM9 && (sys.guest.irq.ime[0u64] & 1u32) == 0u32 { return false }\n"),
@@ -80,25 +94,25 @@ PLANTS = {
     "prescaler-256": one("timers.blood", "2u32 => 2u32, _ => 0u32", "2u32 => 3u32, _ => 0u32"),
     "dma7-no-timers": one("conductor.blood", "ARM7, 1u32) }\n    count_turn_end(mut sys)\n    run_timers(mut sys, mut ar, ARM7)\n",
                           "ARM7, 1u32) }\n    count_turn_end(mut sys)\n"),
-    "timer3-unread": one("io.blood", "0x0100_0042u32 | 0x0100_0043u32 => timer_read(", "0x0100_0042u32 => timer_read("),
+    "timer3-unread": [Edit(f, old, " => timer_read(") for f in ("io9.blood", "io7.blood")
+                      for old in (" | 0x0400_010Cu32 | 0x0400_010Eu32 => timer_read(", " | 0x0400_010Cu32 => timer_read(")],
     # system control
-    "postflg9-bits": one("memctl.blood", "(val | (sys.guest.memctl.postflg9 & 1u32)) & 3u32",
-                         "val | (sys.guest.memctl.postflg9 & 1u32)"),
-    "exmem7-bits": one("memctl.blood", "(val & 0x7Fu32)", "(val & 0xFFFFu32)"),
-    "exmem7-read-width": one("memctl.blood", "0x204u32 => if width == 16u32 { sys.guest.exmemcnt1 } else { 0u32 },",
-                             "0x204u32 => sys.guest.exmemcnt1,"),
-    "exmem7-write-width": one("memctl.blood", "0x204u32 => if width == 16u32 { set_exmemcnt7(mut sys, mut ar, val) },",
-                              "0x204u32 => set_exmemcnt7(mut sys, mut ar, val),"),
-    "wifiwait-read-width": one("memctl.blood", "if width == 16u32 && (sys.guest.powcnt2 & 2u32) != 0u32 { sys.guest.wifiwaitcnt }",
-                               "if (sys.guest.powcnt2 & 2u32) != 0u32 { sys.guest.wifiwaitcnt }"),
-    "wifiwait-write-width": one("memctl.blood", "0x206u32 => if width == 16u32 && (sys.guest.powcnt2 & 2u32) != 0u32 {\n",
-                                "0x206u32 => if (sys.guest.powcnt2 & 2u32) != 0u32 {\n"),
+    "postflg9-bits": one("io9.blood", "(val | (sys.guest.io9.postflg & 1u32)) & 3u32",
+                         "val | (sys.guest.io9.postflg & 1u32)"),
+    "exmem7-bits": one("io7.blood", "(val & 0x007Fu32)", "(val & 0xFFFFu32)"),
+    "exmem7-read-width": [more_cases(width, "read", "0x0400_0204u32 => sys.guest.exmemcnt1,") for width in (8, 32)],
+    "exmem7-write-width": [more_cases(width, "write", "0x0400_0204u32 => write_exmemcnt7(mut sys, mut ar, %s),")
+                           for width in (8, 32)],
+    "wifiwait-read-width": [more_cases(8, "read", "0x0400_0206u32 => if (sys.guest.powcnt2 & 2u32) != 0u32 "
+                                                  "{ sys.guest.wifiwaitcnt } else { 0u32 },")],
+    "wifiwait-write-width": [more_cases(8, "write", "0x0400_0206u32 => write_wifiwaitcnt(mut sys, mut ar, %s),")],
     "wramcnt-2-bits": one("bus.blood", "sys.guest.wramcnt = val\n", "sys.guest.wramcnt = val & 3u32\n"),
-    "powcnt2-bits": one("memctl.blood", "sys.guest.powcnt2 = val & 3u32", "sys.guest.powcnt2 = val & 0xFFFFu32"),
-    "exmem-keeps-7": one("memctl.blood", "(new & 0xFF80u32) | (sys.guest.exmemcnt1 & 0x7Fu32)", "(new & 0xFF80u32)"),
-    "biosprot-twice": one("memctl.blood", "width != 8u32 && sys.guest.biosprot == 0u32", "width != 8u32"),
-    "wifiwait-unpowered": one("memctl.blood", "0x206u32 => if width == 16u32 && (sys.guest.powcnt2 & 2u32) != 0u32 {\n",
-                              "0x206u32 => if width == 16u32 {\n"),
+    "powcnt2-bits": one("io7.blood", "sys.guest.powcnt2 = val & 3u32", "sys.guest.powcnt2 = val & 0xFFFFu32"),
+    "exmem-keeps-7": one("io9.blood", "(new & 0xFF80u32) | (sys.guest.exmemcnt1 & 0x007Fu32)", "(new & 0xFF80u32)"),
+    "biosprot-twice": one("io7.blood", "if sys.guest.biosprot == 0u32 { sys.guest.biosprot = val & 0xFFFEu32 }",
+                          "sys.guest.biosprot = val & 0xFFFEu32"),
+    "wifiwait-unpowered": one("io7.blood", "(sys.guest.powcnt2 & 2u32) == 0u32 || val == sys.guest.wifiwaitcnt",
+                              "val == sys.guest.wifiwaitcnt"),
     # sleep
     "sleep-no-shift": one("events.blood", "sys.guest.events.list[n].time += offset\n"),
     "sleep-fires-late": one("events.blood", "sys.guest.events.list[n].time += offset",

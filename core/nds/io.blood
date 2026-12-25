@@ -52,12 +52,6 @@ pub fn address_tag(num: u32, addr: u32) -> u32 {
 /// neighbours). A boundary record holds the address as given.
 pub fn aligned(width: u32, addr: u32) -> u32 { addr & ~((width >> 3u32) - 1u32) }
 
-/// The core answers for part `tag` at the aligned `at`. The ARM9's DMA fill registers are
-/// not written, though the DMA channels are.
-pub fn in_core(num: u32, tag: u32, at: u32) -> bool {
-    written(tag) && !(num == ARM9 && (at & 0xFFFF_FFF0u32) == 0x0400_00E0u32)
-}
-
 /// A read of `width` bits by CPU `num` or one of its DMA channels. A part that is not there
 /// reads as 0.
 pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
@@ -74,54 +68,107 @@ pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, va
     }
 }
 
-/// An access that no written part takes. A BIOS and an address that belongs to nothing read
-/// 0 and take no write. A part that is not written stops the run.
-@cold
-fn no_register(mut sys: Sys, num: u32, addr: u32) {
-    // RCNT, which `address_tag` calls nothing, goes with the key registers around it
-    let tag: u32 = if num == ARM7 && (addr & ~1u32) == 0x0400_0134u32 { TAG_KEYS } else { address_tag(num, addr) }
-    if tag != TAG_OTHER && !in_core(num, tag, addr) { unwritten(mut sys, tag) }
+/// The written parts, and those among the rest, or none, with a register the core holds.
+const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_WIFI) | (1u32 << TAG_VRAM)
+
+/// Whether the core answers an access at the aligned `addr`: a written part's register,
+/// or one of its own among those `address_tag` gives to an unwritten part or to none.
+/// `tag` is `address_tag(num, addr)`, which every record holds already.
+@inline(always)
+pub fn core_register(tag: u32, num: u32, width: u32, addr: u32) -> bool {
+    // one test for the parts that records name by the million
+    if (HOLDS >> tag) & 1u32 == 0u32 { return false }
+    if written(tag) { return true }
+    if (addr >> 24u32) != 4u32 { return false }
+    match tag {
+        TAG_OTHER => true,                                  // unknown addresses and RCNT
+        TAG_WIFI => num == ARM9,                            // its debug registers: it has no Wi-Fi
+        _ => num == ARM7 && width == 8u32 && addr == 0x0400_0241u32,   // WRAMSTAT
+    }
 }
 
-/// The read of a written part. The aligned address picks the part.
+/// Whether the ARM7's bus hands an access to the Wi-Fi unit. A record names the unit for
+/// every address from 0x04800000 on.
+fn reaches_wifi(write: bool, width: u32, addr: u32) -> bool { addr < 0x0481_0000u32 && !(write && width == 8u32) }
+
+/// A read off the I/O registers. A debug string reads the ARM9's RAM and BIOS; a BIOS and
+/// an address that belongs to nothing read 0; any other part but slot 2 is not written.
+@cold
+fn off_page_read(mut sys: Sys, ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+    let tag: u32 = address_tag(num, addr)
+    if tag == TAG_RAM && num == ARM9 {
+        let v: u32 = 0u32
+        let _: bool = ram_read9(sys, ar, addr, width >> 3u32, mut v)
+        return v
+    }
+    if tag == TAG_GBA { return cart_gba_read(sys, num, width, addr) }
+    if tag == TAG_RAM || tag == TAG_OTHER || (tag == TAG_WIFI && !reaches_wifi(false, width, addr)) { return 0u32 }
+    unwritten(mut sys, tag)
+    0u32
+}
+
+/// A BIOS, slot 2 and an address that belongs to nothing take no write.
+@cold
+fn off_page_write(mut sys: Sys, num: u32, width: u32, addr: u32) {
+    let tag: u32 = address_tag(num, addr)
+    if tag == TAG_RAM || tag == TAG_OTHER || tag == TAG_GBA { return }
+    if tag == TAG_WIFI && !reaches_wifi(true, width, addr) { return }
+    unwritten(mut sys, tag)
+}
+
+/// A register of a part that is not written, asked for by the I/O registers with no stream
+/// to answer it: the run stops. The access itself is for the checker of tools/io-vectors.
+@cold
+pub fn other_read(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32) -> u32 {
+    unwritten(mut sys, tag)
+    0u32
+}
+
+@cold
+pub fn other_write(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32, val: u32) {
+    unwritten(mut sys, tag)
+}
+
+/// The read of a register the core answers, or with the stream off of any address. The
+/// aligned address picks the register.
 pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
     let at: u32 = aligned(width, addr)
-    match at >> 2u32 {
-        0x0100_0001u32 | 0x0100_0019u32 | 0x0100_001Au32 => lcd_read(sys, num, width, at),
-        0x0100_0040u32 | 0x0100_0041u32 | 0x0100_0042u32 | 0x0100_0043u32 => timer_read(mut sys, mut ar, num, width, at),
-        // the DMA channels, 0x040000B0 to 0x040000DF
-        w if w >= 0x0100_002Cu32 && w < 0x0100_0038u32 => dma_read_register(sys, num, width, at),
-        0x0100_0082u32 | 0x0100_0083u32 | 0x0100_0084u32 | 0x0100_0085u32 => irq_read(sys, num, width, at),
-        0x0100_0081u32 | 0x0100_00C0u32 | 0x0100_00C1u32 => memctl_read(sys, num, width, at),
-        // WRAMCNT and BIOSPROT share their words with other parts
-        0x0100_0091u32 if at == 0x0400_0247u32 => memctl_read(sys, num, width, at),
-        0x0100_00C2u32 if at == 0x0400_0308u32 => memctl_read(sys, num, width, at),
-        // the cartridge slot, 0x040001A0 to 0x040001BF and its data port
-        w if (w >= 0x0100_0068u32 && w < 0x0100_0070u32) || w == 0x0104_0004u32 =>
-            cart_read(mut sys, mut ar, num, width, at),
-        // slot 2, 0x08000000 to 0x0AFFFFFF
-        w if w >= 0x0200_0000u32 && w < 0x02C0_0000u32 => cart_gba_read(sys, num, width, at),
-        _ if num == ARM7 && at.wrapping_sub(0x0400_0400u32) < 0x120u32 => sound_read(sys, width, at),
-        _ => {
-            no_register(mut sys, num, at)
-            0u32
-        },
+    // the ARM7's I/O registers end at 0x04800000
+    if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
+        return off_page_read(mut sys, ar, num, width, at)
+    }
+    if num == ARM9 {
+        match width {
+            8u32 => io9_read8(mut sys, mut ar, at),
+            16u32 => io9_read16(mut sys, mut ar, at),
+            _ => io9_read32(mut sys, mut ar, at),
+        }
+    } else {
+        match width {
+            8u32 => io7_read8(mut sys, mut ar, at),
+            16u32 => io7_read16(mut sys, mut ar, at),
+            _ => io7_read32(mut sys, mut ar, at),
+        }
     }
 }
 
 pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
     let at: u32 = aligned(width, addr)
-    match at >> 2u32 {
-        0x0100_0001u32 | 0x0100_0019u32 | 0x0100_001Au32 => lcd_write(mut sys, num, width, at, val),
-        0x0100_0040u32 | 0x0100_0041u32 | 0x0100_0042u32 | 0x0100_0043u32 => timer_write(mut sys, mut ar, num, width, at, val),
-        w if w >= 0x0100_002Cu32 && w < 0x0100_0038u32 => dma_write_register(mut sys, mut ar, num, width, at, val),
-        0x0100_0082u32 | 0x0100_0083u32 | 0x0100_0084u32 | 0x0100_0085u32 => irq_write(mut sys, mut ar, num, width, at, val),
-        0x0100_0081u32 | 0x0100_00C0u32 | 0x0100_00C1u32 => memctl_write(mut sys, mut ar, num, width, at, val),
-        0x0100_0091u32 if at == 0x0400_0247u32 => memctl_write(mut sys, mut ar, num, width, at, val),
-        0x0100_00C2u32 if at == 0x0400_0308u32 => memctl_write(mut sys, mut ar, num, width, at, val),
-        w if (w >= 0x0100_0068u32 && w < 0x0100_0070u32) || w == 0x0104_0004u32 =>
-            cart_write(mut sys, mut ar, num, width, at, val),
-        _ if num == ARM7 && at.wrapping_sub(0x0400_0400u32) < 0x120u32 => sound_write(mut sys, width, at, val),
-        _ => no_register(mut sys, num, at),
+    if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
+        off_page_write(mut sys, num, width, at)
+        return
+    }
+    if num == ARM9 {
+        match width {
+            8u32 => io9_write8(mut sys, mut ar, at, val),
+            16u32 => io9_write16(mut sys, mut ar, at, val),
+            _ => io9_write32(mut sys, mut ar, at, val),
+        }
+    } else {
+        match width {
+            8u32 => io7_write8(mut sys, mut ar, at, val),
+            16u32 => io7_write16(mut sys, mut ar, at, val),
+            _ => io7_write32(mut sys, mut ar, at, val),
+        }
     }
 }

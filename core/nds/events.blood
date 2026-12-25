@@ -9,6 +9,8 @@ pub const EVENT_SPU: u32 = 1
 pub const EVENT_RTC: u32 = 3
 pub const EVENT_DISPLAY_FIFO: u32 = 4
 pub const EVENT_SPI: u32 = 9
+pub const EVENT_DIV: u32 = 10
+pub const EVENT_SQRT: u32 = 11
 /// The DS's events. The ids above them are the DSi's.
 pub const EVENTS: u32 = 12
 
@@ -102,21 +104,23 @@ fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
     sys.guest.events.mask &= ~(1u32 << id)
     let e: Event = sys.guest.events.list[id.to_u64()]
     let tag: u32 = EVENT_TAGS[id.to_u64()]
-    if tag == TAG_LCD {
-        if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
-        lcd_event(mut sys, mut ar, id, e.func, e.param)
-        if recording(sys) { close_call(mut sys) }
-    } else if tag == TAG_SPU {
-        if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
-        sound_mix(mut sys, mut ar, e.param)
-        if recording(sys) { close_call(mut sys) }
-    } else if tag == TAG_CART {
-        if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
-        cart_event(mut sys, mut ar, id, e.func)
-        if recording(sys) { close_call(mut sys) }
-    } else {
+    if tag != TAG_LCD && tag != TAG_SPU && tag != TAG_MATH && tag != TAG_CART {
         fire_unwritten(mut sys, mut ar, tag, id, e.func, e.param)
+        return
     }
+    if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
+    if tag == TAG_LCD {
+        lcd_event(mut sys, mut ar, id, e.func, e.param)
+    } else if tag == TAG_SPU {
+        sound_mix(mut sys, mut ar, e.param)
+    } else if tag == TAG_CART {
+        cart_event(mut sys, mut ar, id, e.func)
+    } else if id == EVENT_DIV {
+        div_done(mut sys)
+    } else {
+        sqrt_done(mut sys)
+    }
+    if recording(sys) { close_call(mut sys) }
 }
 
 /// `NextTarget`: the next event's time, but at most 64 clocks on, or up to 8 more when an

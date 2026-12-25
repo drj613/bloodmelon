@@ -78,7 +78,9 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
     loop {
         if sys.guest.conductor.phase == PHASE_FRAME {
             if sys.guest.events.now >= sys.host.until { return Stopped.Target }
+            sys.guest.frame_counters.frame_start_timestamp = sys.guest.events.now
             sys.guest.lcd.total_scanlines = 0u32
+            sys.guest.keys.lag_frame = true
             sys.guest.conductor.phase = PHASE_OUTER
         }
         if sys.guest.conductor.phase == PHASE_OUTER {
@@ -241,6 +243,9 @@ fn end_frame(mut sys: Sys) -> Stopped {
     sys.guest.conductor.phase = PHASE_FRAME
     sys.guest.conductor.frames = sys.guest.conductor.frames.wrapping_add(1u32)
     sound_end_frame(mut sys)
+    if sys.guest.keys.lag_frame {
+        sys.guest.frame_counters.num_lag_frames = sys.guest.frame_counters.num_lag_frames.wrapping_add(1u32)
+    }
     if failed(sys) { return attend(sys) }
     Stopped.Frame { lines: sys.guest.lcd.total_scanlines }
 }

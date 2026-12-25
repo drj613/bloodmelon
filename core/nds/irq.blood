@@ -53,21 +53,22 @@ pub fn halt_interrupted(sys: Sys, num: u32) -> bool {
     (sys.guest.irq.flags[num.to_u64()] & sys.guest.irq.ie[num.to_u64()]) != 0u32
 }
 
-/// Reads of 0x04000208..0x04000217.
+/// Reads of 0x04000208..0x04000217. The I/O registers of each CPU hand on only the accesses
+/// it has.
 pub fn irq_read(sys: Sys, num: u32, width: u32, addr: u32) -> u32 {
     let n: u64 = num.to_u64()
+    let low: u32 = if width == 16u32 { 0xFFFFu32 } else { 0xFFFF_FFFFu32 }
     match addr & 0xFFu32 {
         0x08u32 => sys.guest.irq.ime[n],
-        0x10u32 => if width == 8u32 { 0u32 } else if width == 16u32 { sys.guest.irq.ie[n] & 0xFFFFu32 } else { sys.guest.irq.ie[n] },
-        0x12u32 => if width == 16u32 { sys.guest.irq.ie[n] >> 16u32 } else { 0u32 },
-        // the ARM7 reads IF only as 32 bits
-        0x14u32 => if width == 32u32 { sys.guest.irq.flags[n] } else if width == 16u32 && num == ARM9 { sys.guest.irq.flags[n] & 0xFFFFu32 } else { 0u32 },
-        0x16u32 => if width == 16u32 && num == ARM9 { sys.guest.irq.flags[n] >> 16u32 } else { 0u32 },
+        0x10u32 => sys.guest.irq.ie[n] & low,
+        0x12u32 => sys.guest.irq.ie[n] >> 16u32,
+        0x14u32 => sys.guest.irq.flags[n] & low,
+        0x16u32 => sys.guest.irq.flags[n] >> 16u32,
         _ => 0u32,
     }
 }
 
-/// Writes of 0x04000208..0x04000217.
+/// Writes of 0x04000208..0x04000217. Writing 1 clears a flag.
 pub fn irq_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
     let n: u64 = num.to_u64()
     match addr & 0xFFu32 {
@@ -75,19 +76,16 @@ pub fn irq_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, v
             sys.guest.irq.ime[n] = val & 1u32
             update_irq(mut sys, num)
         },
-        0x10u32 => if width != 8u32 {
+        0x10u32 => {
             sys.guest.irq.ie[n] = if width == 16u32 { (sys.guest.irq.ie[n] & 0xFFFF_0000u32) | (val & 0xFFFFu32) } else { val }
             update_irq(mut sys, num)
         },
-        0x12u32 => if width == 16u32 {
+        0x12u32 => {
             sys.guest.irq.ie[n] = (sys.guest.irq.ie[n] & 0xFFFFu32) | (val << 16u32)
             update_irq(mut sys, num)
         },
-        // writing 1 clears a flag; the ARM7 takes only 32-bit writes
-        0x14u32 => if width == 32u32 || (width == 16u32 && num == ARM9) {
-            acknowledge(mut sys, mut ar, num, if width == 16u32 { val & 0xFFFFu32 } else { val })
-        },
-        0x16u32 => if width == 16u32 && num == ARM9 { acknowledge(mut sys, mut ar, num, val << 16u32) },
+        0x14u32 => acknowledge(mut sys, mut ar, num, if width == 16u32 { val & 0xFFFFu32 } else { val }),
+        0x16u32 => acknowledge(mut sys, mut ar, num, val << 16u32),
         _ => {},
     }
 }

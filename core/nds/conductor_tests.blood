@@ -229,8 +229,7 @@ fn error_beats_the_frame(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
 }
 
 /// With the stream off, an address that belongs to nothing and a write to a BIOS read 0 and
-/// change nothing, as in the reference. RCNT is a register of a part that is not written,
-/// though `address_tag` names none for it.
+/// change nothing, as in the reference.
 fn nothing_there_reads_0(mut ar: Arena) {
     let sys: Sys = Sys.new()
     assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_0070u32) == 0u32
@@ -241,8 +240,99 @@ fn nothing_there_reads_0(mut ar: Arena) {
     assert load(ar.b[BIOS7..BIOS7 + BIOS7_LEN], 0x104u64, 2u32) == 0u32
     assert io_read(mut sys, mut ar, ARM7, 8u32, 0x0000_0106u32) == 0u32
     assert sys.guest.conductor.error == 0u32
-    let _: u32 = io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0134u32)
-    assert sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_KEYS
+}
+
+/// Registers the core holds where `address_tag` names an unwritten part or none: RCNT, the
+/// ARM7's WRAMSTAT, the DMA fill values and NO$GBA's debug registers.
+fn core_registers_answer(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0134u32, 0x8123u32)
+    assert io_read(mut sys, mut ar, ARM7, 32u32, 0x0400_0134u32) == 0x007F_8123u32
+    io_write(mut sys, mut ar, ARM9, 8u32, 0x0400_0247u32, 3u32)
+    assert io_read(mut sys, mut ar, ARM7, 8u32, 0x0400_0241u32) == 3u32
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_00E4u32, 0x1234_5678u32)
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_00E6u32, 0xABCDu32)
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_00E4u32) == 0xABCD_5678u32
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_00F4u32) == 0u32
+    assert io_read(mut sys, mut ar, ARM9, 8u32, 0x04FF_FA00u32) == 0x6Du32
+    sys.guest.lines[0u64].ts = 0x2_0000_0006u64
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x04FF_FA20u32) == 3u32
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x04FF_FA24u32) == 1u32
+    assert sys.guest.conductor.error == 0u32
+}
+
+/// The mailbox, the divider and the square root run in the core.
+fn units_answer(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0180u32, 0x0A00u32)
+    assert io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0180u32) == 0x000Au32
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0290u32, 100u32)
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0298u32, 7u32)
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_02B8u32, 1764u32)
+    run_system(mut sys, mut ar, 100u64)
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_02A0u32) == 14u32
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_02A8u32) == 2u32
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_02B4u32) == 42u32
+    assert sys.guest.conductor.error == 0u32
+}
+
+/// A write that is half WRAMCNT and half VRAMCNT does the first and names VRAM.
+fn mixed_write_does_its_wramcnt_half(mut ar: Arena) {
+    for width in [16u32, 32u32] {
+        let sys: Sys = Sys.new()
+        io_write(mut sys, mut ar, ARM9, width, 0x0400_0246u32 & ~((width >> 3u32) - 1u32), 3u32 << (width - 8u32))
+        assert sys.guest.wramcnt == 3u32 && sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_VRAM
+    }
+}
+
+/// A call the stream holds to a register the core keeps is made, whatever part its range
+/// names: RCNT is in no part's.
+fn record_of_a_call_to_rcnt_lands(mut ar: Arena) {
+    let records: [Expect; 1] = [
+        Expect { kind: K_WRITE, from: TAG_SPI, to: TAG_OTHER, depth: 1u32, a: 0x0400_0134u32, b: 16u32, c: ARM7, d: 0x8100u32 },
+    ]
+    let sys: Sys = expecting(records)
+    assert follow_one(mut sys, mut ar)
+    assert made_all(sys, 1u64) && sys.guest.io7.rcnt == 0x8100u32
+}
+
+/// A touch holds EXTKEYIN's pen bit at 0 until the release, though the touch screen is not
+/// written.
+fn touch_moves_the_pen_bit(mut ar: Arena) {
+    let records: [Expect; 4] = [
+        Expect { kind: K_TOUCH, from: TAG_HOST, to: TAG_SPI, a: 100u32, b: 100u32, c: 1u32 },
+        Expect { kind: K_READ, from: TAG_SCHED, to: TAG_KEYS, a: 0x0400_0136u32, b: 16u32, c: 1u32, d: 0x003Fu32 },
+        Expect { kind: K_TOUCH, from: TAG_HOST, to: TAG_SPI },
+        Expect { kind: K_READ, from: TAG_SCHED, to: TAG_KEYS, a: 0x0400_0136u32, b: 16u32, c: 1u32, d: 0x007Fu32 },
+    ]
+    let sys: Sys = expecting(records)
+    for _ in 0u32..2u32 {
+        follow_host(mut sys, mut ar)
+        let _: u32 = io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0136u32)
+    }
+    assert made_all(sys, 4u64)
+}
+
+/// The host's keys reach KEYINPUT.
+fn keys_record_sets_the_keys(mut ar: Arena) {
+    let records: [Expect; 2] = [
+        Expect { kind: K_KEYS, from: TAG_HOST, to: TAG_KEYS, a: 0xFFEu32 },
+        Expect { kind: K_READ, from: TAG_SCHED, to: TAG_KEYS, a: 0x0400_0130u32, b: 16u32, d: 0x03FEu32 },
+    ]
+    let sys: Sys = expecting(records)
+    follow_host(mut sys, mut ar)
+    let _: u32 = io_read(mut sys, mut ar, ARM9, 16u32, 0x0400_0130u32)
+    assert made_all(sys, 2u64)
+}
+
+/// A frame in which no KEYINPUT was read is a lag frame, and its start is kept.
+fn frames_count_lag(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    enter_sleep(mut sys)
+    sys.guest.events.now = 1000u64
+    let _: Stopped = run(mut c9, mut c7, mut sys, mut ar)
+    assert sys.guest.frame_counters.num_lag_frames == 1u32
+    assert sys.guest.frame_counters.frame_start_timestamp == 1000u64
 }
 
 /// The aligned address picks the part: this one's word starts with VRAMCNT, not WRAMCNT.
@@ -268,6 +358,20 @@ fn biosprot_takes_one_write(mut ar: Arena) {
     io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0309u32, 0x5679u32)
     io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0308u32, 0x2468u32)
     assert io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0308u32) == 0x5678u32
+}
+
+/// The Wi-Fi unit ends at 0x04810000 and takes no byte write: nothing answers there, and
+/// no part is missing.
+fn wifi_ends_at_its_registers(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    for width in [8u32, 16u32, 32u32] {
+        io_write(mut sys, mut ar, ARM7, width, 0x0481_0000u32, 0x1234_5678u32)
+        assert io_read(mut sys, mut ar, ARM7, width, 0x0481_0000u32) == 0u32
+    }
+    io_write(mut sys, mut ar, ARM7, 8u32, 0x0480_FFFFu32, 1u32)
+    assert sys.guest.conductor.error == 0u32
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0480_FFFEu32, 1u32)
+    assert sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_WIFI
 }
 
 /// The LCD watches engine A's DISPCNT, at either half and unaligned; the write itself is the 2D engine's.
@@ -380,9 +484,17 @@ fn conductor_test(mut ar: Arena) -> u32 {
     line_needs_ime(mut ar)
     lcd_sees_dispcnt(mut ar)
     nothing_there_reads_0(mut ar)
+    core_registers_answer(mut ar)
+    units_answer(mut ar)
+    mixed_write_does_its_wramcnt_half(mut ar)
+    record_of_a_call_to_rcnt_lands(mut ar)
+    touch_moves_the_pen_bit(mut ar)
+    keys_record_sets_the_keys(mut ar)
+    frames_count_lag(mut c9, mut c7, mut ar)
     unaligned_read_is_vram(mut ar)
     timers_have_no_bytes(mut ar)
     biosprot_takes_one_write(mut ar)
+    wifi_ends_at_its_registers(mut ar)
     timers_run_late(mut ar)
     sleep_stops_the_timers(mut c9, mut c7, mut ar)
     past_event_is_the_target()

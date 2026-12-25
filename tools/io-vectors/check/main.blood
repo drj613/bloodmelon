@@ -1,0 +1,552 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `iocheck TABLE [--state FILE] STREAM...` replays boundary streams into the I/O units.
+/// TABLE says which unit holds each register (run.py builds it). See ../README.md.
+namespace nds;
+
+shareable extern service Os {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service Addr {
+    @c_symbol("core_enter") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service Call {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+/// The arena is too large for a stack, so it is mapped and passed in here by address.
+@c_fn("core_enter")
+fn core_enter(mut ar: Arena) -> u32 {
+    provide { std.sys.Host } {
+        match try dispatch(mut ar) {
+            .Ok { value } => value,
+            .Err { error: _ } => 2u32,
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, Addr, Call } {
+            start()
+        }
+    }
+}
+
+fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+    if at <= 0i64 {
+        std.sys.Stdio.eprintln("iocheck: cannot map the arena")
+        return 2u8
+    }
+    Call.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
+}
+
+const MAX_FIELDS: u32 = 160
+
+/// The state fields a file names, and the reference's latest values.
+struct Fields {
+    count: u32 = 0,
+    code: [u32; 160] = [0u32; 160],
+    expected: [u64; 160] = [0u64; 160],
+}
+
+fn dispatch(mut ar: Arena) -> u32 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+        fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() < 2u64 {
+        std.sys.Stdio.write_out("usage: iocheck TABLE [--state FILE] STREAM...\n")?
+        return 2u32
+    }
+    let sys: Sys = Sys.new()
+    sys.host.units.table = std.sys.Fs.read(args[0u64])?
+    sys.host.unknown.on = true
+    init_timings(mut sys, mut ar)
+    let fields: Fields = Fields {}
+    let failures: u64 = 0u64
+    let i: u64 = 1u64
+    while i < args.len() {
+        let is_state: bool = args[i] == "--state" && i + 1u64 < args.len()
+        if is_state { i += 1u64 }
+        if !open(mut sys, mut fields, std.sys.Fs.read(args[i])?) {
+            std.sys.Stdio.write_out("${args[i]}: not a boundary stream\n")?
+            return 2u32
+        }
+        let before: u64 = sys.host.units.failures
+        replay_file(mut sys, mut ar, mut fields)
+        if !is_state {
+            let found: u64 = sys.host.units.failures - before
+            std.sys.Stdio.write_out("${args[i]}: ${sys.host.units.count} records, $found differ\n")?
+        }
+        failures = sys.host.units.failures
+        i += 1u64
+    }
+    report(sys)?
+    for r in 0u32..R_COUNT {
+        let n: u64 = sys.host.units.reached[r.to_u64()]
+        if n != 0u64 { std.sys.Stdio.write_out("reached ${reached_name(r)} $n\n")? }
+    }
+    if failures == 0u64 { 0u32 } else { 1u32 }
+}
+
+/// The first difference of each sort.
+fn report(sys: Sys) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for i in 0u64..sys.host.units.whats.len() {
+        let d: Diff = sys.host.units.diffs[i]
+        let a: Rec = d.access
+        std.sys.Stdio.write_out(
+            "  record ${d.record} (kind ${a.kind} a ${a.a} b ${a.b} c ${a.c} d ${a.d}): ${sys.host.units.whats[i].clone()}: port ${d.ours}, reference ${d.reference}\n")?
+    }
+}
+
+// ---------------------------------------------------------------- the file
+
+fn kind_of(word: str) -> u32 {
+    match word {
+        "Frame" => REC_FRAME, "Read" => REC_READ, "Write" => REC_WRITE, "Fire" => REC_FIRE,
+        "Schedule" => REC_SCHEDULE, "Cancel" => REC_CANCEL, "SetIRQ" => REC_SET_IRQ,
+        "Halt" => REC_HALT, "Sleep" => REC_SLEEP, "LCDPower" => REC_LCD_POWER,
+        "SPUPower" => REC_SPU_POWER, "WifiPower" => REC_WIFI_POWER, "CartSelect" => REC_CART_SELECT,
+        "GXCheckIRQ" => REC_GX_CHECK_IRQ, "MapWRAM" => REC_MAP_WRAM, "Keys" => REC_KEYS,
+        "Reset" => REC_RESET, "Ram" => REC_RAM, "State" => REC_STATE, "Unknown" => REC_UNKNOWN,
+        "Pc7" => REC_PC7, "Lid" => REC_LID, "FrameStart" => REC_FRAME_START, "Stopped" => REC_STOPPED,
+        "Printed" => REC_PRINTED, "Touch" => REC_TOUCH,
+        _ => REC_OTHER,
+    }
+}
+
+/// Main RAM, or the ARM9's share of the shared RAM.
+fn write_ram(sys: Sys, mut ar: Arena, addr: u32, byte: u8) {
+    if (addr >> 24u32) == 3u32 {
+        ar.b[SWRAM + sys.guest.swram9.base + (addr & sys.guest.swram9.mask).to_u64()] = byte
+    } else {
+        ar.b[MAIN_RAM + (addr & 0x3F_FFFFu32).to_u64()] = byte
+    }
+}
+
+/// Takes a file and reads the names in its header.
+fn open(mut sys: Sys, mut fields: Fields, move file: Vec<u8>) -> bool {
+    if file.len() < 24u64 || std.bytes.load_u64_le(file.view_of(), 0u64) != 0x3130_4D52_5453_4352u64 { return false }
+    if std.bytes.load_u32_le(file.view_of(), 8u64) != 40u32 { return false }
+    let names: u64 = std.bytes.load_u32_le(file.view_of(), 12u64).to_u64()
+    if 24u64 + names > file.len() { return false }
+    for k in 0u64..256u64 { sys.host.units.local_kind[k] = REC_OTHER }
+    sys.host.units.constructed = false
+    fields.count = 0u32
+    let line: u32 = 0u32
+    let number: u64 = 0u64
+    let word: Vec<u8> = Vec.new()
+    for at in 24u64..24u64 + names {
+        let ch: u8 = file[at]
+        if ch != 32u8 && ch != 10u8 {
+            word.push(ch)
+            continue
+        }
+        let text: str = std.text.from_utf8_lossy(word.view_of())
+        if line == 0u32 && number < 256u64 {
+            sys.host.units.local_kind[number] = kind_of(text)
+            if sys.host.units.local_kind[number] == REC_UNKNOWN { sys.host.units.constructed = true }
+        } else if line == 2u32 && fields.count < MAX_FIELDS {
+            fields.code[fields.count.to_u64()] = field_code(text)
+            fields.count += 1u32
+        }
+        number += 1u64
+        word = Vec.new()
+        if ch == 10u8 {
+            line += 1u32
+            number = 0u64
+        }
+    }
+    sys.host.units.first = 24u64 + names
+    sys.host.units.count = (file.len() - 24u64 - names) / 40u64
+    sys.host.units.cursor = 0u64
+    sys.host.units.file = file
+    true
+}
+
+// ---------------------------------------------------------------- replay
+
+fn replay_file(mut sys: Sys, mut ar: Arena, mut fields: Fields) {
+    while sys.host.units.cursor < sys.host.units.count {
+        let r: Rec = rec_at(sys, sys.host.units.cursor)
+        sys.host.units.at = sys.host.units.cursor
+        sys.host.units.cursor += 1u64
+        match r.kind {
+            REC_READ | REC_WRITE => {
+                if is_io(r) {
+                    replay_access(mut sys, mut ar, r)
+                    after(mut sys, ar, mut fields)
+                }
+            },
+            REC_KEYS => {
+                note_keys(mut sys, r)
+                sys.host.units.now = Access { depth: r.depth }
+                set_key_mask(mut sys, mut ar, r.a)
+                no_more_calls(mut sys)
+                after(mut sys, ar, mut fields)
+            },
+            REC_LID => {
+                sys.host.units.now = Access { depth: r.depth }
+                set_lid_closed(mut sys, mut ar, r.a != 0u32)
+                no_more_calls(mut sys)
+                after(mut sys, ar, mut fields)
+            },
+            // the pen is the SPI unit's: the console follows its bit
+            REC_TOUCH => {
+                if r.c != 0u32 && r.b != 0xFFFu32 {
+                    sys.guest.keys.input &= ~0x0040_0000u32
+                } else {
+                    sys.guest.keys.input |= 0x0040_0000u32
+                }
+                after(mut sys, ar, mut fields)
+            },
+            REC_FIRE => {
+                if r.a == EVENT_DIV {
+                    note_div(mut sys)
+                    div_done(mut sys)
+                    after(mut sys, ar, mut fields)
+                } else if r.a == EVENT_SQRT {
+                    note_sqrt(mut sys)
+                    sqrt_done(mut sys)
+                    after(mut sys, ar, mut fields)
+                }
+            },
+            REC_FRAME | REC_FRAME_START => {
+                sys.guest.keys.lag_frame = true
+                after(mut sys, ar, mut fields)
+            },
+            REC_RAM => write_ram(sys, mut ar, r.a, r.b.to_u8()),
+            REC_PC7 => sys.guest.lines[ARM7.to_u64()].pc = r.a,
+            REC_RESET => reset(mut sys, mut ar, mut fields),
+            _ => {},
+        }
+    }
+}
+
+fn no_more_calls(mut sys: Sys) {
+    let r: Rec = next_call(mut sys)
+    if r.kind != 255u32 { differ(mut sys, "a call only the reference made, kind", 0u64, r.kind.to_u64()) }
+}
+
+/// Takes the changed state after an operation and compares every field.
+fn after(mut sys: Sys, ar: Arena, mut fields: Fields) {
+    take_state(mut sys, mut fields)
+    for i in 0u64..fields.count.to_u64() {
+        let code: u32 = fields.code[i]
+        let ours: u64 = field_get(sys, ar, code)
+        if ours != fields.expected[i] {
+            differ(mut sys, field_name(code), ours, fields.expected[i])
+            // report it once: compare with our value until the reference's changes
+            fields.expected[i] = ours
+        }
+    }
+}
+
+fn take_state(mut sys: Sys, mut fields: Fields) {
+    while sys.host.units.cursor < sys.host.units.count {
+        let r: Rec = rec_at(sys, sys.host.units.cursor)
+        if r.kind != REC_STATE { return }
+        sys.host.units.cursor += 1u64
+        if r.a >= fields.count { continue }
+        let n: u64 = r.a.to_u64()
+        fields.expected[n] = r.b.to_u64() | (r.c.to_u64() << 32u32)
+        // the shared WRAM's views are the bus's work: they follow the reference
+        if is_view(fields.code[n]) { field_set(mut sys, fields.code[n], fields.expected[n]) }
+    }
+}
+
+/// A new console: every field comes from the records that follow.
+fn reset(mut sys: Sys, mut ar: Arena, mut fields: Fields) {
+    sys.guest = Guest {}
+    // the pages that printed strings are written to
+    for at in 0u64..0x2000u64 { ar.b[MAIN_RAM + at] = 0u8 }
+    take_state(mut sys, mut fields)
+    for i in 0u64..fields.count.to_u64() { field_set(mut sys, fields.code[i], fields.expected[i]) }
+    set_gba_timings(mut sys, mut ar)
+    update_wifi_timings(mut sys, mut ar)
+    after(mut sys, ar, mut fields)
+}
+
+pub fn replay_access(mut sys: Sys, mut ar: Arena, r: Rec) {
+    let outer: Access = sys.host.units.now
+    let width: u32 = r.b
+    let cpu: u32 = r.c
+    let addr: u32 = r.a & ~((width >> 3u32) - 1u32)
+    let write: bool = r.kind == REC_WRITE
+    sys.host.units.now = Access {
+        depth: r.depth, cpu, width, addr, value: r.d, write,
+        allowed: units_of(sys, cpu, write, width, addr),
+    }
+    sys.guest.lines[ARM9.to_u64()].ts = r.ts9
+    sys.guest.lines[ARM7.to_u64()].ts = r.ts7
+    note_access(mut sys, cpu, write, width, addr, r.d)
+    let allowed: u32 = sys.host.units.now.allowed
+    let viewed: bool = !write && (allowed == U_IRQ || allowed == U_LCD || allowed == U_DMA || allowed == U_SOUND)
+    if viewed {
+        sys.host.units.now.value = r.d ^ (0x5A5A_5A5Au32 >> (32u32 - width))
+        reach(mut sys, (R_HANDED_FIRST + allowed.trailing_zeros()).to_u64())
+    }
+    let want: u32 = sys.host.units.now.value
+    let wram_before: u32 = sys.guest.wramcnt
+    let exmem9: u32 = sys.guest.exmemcnt0
+    let exmem7: u32 = sys.guest.exmemcnt1
+    let lagged: bool = sys.guest.keys.lag_frame
+    let reported: u64 = sys.host.unknown.accesses.len()
+    let logged: u64 = sys.host.units.logged.len()
+    if write {
+        // a CPU hands over its whole register: the bits above the width must not matter
+        let above: u32 = if width == 8u32 { 0xA5A5_A500u32 } else if width == 16u32 { 0x5A5A_0000u32 } else { 0u32 }
+        perform_write(mut sys, mut ar, cpu, width, addr, r.d | above)
+    } else {
+        let got: u32 = perform_read(mut sys, mut ar, cpu, width, addr)
+        if got != want { differ(mut sys, "value read", got.to_u64(), want.to_u64()) }
+    }
+    if sys.host.units.constructed && write && width == 32u32 && addr == 0x04FF_FA10u32 {
+        check_raw_string(mut sys)
+    }
+    if sys.host.units.now.allowed != 0u32 {
+        rest_is_theirs(mut sys)
+        if !viewed && sys.host.units.now.called == 0u32 { differ(mut sys, "not handed on, unit", 0u64, sys.host.units.now.allowed.to_u64()) }
+        if sys.host.units.now.calls > 1u32 {
+            differ(mut sys, "times handed on", sys.host.units.now.calls.to_u64(), 1u64)
+        }
+        if sys.host.units.now.allowed == U_VRAM && cpu == ARM9 { check_banks(mut sys, width, addr) }
+    } else {
+        no_more_calls(mut sys)
+    }
+    let wram: u64 = if sys.host.units.now.map_wram == NONE { wram_before.to_u64() } else { sys.host.units.now.map_wram }
+    if sys.guest.wramcnt.to_u64() != wram { differ(mut sys, "WRAMCNT mapped", sys.guest.wramcnt.to_u64(), wram) }
+    if sys.host.unknown.accesses.len() != reported { reach(mut sys, R_UNKNOWN.to_u64()) }
+    check_logged(mut sys, reported, logged)
+    if sys.guest.wramcnt != wram_before {
+        reach(mut sys, (if width == 8u32 { R_WRAM_8 } else if width == 16u32 { R_WRAM_16 } else { R_WRAM_32 }).to_u64())
+    }
+    if write && (sys.guest.exmemcnt0 != exmem9 || sys.guest.exmemcnt1 != exmem7) {
+        reach(mut sys, (if cpu == 0u32 { R_EXMEM_9 } else { R_EXMEM_7 }).to_u64())
+    }
+    if lagged && !sys.guest.keys.lag_frame { reach(mut sys, R_LAG_CLEARED.to_u64()) }
+    sys.host.units.now = outer
+}
+
+/// The accesses reported since `ours` must be the ones the reference logged since
+/// `theirs`. Only a constructed file holds its log. Both are dropped, so an access
+/// replayed inside another answers for its own alone.
+fn check_logged(mut sys: Sys, ours: u64, theirs: u64) {
+    let n: u64 = sys.host.unknown.accesses.len() - ours
+    let m: u64 = sys.host.units.logged.len() - theirs
+    if sys.host.units.constructed {
+        if n != m { differ(mut sys, "accesses reported as unknown", n, m) }
+        for i in 0u64..(if n < m { n } else { m }) {
+            let a: UnknownAccess = sys.host.unknown.accesses[ours + i]
+            let b: UnknownAccess = sys.host.units.logged[theirs + i]
+            if a.cpu != b.cpu { differ(mut sys, "unknown access's CPU", a.cpu.to_u64(), b.cpu.to_u64()) }
+            if a.write != b.write { differ(mut sys, "unknown access's way", if a.write { 1u64 } else { 0u64 }, if b.write { 1u64 } else { 0u64 }) }
+            if a.width != b.width { differ(mut sys, "unknown access's width", a.width.to_u64(), b.width.to_u64()) }
+            if a.addr != b.addr { differ(mut sys, "unknown access's address", a.addr.to_u64(), b.addr.to_u64()) }
+            if a.value != b.value { differ(mut sys, "unknown access's value", a.value.to_u64(), b.value.to_u64()) }
+        }
+    }
+    for _ in 0u64..n { let _ = sys.host.unknown.accesses.pop() ?? UnknownAccess {} }
+    for _ in 0u64..m { let _ = sys.host.units.logged.pop() ?? UnknownAccess {} }
+}
+
+/// An access to VRAMCNT hands on every bank among its bytes.
+fn check_banks(mut sys: Sys, width: u32, addr: u32) {
+    let want: u32 = 0u32
+    for i in 0u32..(width >> 3u32) {
+        let at: u32 = addr + i
+        if at >= 0x0400_0240u32 && at < 0x0400_024Au32 && at != 0x0400_0247u32 { want |= 1u32 << i }
+    }
+    if sys.host.units.now.banks != want {
+        differ(mut sys, "VRAMCNT bytes handed on", sys.host.units.now.banks.to_u64(), want.to_u64())
+    }
+}
+
+/// The generator records how long the reference's log found the raw string: it read that
+/// and the NUL, at most 1023 bytes.
+fn check_raw_string(mut sys: Sys) {
+    let r: Rec = next_call(mut sys)
+    let want: u32 = if r.a >= 1023u32 { 1023u32 } else { r.a + 1u32 }
+    let got: u32 = sys.host.units.now.string_reads
+    if r.kind != REC_PRINTED {
+        differ(mut sys, "raw string record", REC_PRINTED.to_u64(), r.kind.to_u64())
+    } else if got != want {
+        differ(mut sys, "raw string bytes read", got.to_u64(), want.to_u64())
+    }
+}
+
+/// What follows inside a handed access is the other unit's work.
+fn rest_is_theirs(mut sys: Sys) {
+    while sys.host.units.cursor < sys.host.units.count {
+        let r: Rec = rec_at(sys, sys.host.units.cursor)
+        if r.depth <= sys.host.units.now.depth { return }
+        sys.host.units.cursor += 1u64
+        if r.kind == REC_MAP_WRAM { sys.host.units.now.map_wram = r.a.to_u64() }
+    }
+}
+
+/// The units the register table gives an access to; 0 when it is the I/O units' own.
+fn units_of(sys: Sys, cpu: u32, write: bool, width: u32, addr: u32) -> u32 {
+    let key: u32 = cpu | (if write { 0x100u32 } else { 0u32 }) | (width << 16u32)
+    let n: u64 = sys.host.units.table.len() / 16u64
+    for i in 0u64..n {
+        let at: u64 = i * 16u64
+        if std.bytes.load_u32_le(sys.host.units.table.view_of(), at) == key &&
+            addr >= std.bytes.load_u32_le(sys.host.units.table.view_of(), at + 4u64) &&
+            addr <= std.bytes.load_u32_le(sys.host.units.table.view_of(), at + 8u64) {
+            return std.bytes.load_u32_le(sys.host.units.table.view_of(), at + 12u64)
+        }
+    }
+    0u32
+}
+
+fn perform_read(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32) -> u32 {
+    if cpu == ARM9 {
+        match width {
+            8u32 => io9_read8(mut sys, mut ar, addr),
+            16u32 => io9_read16(mut sys, mut ar, addr),
+            _ => io9_read32(mut sys, mut ar, addr),
+        }
+    } else {
+        match width {
+            8u32 => io7_read8(mut sys, mut ar, addr),
+            16u32 => io7_read16(mut sys, mut ar, addr),
+            _ => io7_read32(mut sys, mut ar, addr),
+        }
+    }
+}
+
+fn perform_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, val: u32) {
+    if cpu == ARM9 {
+        match width {
+            8u32 => io9_write8(mut sys, mut ar, addr, val),
+            16u32 => io9_write16(mut sys, mut ar, addr, val),
+            _ => io9_write32(mut sys, mut ar, addr, val),
+        }
+    } else {
+        match width {
+            8u32 => io7_write8(mut sys, mut ar, addr, val),
+            16u32 => io7_write16(mut sys, mut ar, addr, val),
+            _ => io7_write32(mut sys, mut ar, addr, val),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- paths reached
+
+/// Counts what an access is about to do, from the state before it.
+fn note_access(mut sys: Sys, cpu: u32, write: bool, width: u32, addr: u32, val: u32) {
+    let size: u32 = if width == 8u32 { 0u32 } else if width == 16u32 { 1u32 } else { 2u32 }
+    reach(mut sys, (cpu * 6u32 + (if write { 3u32 } else { 0u32 }) + size).to_u64())
+    let own: u64 = (cpu & 1u32).to_u64()
+    let other: u64 = own ^ 1u64
+    let control: u32 = sys.guest.ipc.control[own]
+    if write && addr == 0x0400_0188u32 {
+        let held: u32 = sys.guest.ipc.fifo[own].occupied
+        let what: u32 = if (control & 0x8000u32) == 0u32 { R_SEND_OFF } else if held == 0u32 { R_SEND_EMPTY }
+                        else if held == 15u32 { R_SEND_LAST } else if held >= 16u32 { R_SEND_FULL }
+                        else { R_SEND_PARTIAL }
+        reach(mut sys, what.to_u64())
+    }
+    if !write && addr == 0x0410_0000u32 && width == 32u32 {
+        let held: u32 = sys.guest.ipc.fifo[other].occupied
+        let what: u32 = if (control & 0x8000u32) == 0u32 { R_RECV_OFF } else if held == 0u32 { R_RECV_EMPTY }
+                        else if held == 1u32 { R_RECV_LAST } else { R_RECV_MORE }
+        reach(mut sys, what.to_u64())
+    }
+    if !write && addr == 0x0400_0184u32 && (sys.guest.ipc.fifo[own].occupied >= 16u32 || sys.guest.ipc.fifo[other].occupied >= 16u32) {
+        reach(mut sys, R_STATUS_FULL.to_u64())
+    }
+    if write && addr == 0x0400_0184u32 && width != 8u32 {
+        if (val & 8u32) != 0u32 && sys.guest.ipc.fifo[own].occupied != 0u32 { reach(mut sys, R_CLEAR_HELD.to_u64()) }
+        if (val & control & 0x4000u32) != 0u32 { reach(mut sys, R_ERROR_ACK.to_u64()) }
+    }
+    if cpu == ARM9 && (sys.guest.math.divcnt & 0x8000u32) != 0u32 {
+        if write && (addr == 0x0400_0280u32 || (addr >= 0x0400_0290u32 && addr < 0x0400_02A0u32)) && width != 8u32 {
+            reach(mut sys, R_DIV_RESTART.to_u64())
+        }
+        if !write && addr == 0x0400_0280u32 { reach(mut sys, R_DIV_BUSY_READ.to_u64()) }
+    }
+    if write && cpu == ARM7 && addr == 0x0400_0308u32 && sys.guest.biosprot != 0u32 { reach(mut sys, R_BIOSPROT_KEPT.to_u64()) }
+    if write && cpu == ARM7 && addr == 0x0400_0300u32 && width != 32u32 && sys.guest.lines[ARM7.to_u64()].pc >= 0x4000u32 {
+        reach(mut sys, R_POSTFLG_REFUSED.to_u64())
+    }
+    if write && cpu == ARM9 && width == 32u32 && (addr == 0x04FF_FA14u32 || addr == 0x04FF_FA18u32) {
+        reach(mut sys, R_PRINT.to_u64())
+    }
+}
+
+/// Which key interrupts the reference raised inside a `Keys` record.
+fn note_keys(mut sys: Sys, keys: Rec) {
+    let i: u64 = sys.host.units.cursor
+    while i < sys.host.units.count {
+        let r: Rec = rec_at(sys, i)
+        if r.depth <= keys.depth { return }
+        if r.kind == REC_SET_IRQ && r.b == IRQ_KEYPAD {
+            let every: bool = (sys.guest.keys.control[(r.a & 1u32).to_u64()] & 0x8000u32) != 0u32
+            reach(mut sys, (if every { R_KEY_ALL } else { R_KEY_ANY }).to_u64())
+            reach(mut sys, (if r.a == ARM9 { R_KEY_ARM9 } else { R_KEY_ARM7 }).to_u64())
+        }
+        i += 1u64
+    }
+}
+
+fn note_div(mut sys: Sys) {
+    let mode: u32 = sys.guest.math.divcnt & 3u32
+    let numer: u64 = sys.guest.math.numer
+    let denom: u64 = sys.guest.math.denom
+    let narrow: bool = mode == 0u32
+    let zero: bool = if mode == 2u32 { denom == 0u64 } else { denom.to_u32() == 0u32 }
+    let minus_one: bool = if mode == 2u32 { denom == 0xFFFF_FFFF_FFFF_FFFFu64 } else { denom.to_u32() == 0xFFFF_FFFFu32 }
+    let least: bool = if narrow { numer.to_u32() == 0x8000_0000u32 } else { numer == 0x8000_0000_0000_0000u64 }
+    if mode == 3u32 { reach(mut sys, R_DIV_MODE_3.to_u64()) }
+    let what: u32 = if zero { if narrow { R_DIV_ZERO_32 } else { R_DIV_ZERO_64 } }
+                    else if least && minus_one { if narrow { R_DIV_MIN_32 } else { R_DIV_MIN_64 } }
+                    else { R_DIV_PLAIN }
+    reach(mut sys, what.to_u64())
+}
+
+fn note_sqrt(mut sys: Sys) {
+    let wide: bool = (sys.guest.math.sqrtcnt & 1u32) != 0u32
+    reach(mut sys, (if wide { R_SQRT_64 } else { R_SQRT_32 }).to_u64())
+    if wide && sys.guest.math.sqrt_param >= 0x4000_0000_0000_0000u64 { reach(mut sys, R_SQRT_HIGH.to_u64()) }
+}
+
+fn reached_name(r: u32) -> str {
+    match r {
+        0u32 => "ARM9 read8", 1u32 => "ARM9 read16", 2u32 => "ARM9 read32",
+        3u32 => "ARM9 write8", 4u32 => "ARM9 write16", 5u32 => "ARM9 write32",
+        6u32 => "ARM7 read8", 7u32 => "ARM7 read16", 8u32 => "ARM7 read32",
+        9u32 => "ARM7 write8", 10u32 => "ARM7 write16", 11u32 => "ARM7 write32",
+        R_UNKNOWN => "unknown address",
+        R_SEND_EMPTY => "send to an empty queue", R_SEND_PARTIAL => "send to a part-full queue",
+        R_SEND_LAST => "send of the 16th word", R_SEND_FULL => "send to a full queue",
+        R_SEND_OFF => "send while disabled",
+        R_RECV_EMPTY => "receive from an empty queue", R_RECV_LAST => "receive of the last word",
+        R_RECV_MORE => "receive with more behind", R_RECV_OFF => "receive while disabled",
+        R_STATUS_FULL => "status read with a full queue", R_CLEAR_HELD => "clear of a queue with words",
+        R_ERROR_ACK => "error acknowledged",
+        R_DIV_ZERO_32 => "32-bit division by zero", R_DIV_ZERO_64 => "64-bit division by zero",
+        R_DIV_MIN_32 => "32-bit minimum by -1", R_DIV_MIN_64 => "64-bit minimum by -1",
+        R_DIV_MODE_3 => "division mode 3", R_DIV_PLAIN => "ordinary division",
+        R_DIV_RESTART => "division restarted while busy", R_DIV_BUSY_READ => "DIVCNT read while busy",
+        R_SQRT_32 => "32-bit root", R_SQRT_64 => "64-bit root", R_SQRT_HIGH => "64-bit root of 2^62 or more",
+        R_KEY_ANY => "key interrupt, any key", R_KEY_ALL => "key interrupt, all keys",
+        R_KEY_ARM9 => "key interrupt, ARM9", R_KEY_ARM7 => "key interrupt, ARM7",
+        R_LAG_CLEARED => "lag flag cleared",
+        R_WRAM_8 => "WRAMCNT changed by 8 bits", R_WRAM_16 => "WRAMCNT changed by 16 bits",
+        R_WRAM_32 => "WRAMCNT changed by 32 bits",
+        R_EXMEM_9 => "EXMEMCNT changed by the ARM9", R_EXMEM_7 => "EXMEMCNT changed by the ARM7",
+        R_BIOSPROT_KEPT => "BIOSPROT written again", R_POSTFLG_REFUSED => "POSTFLG written from outside the BIOS",
+        R_HALT => "halt", R_SLEEP => "sleep", R_STOP => "GBA mode stop", R_PRINT => "debug string printed",
+        64u32 => "interrupt 12 keypad", 68u32 => "interrupt 16 IPC sync", 69u32 => "interrupt 17 send empty",
+        70u32 => "interrupt 18 receive", 74u32 => "interrupt 22 lid",
+        84u32 => "handed to the LCD", 85u32 => "handed to the 2D engines", 86u32 => "handed to the 3D engine",
+        87u32 => "handed to VRAM", 88u32 => "handed to DMA", 89u32 => "handed to the timers",
+        90u32 => "handed to the cartridge", 91u32 => "handed to SPI", 92u32 => "handed to the clock",
+        93u32 => "handed to sound", 94u32 => "handed to the interrupt registers",
+        _ => "?",
+    }
+}

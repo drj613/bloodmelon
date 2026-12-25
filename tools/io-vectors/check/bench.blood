@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `iobench` counts the instructions of a register read, as `iovec bench` does for the
+/// reference. Every call out of the units is a stub at the end of this file, which
+/// gives 0.
+namespace nds;
+
+shareable extern service Os {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service Addr {
+    @c_symbol("core_enter") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service Call {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+const READS: u64 = 10000000
+/// Where the addresses read are kept, 256 of them: loaded on each read, so that the
+/// compiler cannot decode an address once for the whole loop.
+const ADDRESSES: u64 = 0x3000
+
+@c_fn("core_enter")
+fn core_enter(mut ar: Arena) -> u32 {
+    provide { std.sys.Host, Perf } {
+        match try measure(mut ar) {
+            .Ok { value } => value,
+            .Err { error: _ } => 2u32,
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, Addr, Call } {
+            start()
+        }
+    }
+}
+
+fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+    if at <= 0i64 { return 2u8 }
+    Call.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
+}
+
+// The reference's read functions are called, not inlined into the loop, so these are too.
+@inline(never)
+fn read9_16(mut sys: Sys, mut ar: Arena, at: u32) -> u32 { io9_read16(mut sys, mut ar, at) }
+@inline(never)
+fn read9_32(mut sys: Sys, mut ar: Arena, at: u32) -> u32 { io9_read32(mut sys, mut ar, at) }
+@inline(never)
+fn read7_16(mut sys: Sys, mut ar: Arena, at: u32) -> u32 { io7_read16(mut sys, mut ar, at) }
+@inline(never)
+fn read7_32(mut sys: Sys, mut ar: Arena, at: u32) -> u32 { io7_read32(mut sys, mut ar, at) }
+
+/// Instructions of `READS` reads of the address; `cpu` 2 reads nothing.
+@overflow(wrap)
+fn count(fd: i64, mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, mut sum: u32) -> u64 needs { Perf } {
+    let before: u64 = counter(fd)
+    let i: u64 = 0u64
+    while i < READS {
+        let at: u32 = std.bytes.load_u32_le(ar.b, MAIN_RAM + ADDRESSES + (i & 255u64) * 4u64)
+        if cpu == 0u32 {
+            sum += if width == 16u32 { read9_16(mut sys, mut ar, at) } else { read9_32(mut sys, mut ar, at) }
+        } else if cpu == 1u32 {
+            sum += if width == 16u32 { read7_16(mut sys, mut ar, at) } else { read7_32(mut sys, mut ar, at) }
+        } else {
+            sum += at
+        }
+        // opaque, or the loop that reads nothing is unrolled and the others are not
+        i = (i + 1u64).black_box()
+    }
+    counter(fd) - before
+}
+
+fn number(word: str) -> u32 {
+    let n: Option<u64> = try std.num.parse_u64(word)
+    (n ?? 0u64).to_u32()
+}
+
+/// The registers come as `CPU WIDTH ADDRESS`, in the order `iovec bench` prints.
+fn measure(mut ar: Arena) -> u32 needs { std.sys.Env, std.sys.Stdio, Perf }
+        fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    let sys: Sys = Sys.new()
+    // one counter for every loop: with more than the CPU has, the kernel takes turns
+    // between them and each reads low
+    let fd: i64 = open_counter(EV_INSTRUCTIONS)
+    if fd < 0i64 { return 1u32 }
+    let sum: u32 = 0u32
+    let i: u64 = 0u64
+    while i + 3u64 <= args.len() {
+        let cpu: u32 = number(args[i].clone())
+        let width: u32 = number(args[i + 1u64].clone())
+        let addr: u32 = number(args[i + 2u64].clone())
+        for k in 0u64..1024u64 {
+            ar.b[MAIN_RAM + ADDRESSES + k] = (addr >> ((k & 3u64).to_u32() * 8u32)).to_u8()
+        }
+        let empty: u64 = count(fd, mut sys, mut ar, 2u32, width, mut sum)
+        let read: u64 = count(fd, mut sys, mut ar, cpu, width, mut sum)
+        let tenths: u64 = (read - empty) / (READS / 10u64)
+        std.sys.Stdio.write_out("$cpu $width $addr ${tenths / 10u64}.${tenths % 10u64}\n")?
+        i += 3u64
+    }
+    // the sum keeps the reads
+    if sum == 1u32 { std.sys.Stdio.write_out("\n")? }
+    0u32
+}
+
+// ---------------------------------------------------------------- the rest of the console
+
+pub struct Units {}
+
+pub fn set_irq(mut sys: Sys, mut ar: Arena, cpu: u32, irq: u32) {}
+pub fn irq_read(sys: Sys, cpu: u32, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn irq_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, val: u32) {}
+pub fn schedule_event(mut sys: Sys, id: u32, periodic: bool, delay: u32, func: u32, param: u32) {}
+pub fn cancel_event(mut sys: Sys, id: u32) {}
+pub fn halt(mut sys: Sys, cpu: u32, state: u32) {}
+pub fn enter_sleep(mut sys: Sys) {}
+pub fn stop_run(mut sys: Sys, why: u32) {}
+pub fn lcd_read(sys: Sys, cpu: u32, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn lcd_write(mut sys: Sys, cpu: u32, width: u32, addr: u32, val: u32) {}
+pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {}
+pub fn dma_read_register(sys: Sys, num: u32, width: u32, at: u32) -> u32 { 0u32 }
+pub fn dma_write_register(mut sys: Sys, mut ar: Arena, num: u32, width: u32, at: u32, val: u32) {}
+pub fn other_read(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn other_write(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32, val: u32) {}
+pub fn timer_read(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn timer_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, val: u32) {}
+pub fn cart_read(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn cart_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, value: u32) {}
+pub fn cart_select(mut sys: Sys, cpu: u32) {}
+pub fn sound_read(sys: Sys, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn sound_write(mut sys: Sys, width: u32, addr: u32, val: u32) {}
+pub fn spu_power(mut sys: Sys, val: u32) {}
+pub fn wifi_power(mut sys: Sys, mut ar: Arena, val: u32) {}
+pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 { 0u32 }

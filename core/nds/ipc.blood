@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, FIFO.h). Copyright 2016-2026 melonDS team.
+
+/// The mailbox between the CPUs: IPCSYNC, IPCFIFOCNT and one 16-word queue for each
+/// direction. Index 0 of every pair is the ARM9, index 1 the ARM7.
+namespace nds;
+
+pub const IRQ_IPC_SYNC: u32 = 16
+pub const IRQ_IPC_SEND_DONE: u32 = 17
+pub const IRQ_IPC_RECEIVE: u32 = 18
+
+/// `FIFO<u32, 16>`. An empty or disabled queue still answers a read of IPCFIFORECV with
+/// what the slot at `read_pos` holds, so old entries are state.
+@derive(Copy)
+pub struct IpcFifo {
+    entries: [u32; 16] = [0u32; 16],
+    occupied: u32 = 0,
+    read_pos: u32 = 0,
+    write_pos: u32 = 0,
+}
+
+@derive(Copy)
+pub struct Ipc {
+    sync: [u32; 2] = [0u32; 2],             // IPCSYNC
+    control: [u32; 2] = [0u32; 2],          // IPCFIFOCNT without the four status bits
+    fifo: [IpcFifo; 2] = [IpcFifo {}; 2],   // `fifo[cpu]` holds what `cpu` sends
+}
+
+/// A 16-bit write of IPCSYNC by `cpu`. An 8-bit write of the high byte does the same with
+/// the low byte zero; one of the low byte does nothing.
+pub fn ipc_write_sync(mut sys: Sys, mut ar: Arena, cpu: u32, val: u32) {
+    let own: u64 = (cpu & 1u32).to_u64()
+    let other: u64 = own ^ 1u64
+    sys.guest.ipc.sync[other] = (sys.guest.ipc.sync[other] & 0xFFF0u32) | ((val & 0x0F00u32) >> 8u32)
+    sys.guest.ipc.sync[own] = (sys.guest.ipc.sync[own] & 0xB0FFu32) | (val & 0x4F00u32)
+    if (val & 0x2000u32) != 0u32 && (sys.guest.ipc.sync[other] & 0x4000u32) != 0u32 {
+        set_irq(mut sys, mut ar, cpu ^ 1u32, IRQ_IPC_SYNC)
+    }
+}
+
+pub fn ipc_read_control(sys: Sys, cpu: u32) -> u32 {
+    let own: u64 = (cpu & 1u32).to_u64()
+    let other: u64 = own ^ 1u64
+    sys.guest.ipc.control[own] | fifo_status(sys.guest.ipc.fifo[own].occupied) |
+        (fifo_status(sys.guest.ipc.fifo[other].occupied) << 8u32)
+}
+
+/// Bit 0: the queue is empty. Bit 1: it is full, `occupied` being 16 at most.
+/// Without branches: games poll these.
+@overflow(wrap)
+fn fifo_status(occupied: u32) -> u32 {
+    ((occupied - 1u32) >> 31u32) | ((occupied >> 3u32) & 2u32)
+}
+
+pub fn ipc_write_control(mut sys: Sys, mut ar: Arena, cpu: u32, val: u32) {
+    let own: u64 = (cpu & 1u32).to_u64()
+    let other: u64 = own ^ 1u64
+    // `FIFO::Clear` also zeroes the first slot
+    if (val & 0x0008u32) != 0u32 {
+        sys.guest.ipc.fifo[own].occupied = 0u32
+        sys.guest.ipc.fifo[own].read_pos = 0u32
+        sys.guest.ipc.fifo[own].write_pos = 0u32
+        sys.guest.ipc.fifo[own].entries[0u64] = 0u32
+    }
+    let was: u32 = sys.guest.ipc.control[own]
+    if (val & 0x0004u32) != 0u32 && (was & 0x0004u32) == 0u32 && sys.guest.ipc.fifo[own].occupied == 0u32 {
+        set_irq(mut sys, mut ar, cpu, IRQ_IPC_SEND_DONE)
+    }
+    if (val & 0x0400u32) != 0u32 && (was & 0x0400u32) == 0u32 && sys.guest.ipc.fifo[other].occupied != 0u32 {
+        set_irq(mut sys, mut ar, cpu, IRQ_IPC_RECEIVE)
+    }
+    let acknowledged: u32 = if (val & 0x4000u32) != 0u32 { 0u32 } else { sys.guest.ipc.control[own] & 0x4000u32 }
+    sys.guest.ipc.control[own] = (val & 0x8404u32) | acknowledged
+}
+
+/// A write of IPCFIFOSEND. A narrower write arrives with its value repeated over the word.
+pub fn ipc_send(mut sys: Sys, mut ar: Arena, cpu: u32, val: u32) {
+    let own: u64 = (cpu & 1u32).to_u64()
+    let other: u64 = own ^ 1u64
+    if (sys.guest.ipc.control[own] & 0x8000u32) == 0u32 { return }
+    let occupied: u32 = sys.guest.ipc.fifo[own].occupied
+    if occupied >= 16u32 {
+        sys.guest.ipc.control[own] |= 0x4000u32
+        return
+    }
+    let at: u32 = sys.guest.ipc.fifo[own].write_pos & 15u32
+    sys.guest.ipc.fifo[own].entries[at.to_u64()] = val
+    sys.guest.ipc.fifo[own].write_pos = (at + 1u32) & 15u32
+    sys.guest.ipc.fifo[own].occupied = occupied + 1u32
+    if (sys.guest.ipc.control[other] & 0x0400u32) != 0u32 && occupied == 0u32 {
+        set_irq(mut sys, mut ar, cpu ^ 1u32, IRQ_IPC_RECEIVE)
+    }
+}
+
+/// A read of IPCFIFORECV. A disabled or empty queue gives the slot at `read_pos` and
+/// keeps it.
+pub fn ipc_receive(mut sys: Sys, mut ar: Arena, cpu: u32) -> u32 {
+    let own: u64 = (cpu & 1u32).to_u64()
+    let other: u64 = own ^ 1u64
+    let at: u32 = sys.guest.ipc.fifo[other].read_pos & 15u32
+    let val: u32 = sys.guest.ipc.fifo[other].entries[at.to_u64()]
+    if (sys.guest.ipc.control[own] & 0x8000u32) == 0u32 { return val }
+    let occupied: u32 = sys.guest.ipc.fifo[other].occupied
+    if occupied == 0u32 {
+        sys.guest.ipc.control[own] |= 0x4000u32
+        return val
+    }
+    sys.guest.ipc.fifo[other].read_pos = (at + 1u32) & 15u32
+    sys.guest.ipc.fifo[other].occupied = occupied - 1u32
+    if occupied == 1u32 && (sys.guest.ipc.control[other] & 0x0004u32) != 0u32 {
+        set_irq(mut sys, mut ar, cpu ^ 1u32, IRQ_IPC_SEND_DONE)
+    }
+    val
+}

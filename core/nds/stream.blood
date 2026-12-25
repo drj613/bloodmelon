@@ -92,7 +92,7 @@ pub const TAG_OTHER: u32 = 21
 /// The parts that are in the core: a call into one runs.
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
     | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
-    | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
+    | (1u32 << TAG_IPC) | (1u32 << TAG_MATH) | (1u32 << TAG_KEYS) | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -158,6 +158,7 @@ pub struct Stream {
 
 pub fn Stream.new() -> Stream { Stream { buf: std.bytes.Bytes.new() } }
 
+@inline(always)
 fn record_at(buf: [u8], at: u64) -> Rec {
     let r: [u8] = buf[at..at + RECORD]
     Rec {
@@ -307,6 +308,7 @@ pub fn record_frame(mut sys: Sys, frame: u64) {
 }
 
 /// Between a turn's records, while the CPU runs (`what` 0), calls are the CPU's.
+@inline(always)
 fn turn_note(mut sys: Sys, kind: u32, what: u32, state: u32, target: u64) {
     if kind == K_TURN_END { sys.host.stream.in_turn = false }
     note(mut sys, kind, TAG_CPU, what, state, target.to_u32(), (target >> 32u64).to_u32())
@@ -335,10 +337,11 @@ pub fn record_turn_end(mut sys: Sys, num: u32, what: u32) {
 /// A read through `io_read`: its record, then the part's answer or the stream's.
 @inline(never)
 pub fn record_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
-    let tag: u32 = address_tag(num, aligned(width, addr))
+    let word: u32 = aligned(width, addr)
+    let tag: u32 = address_tag(num, word)
     let at: u64 = sys.host.stream.taken
     let value: u32 = open_call(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
-    if in_core(num, tag, aligned(width, addr)) {
+    if core_register(tag, num, width, word) {
         let own: u32 = part_read(mut sys, mut ar, num, width, addr)
         check_result(mut sys, at, tag, addr, width, num, value, own)
         value = own
@@ -354,9 +357,10 @@ pub fn record_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32
     // The LCD watches engine A's DISPCNT, a register of the 2D engine. This stands in until
     // the 2D engine's write calls lcd_sees_write: remove it then, or the LCD is told twice.
     if num == ARM9 && addr >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, width, aligned(width, addr), val) }
-    let tag: u32 = address_tag(num, aligned(width, addr))
+    let word: u32 = aligned(width, addr)
+    let tag: u32 = address_tag(num, word)
     let _: u32 = open_call(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
-    if in_core(num, tag, aligned(width, addr)) {
+    if core_register(tag, num, width, word) {
         part_write(mut sys, mut ar, num, width, addr, val)
     } else {
         follow(mut sys, mut ar, sys.host.stream.depth)
@@ -591,7 +595,10 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
         return
     }
 
-    if !written(r.to) {
+    // A device's access to a register the core holds is a call, whatever its tag. The I/O
+    // page is tested first: most of what devices access is elsewhere.
+    if !written(r.to) && !(r.a >> 24u32 == 4u32 && (r.kind == K_READ || r.kind == K_WRITE) &&
+        core_register(r.to, r.c, r.b, aligned(r.b, r.a))) {
         environment(mut sys, r)
         advance(mut sys)
         return
@@ -617,6 +624,13 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
 fn environment(mut sys: Sys, r: Rec) {
     match r.kind {
         K_WRITE => if r.c == ARM9 && r.a >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, r.b, aligned(r.b, r.a), r.d) },
+        // the pen bit of EXTKEYIN (`TSC::SetTouchCoords`); the rest of a touch is the SPI
+        // unit's
+        K_TOUCH => if r.c != 0u32 && r.b != 0xFFFu32 {
+            sys.guest.keys.input &= ~0x0040_0000u32
+        } else {
+            sys.guest.keys.input |= 0x0040_0000u32
+        },
         // the main loop makes this record itself; without it, the time the passes reached
         // must still be the frame's
         K_FRAME => if sys.host.stream.harness && sys.guest.events.now != (r.c.to_u64() | (r.d.to_u64() << 32u64)) {
@@ -656,6 +670,11 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_DMA_RUN => dma_run(mut sys, mut ar, r.a),
         K_DMA_STALL => dma_stall(mut sys, r.a),
         K_MAP_WRAM => map_swram(mut sys, r.a),
+        K_KEYS => {
+            enter_call(mut sys, K_KEYS, TAG_KEYS, r.a, 0u32)
+            set_key_mask(mut sys, mut ar, r.a)
+            close_call(mut sys)
+        },
         K_START_FRAME => start_frame(mut sys, mut ar),
         K_BLANK_FRAME => blank_frame(mut sys),
         K_RESTART_3D => restart_3d(mut sys),

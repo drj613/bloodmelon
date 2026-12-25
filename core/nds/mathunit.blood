@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The divider and the square root unit. A write starts them; the result registers keep
+/// their old values until the event, which runs `div_done` or `sqrt_done`.
+namespace nds;
+
+@derive(Copy)
+pub struct MathUnit {
+    divcnt: u32 = 0,
+    sqrtcnt: u32 = 0,
+    // A savestate holds none of the operands and results. melonDS keeps them across a
+    // reset and a load; a load of this core zeroes them.
+    numer: u64 = 0,
+    denom: u64 = 0,
+    result: u64 = 0,
+    remainder: u64 = 0,
+    sqrt_result: u32 = 0,
+    sqrt_param: u64 = 0,
+}
+
+/// The aligned word at `addr` of the registers from DIVCNT (0x04000280) to the end of
+/// SQRT_PARAM (0x040002BF). DIVCNT and SQRTCNT read as zero above their 16 bits.
+@inline(always)
+pub fn math_word(sys: Sys, addr: u32) -> u32 {
+    match (addr >> 2u32) & 15u32 {
+        4u32 => sys.guest.math.numer.to_u32(),
+        5u32 => (sys.guest.math.numer >> 32u32).to_u32(),
+        6u32 => sys.guest.math.denom.to_u32(),
+        7u32 => (sys.guest.math.denom >> 32u32).to_u32(),
+        8u32 => sys.guest.math.result.to_u32(),
+        9u32 => (sys.guest.math.result >> 32u32).to_u32(),
+        10u32 => sys.guest.math.remainder.to_u32(),
+        11u32 => (sys.guest.math.remainder >> 32u32).to_u32(),
+        12u32 => sys.guest.math.sqrtcnt,
+        13u32 => sys.guest.math.sqrt_result,
+        14u32 => sys.guest.math.sqrt_param.to_u32(),
+        15u32 => (sys.guest.math.sqrt_param >> 32u32).to_u32(),
+        // words 1 to 3 hold no register and are not asked for
+        _ => sys.guest.math.divcnt,
+    }
+}
+
+/// A write of a whole word of DIV_NUMER or DIV_DENOM (0x04000290 to 0x0400029F).
+pub fn div_write_operand(mut sys: Sys, addr: u32, val: u32) {
+    match (addr >> 2u32) & 3u32 {
+        0u32 => sys.guest.math.numer = (sys.guest.math.numer & 0xFFFF_FFFF_0000_0000u64) | val.to_u64(),
+        1u32 => sys.guest.math.numer = (sys.guest.math.numer & 0xFFFF_FFFFu64) | (val.to_u64() << 32u32),
+        2u32 => sys.guest.math.denom = (sys.guest.math.denom & 0xFFFF_FFFF_0000_0000u64) | val.to_u64(),
+        _ => sys.guest.math.denom = (sys.guest.math.denom & 0xFFFF_FFFFu64) | (val.to_u64() << 32u32),
+    }
+    div_start(mut sys)
+}
+
+/// A write of a whole word of SQRT_PARAM (0x040002B8 to 0x040002BF).
+pub fn sqrt_write_operand(mut sys: Sys, addr: u32, val: u32) {
+    if (addr & 4u32) == 0u32 {
+        sys.guest.math.sqrt_param = (sys.guest.math.sqrt_param & 0xFFFF_FFFF_0000_0000u64) | val.to_u64()
+    } else {
+        sys.guest.math.sqrt_param = (sys.guest.math.sqrt_param & 0xFFFF_FFFFu64) | (val.to_u64() << 32u32)
+    }
+    sqrt_start(mut sys)
+}
+
+/// A write of DIVCNT: its low 16 bits are kept, and the division starts.
+pub fn div_write_control(mut sys: Sys, val: u32) {
+    sys.guest.math.divcnt = val & 0xFFFFu32
+    div_start(mut sys)
+}
+
+pub fn sqrt_write_control(mut sys: Sys, val: u32) {
+    sys.guest.math.sqrtcnt = val & 0xFFFFu32
+    sqrt_start(mut sys)
+}
+
+/// `StartDiv`: busy, and due in 18 cycles for 32 bits, else 34.
+fn div_start(mut sys: Sys) {
+    cancel_event(mut sys, EVENT_DIV)
+    sys.guest.math.divcnt |= 0x8000u32
+    let delay: u32 = if (sys.guest.math.divcnt & 3u32) == 0u32 { 18u32 } else { 34u32 }
+    schedule_event(mut sys, EVENT_DIV, false, delay, 0u32, 0u32)
+}
+
+fn sqrt_start(mut sys: Sys) {
+    cancel_event(mut sys, EVENT_SQRT)
+    sys.guest.math.sqrtcnt |= 0x8000u32
+    schedule_event(mut sys, EVENT_SQRT, false, 13u32, 0u32, 0u32)
+}
+
+fn sign_extend(v: u32) -> i64 { v.to_i32().to_i64() }
+
+/// `DivDone`. Mode 3 acts as mode 1. The overflow cases are the only ones where the
+/// reference does not divide; in mode 0 it leaves the remainder.
+pub fn div_done(mut sys: Sys) {
+    sys.guest.math.divcnt &= ~0xC000u32
+    let mode: u32 = sys.guest.math.divcnt & 3u32
+    let denom: u64 = sys.guest.math.denom
+    if mode == 0u32 {
+        let num: u32 = sys.guest.math.numer.to_u32()
+        let den: u32 = denom.to_u32()
+        if den == 0u32 {
+            // the low word is 1 or -1 and the high word its opposite
+            sys.guest.math.result = if num >= 0x8000_0000u32 { 0xFFFF_FFFF_0000_0001u64 } else { 0x0000_0000_FFFF_FFFFu64 }
+            sys.guest.math.remainder = sign_extend(num).to_u64()
+        } else if num == 0x8000_0000u32 && den == 0xFFFF_FFFFu32 {
+            sys.guest.math.result = 0x8000_0000u64
+        } else {
+            // the quotient and remainder of two 32-bit values, each sign-extended
+            sys.guest.math.result = (sign_extend(num) / sign_extend(den)).to_u64()
+            sys.guest.math.remainder = (sign_extend(num) % sign_extend(den)).to_u64()
+        }
+    } else {
+        let num: u64 = sys.guest.math.numer
+        let den: i64 = if mode == 2u32 { denom.to_i64() } else { sign_extend(denom.to_u32()) }
+        if den == 0i64 {
+            sys.guest.math.result = if num >= 0x8000_0000_0000_0000u64 { 1u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+            sys.guest.math.remainder = num
+        } else if num == 0x8000_0000_0000_0000u64 && den == -1i64 {
+            sys.guest.math.result = num
+            sys.guest.math.remainder = 0u64
+        } else {
+            sys.guest.math.result = (num.to_i64() / den).to_u64()
+            sys.guest.math.remainder = (num.to_i64() % den).to_u64()
+        }
+    }
+    // the flag tests all 64 bits of the denominator, in every mode
+    if denom == 0u64 { sys.guest.math.divcnt |= 0x4000u32 }
+}
+
+/// `SqrtDone`, digit by digit. `prod` is 32 bits as in the reference: it wraps in the
+/// last step of a 64-bit root of 2^62 or more, which often gives one too large.
+@overflow(wrap)
+pub fn sqrt_done(mut sys: Sys) {
+    sys.guest.math.sqrtcnt &= ~0x8000u32
+    let wide: bool = (sys.guest.math.sqrtcnt & 1u32) != 0u32
+    // the 16 steps of a 32-bit root see only the low word
+    let val: u64 = sys.guest.math.sqrt_param
+    let steps: u32 = if wide { 32u32 } else { 16u32 }
+    let top: u32 = if wide { 62u32 } else { 30u32 }
+    let res: u32 = 0u32
+    let rem: u64 = 0u64
+    for i in 0u32..steps {
+        rem = (rem << 2u32) + ((val >> top) & 3u64)
+        val <<= 2u32
+        res <<= 1u32
+        let prod: u32 = (res << 1u32) + 1u32
+        if rem >= prod.to_u64() {
+            rem -= prod.to_u64()
+            res += 1u32
+        }
+    }
+    sys.guest.math.sqrt_result = res
+}

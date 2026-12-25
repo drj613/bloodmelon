@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The buttons, the lid and the key interrupt. The host sets the keys; the interrupt is
+/// judged only then, not on a write of KEYCNT.
+namespace nds;
+
+pub const IRQ_KEYPAD: u32 = 12
+pub const IRQ_LID_OPEN: u32 = 22
+
+@derive(Copy)
+pub struct Keys {
+    /// KEYINPUT in bits 0-9 and EXTKEYIN from bit 16, 0 for a pressed key. Bit 22 is 0
+    /// while the screen is touched; bit 23 is set while the lid is closed. A savestate
+    /// does not hold it.
+    input: u32 = 0x007F_03FF,
+    control: [u32; 2] = [0u32; 2],   // KEYCNT of each CPU
+    /// `LagFrameFlag`: set at the start of a frame, cleared by an ARM9 read of KEYINPUT.
+    lag_frame: bool = false,
+}
+
+/// Bits 0-9 of `mask` are the buttons, bits 10-11 X and Y.
+pub fn set_key_mask(mut sys: Sys, mut ar: Arena, mask: u32) {
+    let old: u32 = sys.guest.keys.input
+    sys.guest.keys.input = (old & 0xFFFC_FC00u32) | (mask & 0x3FFu32) | (((mask >> 10u32) & 3u32) << 16u32)
+    check_key_irq(mut sys, mut ar, ARM9, old, sys.guest.keys.input)
+    check_key_irq(mut sys, mut ar, ARM7, old, sys.guest.keys.input)
+}
+
+/// Opening the lid raises an interrupt on the ARM7 every time, also when it was open.
+pub fn set_lid_closed(mut sys: Sys, mut ar: Arena, closed: bool) {
+    if closed {
+        sys.guest.keys.input |= 0x0080_0000u32
+    } else {
+        sys.guest.keys.input &= ~0x0080_0000u32
+        set_irq(mut sys, mut ar, ARM7, IRQ_LID_OPEN)
+    }
+}
+
+/// `CheckKeyIRQ`. With KEYCNT bit 15 all selected keys must be pressed, else any one.
+/// The interrupt is raised when the condition becomes true.
+fn check_key_irq(mut sys: Sys, mut ar: Arena, cpu: u32, old: u32, new: u32) {
+    let control: u32 = sys.guest.keys.control[cpu.to_u64()]
+    if (control & 0x4000u32) == 0u32 { return }
+    let mask: u32 = control & 0x03FFu32
+    let every: bool = (control & 0x8000u32) != 0u32
+    let was: bool = if every { (old & mask) == 0u32 } else { (old & mask) != mask }
+    let now: bool = if every { (new & mask) == 0u32 } else { (new & mask) != mask }
+    if !was && now { set_irq(mut sys, mut ar, cpu, IRQ_KEYPAD) }
+}

@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The ARM9's I/O registers, 0x04000000 to 0x04FFFFFF. `addr` is aligned to the width.
+/// A write takes the low bits of `val`. The reference decodes each width on its own, so
+/// a register may answer at one width and not at another.
+///
+/// Registers with a unit of their own go to that unit's functions, and those of a part that
+/// is not written to `other_read` and `other_write` with that part's tag.
+namespace nds;
+
+@derive(Copy)
+pub struct Io9 {
+    powcnt1: u32 = 0,             // PowerControl9
+    postflg: u32 = 0,
+    dma_fill: [u32; 4] = [0u32; 4],
+    /// `LastSysClockCycles`: the clock at the last debug string that asked for it, which
+    /// the next one prints. The core prints nothing, so here only a savestate reads it.
+    last_sys_clock_cycles: u64 = 0,
+}
+
+/// An access to an address the reference does not handle.
+@derive(Copy)
+pub struct UnknownAccess {
+    cpu: u32 = 0,
+    write: bool = false,
+    width: u32 = 0,
+    addr: u32 = 0,
+    value: u32 = 0,
+}
+
+/// What the reference logs, for a host that sets `on`.
+pub struct UnknownIo {
+    on: bool = false,
+    accesses: Vec<UnknownAccess> = Vec.new(),
+}
+
+/// Such a read gives 0 and such a write does nothing. Reads of the DSi's page at
+/// 0x04004000 are not reported.
+@cold
+pub fn unknown_io(mut sys: Sys, cpu: u32, write: bool, width: u32, addr: u32, value: u32) -> u32 {
+    if sys.host.unknown.on && (write || (addr & 0xFFFF_F000u32) != 0x0400_4000u32) {
+        sys.host.unknown.accesses.push(UnknownAccess { cpu, write, width, addr, value })
+    }
+    0u32
+}
+
+fn in_gpu2d_a(addr: u32) -> bool { addr >= 0x0400_0000u32 && addr < 0x0400_0060u32 }
+fn in_gpu2d_b(addr: u32) -> bool { addr >= 0x0400_1000u32 && addr < 0x0400_1060u32 }
+fn in_gpu3d(addr: u32) -> bool { addr >= 0x0400_0320u32 && addr < 0x0400_06A4u32 }
+fn in_math(addr: u32) -> bool { addr >= 0x0400_0280u32 && addr < 0x0400_02C0u32 }
+
+/// VRAMCNT of banks A to I: 0x04000240 on, with WRAMCNT between G and H.
+fn vram_cnt_at(bank: u32) -> u32 { 0x0400_0240u32 + bank + (if bank >= 7u32 { 1u32 } else { 0u32 }) }
+
+fn vram_cnt_read(mut sys: Sys, bank: u32) -> u32 { other_read(mut sys, TAG_VRAM, ARM9, 8u32, vram_cnt_at(bank)) }
+
+fn vram_cnt_write(mut sys: Sys, bank: u32, val: u32) {
+    other_write(mut sys, TAG_VRAM, ARM9, 8u32, vram_cnt_at(bank), val)
+}
+
+/// The 2D and 3D engines' ranges, and the addresses of nothing.
+@inline(always)
+fn rest9_read(mut sys: Sys, width: u32, addr: u32) -> u32 {
+    if in_gpu2d_a(addr) || in_gpu2d_b(addr) {
+        other_read(mut sys, TAG_GPU2D, ARM9, width, addr)
+    } else if in_gpu3d(addr) {
+        other_read(mut sys, TAG_GX, ARM9, width, addr)
+    } else {
+        unknown_io(mut sys, ARM9, false, width, addr, 0u32)
+    }
+}
+
+@inline(always)
+fn rest9_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+    if in_gpu2d_a(addr) || in_gpu2d_b(addr) {
+        other_write(mut sys, TAG_GPU2D, ARM9, width, addr, val)
+    } else if in_gpu3d(addr) {
+        other_write(mut sys, TAG_GX, ARM9, width, addr, val)
+    } else {
+        let _ = unknown_io(mut sys, ARM9, true, width, addr, val)
+    }
+}
+
+/// The registers of `bank` and the one above it, as 16 bits.
+fn vram_cnt_pair(mut sys: Sys, bank: u32) -> u32 {
+    let low: u32 = vram_cnt_read(mut sys, bank)
+    low | (vram_cnt_read(mut sys, bank + 1u32) << 8u32)
+}
+
+pub fn io9_read8(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    match addr {
+        0x0400_0004u32 | 0x0400_0005u32 | 0x0400_0006u32 | 0x0400_0007u32 |
+        0x0400_0064u32 | 0x0400_0065u32 | 0x0400_0066u32 | 0x0400_0067u32 => lcd_read(sys, ARM9, 8u32, addr),
+        // MASTER_BRIGHT is the 2D engines'
+        0x0400_006Cu32 | 0x0400_006Du32 | 0x0400_106Cu32 | 0x0400_106Du32 =>
+            other_read(mut sys, TAG_GPU2D, ARM9, 8u32, addr),
+        0x0400_0130u32 => {
+            sys.guest.keys.lag_frame = false
+            sys.guest.keys.input & 0xFFu32
+        },
+        0x0400_0131u32 => {
+            sys.guest.keys.lag_frame = false
+            (sys.guest.keys.input >> 8u32) & 0xFFu32
+        },
+        0x0400_0132u32 => sys.guest.keys.control[ARM9.to_u64()] & 0xFFu32,
+        0x0400_0133u32 => sys.guest.keys.control[ARM9.to_u64()] >> 8u32,
+        0x0400_0180u32 => sys.guest.ipc.sync[ARM9.to_u64()] & 0xFFu32,
+        0x0400_0181u32 => sys.guest.ipc.sync[ARM9.to_u64()] >> 8u32,
+        0x0400_01A0u32 | 0x0400_01A1u32 | 0x0400_01A2u32 | 0x0400_01A4u32 | 0x0400_01A5u32 |
+        0x0400_01A6u32 | 0x0400_01A7u32 => cart_read(mut sys, mut ar, ARM9, 8u32, addr),
+        0x0400_0208u32 => irq_read(sys, ARM9, 8u32, addr),
+        0x0400_0240u32 | 0x0400_0241u32 | 0x0400_0242u32 | 0x0400_0243u32 | 0x0400_0244u32 |
+        0x0400_0245u32 | 0x0400_0246u32 => vram_cnt_read(mut sys, addr - 0x0400_0240u32),
+        0x0400_0247u32 => sys.guest.wramcnt,
+        0x0400_0248u32 | 0x0400_0249u32 => vram_cnt_read(mut sys, addr - 0x0400_0241u32),
+        0x0400_0300u32 => sys.guest.io9.postflg,
+        _ => {
+            // DIVCNT and SQRTCNT have no third and fourth byte
+            if in_math(addr) && (addr < 0x0400_0282u32 || (addr >= 0x0400_0290u32 && (addr & 0xFFFF_FFFEu32) != 0x0400_02B2u32)) {
+                (math_word(sys, addr) >> ((addr & 3u32) * 8u32)) & 0xFFu32
+            } else if addr >= 0x04FF_FA00u32 && addr < 0x04FF_FA10u32 {
+                emulator_id(addr - 0x04FF_FA00u32)
+            } else {
+                rest9_read(mut sys, 8u32, addr)
+            }
+        },
+    }
+}
+
+pub fn io9_read16(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    match addr {
+        0x0400_0004u32 | 0x0400_0006u32 | 0x0400_0064u32 | 0x0400_0066u32 => lcd_read(sys, ARM9, 16u32, addr),
+        0x0400_006Cu32 | 0x0400_106Cu32 => other_read(mut sys, TAG_GPU2D, ARM9, 16u32, addr),
+        0x0400_0060u32 => other_read(mut sys, TAG_GX, ARM9, 16u32, addr),
+        0x0400_00B8u32 | 0x0400_00BAu32 | 0x0400_00C4u32 | 0x0400_00C6u32 | 0x0400_00D0u32 |
+        0x0400_00D2u32 | 0x0400_00DCu32 | 0x0400_00DEu32 => dma_read_register(sys, ARM9, 16u32, addr),
+        0x0400_00E0u32 | 0x0400_00E2u32 | 0x0400_00E4u32 | 0x0400_00E6u32 | 0x0400_00E8u32 |
+        0x0400_00EAu32 | 0x0400_00ECu32 | 0x0400_00EEu32 =>
+            (sys.guest.io9.dma_fill[((addr >> 2u32) & 3u32).to_u64()] >> ((addr & 2u32) * 8u32)) & 0xFFFFu32,
+        0x0400_0100u32 | 0x0400_0102u32 | 0x0400_0104u32 | 0x0400_0106u32 | 0x0400_0108u32 |
+        0x0400_010Au32 | 0x0400_010Cu32 | 0x0400_010Eu32 => timer_read(mut sys, mut ar, ARM9, 16u32, addr),
+        0x0400_0130u32 => {
+            sys.guest.keys.lag_frame = false
+            sys.guest.keys.input & 0xFFFFu32
+        },
+        0x0400_0132u32 => sys.guest.keys.control[ARM9.to_u64()],
+        0x0400_0180u32 => sys.guest.ipc.sync[ARM9.to_u64()],
+        0x0400_0184u32 => ipc_read_control(sys, ARM9),
+        0x0400_01A0u32 | 0x0400_01A2u32 | 0x0400_01A4u32 | 0x0400_01A6u32 => cart_read(mut sys, mut ar, ARM9, 16u32, addr),
+        0x0400_0204u32 => sys.guest.exmemcnt0,
+        0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0212u32 | 0x0400_0214u32 | 0x0400_0216u32 =>
+            irq_read(sys, ARM9, 16u32, addr),
+        0x0400_0240u32 | 0x0400_0242u32 | 0x0400_0244u32 => vram_cnt_pair(mut sys, addr - 0x0400_0240u32),
+        0x0400_0246u32 => vram_cnt_read(mut sys, 6u32) | (sys.guest.wramcnt << 8u32),
+        0x0400_0248u32 => vram_cnt_pair(mut sys, 7u32),
+        0x0400_0300u32 => sys.guest.io9.postflg,
+        0x0400_0304u32 => sys.guest.io9.powcnt1,
+        _ => {
+            if in_math(addr) && (addr == 0x0400_0280u32 || (addr >= 0x0400_0290u32 && addr != 0x0400_02B2u32)) {
+                (math_word(sys, addr) >> ((addr & 2u32) * 8u32)) & 0xFFFFu32
+            } else {
+                rest9_read(mut sys, 16u32, addr)
+            }
+        },
+    }
+}
+
+pub fn io9_read32(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    match addr {
+        0x0400_0004u32 | 0x0400_0064u32 => lcd_read(sys, ARM9, 32u32, addr),
+        0x0400_006Cu32 | 0x0400_106Cu32 => other_read(mut sys, TAG_GPU2D, ARM9, 32u32, addr),
+        0x0400_0060u32 => other_read(mut sys, TAG_GX, ARM9, 32u32, addr),
+        0x0400_00B0u32 | 0x0400_00B4u32 | 0x0400_00B8u32 | 0x0400_00BCu32 | 0x0400_00C0u32 |
+        0x0400_00C4u32 | 0x0400_00C8u32 | 0x0400_00CCu32 | 0x0400_00D0u32 | 0x0400_00D4u32 |
+        0x0400_00D8u32 | 0x0400_00DCu32 => dma_read_register(sys, ARM9, 32u32, addr),
+        0x0400_00E0u32 | 0x0400_00E4u32 | 0x0400_00E8u32 | 0x0400_00ECu32 =>
+            sys.guest.io9.dma_fill[((addr >> 2u32) & 3u32).to_u64()],
+        0x0400_00F4u32 => 0u32,
+        0x0400_0100u32 | 0x0400_0104u32 | 0x0400_0108u32 | 0x0400_010Cu32 => timer_read(mut sys, mut ar, ARM9, 32u32, addr),
+        0x0400_0130u32 => {
+            sys.guest.keys.lag_frame = false
+            (sys.guest.keys.input & 0xFFFFu32) | (sys.guest.keys.control[ARM9.to_u64()] << 16u32)
+        },
+        0x0400_0180u32 => sys.guest.ipc.sync[ARM9.to_u64()],
+        0x0400_0184u32 => ipc_read_control(sys, ARM9),
+        0x0400_01A0u32 | 0x0400_01A4u32 => cart_read(mut sys, mut ar, ARM9, 32u32, addr),
+        0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0214u32 => irq_read(sys, ARM9, 32u32, addr),
+        0x0400_0240u32 => {
+            let low: u32 = vram_cnt_pair(mut sys, 0u32)
+            low | (vram_cnt_pair(mut sys, 2u32) << 16u32)
+        },
+        0x0400_0244u32 => {
+            let low: u32 = vram_cnt_pair(mut sys, 4u32)
+            low | (vram_cnt_read(mut sys, 6u32) << 16u32) | (sys.guest.wramcnt << 24u32)
+        },
+        0x0400_0248u32 => vram_cnt_pair(mut sys, 7u32),
+        0x0400_0280u32 | 0x0400_0290u32 | 0x0400_0294u32 | 0x0400_0298u32 | 0x0400_029Cu32 |
+        0x0400_02A0u32 | 0x0400_02A4u32 | 0x0400_02A8u32 | 0x0400_02ACu32 | 0x0400_02B0u32 |
+        0x0400_02B4u32 | 0x0400_02B8u32 | 0x0400_02BCu32 => math_word(sys, addr),
+        0x0400_0300u32 => sys.guest.io9.postflg,
+        0x0400_0304u32 => sys.guest.io9.powcnt1,
+        0x0410_0000u32 => ipc_receive(mut sys, mut ar, ARM9),
+        0x0410_0010u32 => cart_read(mut sys, mut ar, ARM9, 32u32, addr),
+        // NO$GBA's clock cycle counter
+        0x04FF_FA20u32 => sys_clock_cycles(sys).to_u32(),
+        0x04FF_FA24u32 => (sys_clock_cycles(sys) >> 32u32).to_u32(),
+        _ => rest9_read(mut sys, 32u32, addr),
+    }
+}
+
+pub fn io9_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    let v: u32 = val & 0xFFu32
+    match addr {
+        0x0400_0004u32 | 0x0400_0005u32 | 0x0400_0006u32 | 0x0400_0007u32 |
+        0x0400_0064u32 | 0x0400_0065u32 | 0x0400_0066u32 | 0x0400_0067u32 |
+        0x0400_0068u32 | 0x0400_0069u32 | 0x0400_006Au32 | 0x0400_006Bu32 => lcd_write(mut sys, ARM9, 8u32, addr, v),
+        0x0400_006Cu32 | 0x0400_006Du32 | 0x0400_106Cu32 | 0x0400_106Du32 =>
+            other_write(mut sys, TAG_GPU2D, ARM9, 8u32, addr, v),
+        0x0400_0060u32 | 0x0400_0061u32 => other_write(mut sys, TAG_GX, ARM9, 8u32, addr, v),
+        0x0400_0132u32 => sys.guest.keys.control[ARM9.to_u64()] = (sys.guest.keys.control[ARM9.to_u64()] & 0xFF00u32) | v,
+        0x0400_0133u32 => sys.guest.keys.control[ARM9.to_u64()] = (sys.guest.keys.control[ARM9.to_u64()] & 0x00FFu32) | (v << 8u32),
+        0x0400_0181u32 => ipc_write_sync(mut sys, mut ar, ARM9, v << 8u32),
+        0x0400_0188u32 => ipc_send(mut sys, mut ar, ARM9, v * 0x0101_0101u32),
+        0x0400_01A0u32 | 0x0400_01A1u32 | 0x0400_01A2u32 | 0x0400_01A4u32 | 0x0400_01A5u32 |
+        0x0400_01A6u32 | 0x0400_01A7u32 | 0x0400_01A8u32 | 0x0400_01A9u32 | 0x0400_01AAu32 |
+        0x0400_01ABu32 | 0x0400_01ACu32 | 0x0400_01ADu32 | 0x0400_01AEu32 | 0x0400_01AFu32 =>
+            cart_write(mut sys, mut ar, ARM9, 8u32, addr, v),
+        0x0400_0208u32 => irq_write(mut sys, mut ar, ARM9, 8u32, addr, v),
+        0x0400_0240u32 | 0x0400_0241u32 | 0x0400_0242u32 | 0x0400_0243u32 | 0x0400_0244u32 |
+        0x0400_0245u32 | 0x0400_0246u32 => vram_cnt_write(mut sys, addr - 0x0400_0240u32, v),
+        0x0400_0247u32 => map_swram(mut sys, v),
+        0x0400_0248u32 | 0x0400_0249u32 => vram_cnt_write(mut sys, addr - 0x0400_0241u32, v),
+        0x0400_0300u32 => write_postflg9(mut sys, v),
+        0x04FF_FA1Cu32 => {},       // NO$GBA "char out": only the reference's log sees it
+        _ => rest9_write(mut sys, 8u32, addr, v),
+    }
+}
+
+pub fn io9_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    let v: u32 = val & 0xFFFFu32
+    match addr {
+        0x0400_0004u32 | 0x0400_0006u32 | 0x0400_0064u32 | 0x0400_0066u32 | 0x0400_0068u32 |
+        0x0400_006Au32 => lcd_write(mut sys, ARM9, 16u32, addr, v),
+        0x0400_006Cu32 | 0x0400_106Cu32 => other_write(mut sys, TAG_GPU2D, ARM9, 16u32, addr, v),
+        0x0400_0060u32 => other_write(mut sys, TAG_GX, ARM9, 16u32, addr, v),
+        0x0400_00B8u32 | 0x0400_00BAu32 | 0x0400_00C4u32 | 0x0400_00C6u32 | 0x0400_00D0u32 |
+        0x0400_00D2u32 | 0x0400_00DCu32 | 0x0400_00DEu32 => dma_write_register(mut sys, mut ar, ARM9, 16u32, addr, v),
+        0x0400_00E0u32 | 0x0400_00E2u32 | 0x0400_00E4u32 | 0x0400_00E6u32 | 0x0400_00E8u32 |
+        0x0400_00EAu32 | 0x0400_00ECu32 | 0x0400_00EEu32 => {
+            let n: u64 = ((addr >> 2u32) & 3u32).to_u64()
+            let shift: u32 = (addr & 2u32) * 8u32
+            sys.guest.io9.dma_fill[n] = (sys.guest.io9.dma_fill[n] & ~(0xFFFFu32 << shift)) | (v << shift)
+        },
+        0x0400_0100u32 | 0x0400_0102u32 | 0x0400_0104u32 | 0x0400_0106u32 | 0x0400_0108u32 |
+        0x0400_010Au32 | 0x0400_010Cu32 | 0x0400_010Eu32 => timer_write(mut sys, mut ar, ARM9, 16u32, addr, v),
+        0x0400_0132u32 => sys.guest.keys.control[ARM9.to_u64()] = v,
+        0x0400_0180u32 => ipc_write_sync(mut sys, mut ar, ARM9, v),
+        0x0400_0184u32 => ipc_write_control(mut sys, mut ar, ARM9, v),
+        0x0400_0188u32 => ipc_send(mut sys, mut ar, ARM9, v | (v << 16u32)),
+        0x0400_01A0u32 | 0x0400_01A2u32 | 0x0400_01A4u32 | 0x0400_01A6u32 | 0x0400_01A8u32 |
+        0x0400_01AAu32 | 0x0400_01ACu32 | 0x0400_01AEu32 | 0x0400_01B8u32 | 0x0400_01BAu32 =>
+            cart_write(mut sys, mut ar, ARM9, 16u32, addr, v),
+        0x0400_0204u32 => write_exmemcnt9(mut sys, mut ar, v),
+        0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0212u32 | 0x0400_0214u32 | 0x0400_0216u32 =>
+            irq_write(mut sys, mut ar, ARM9, 16u32, addr, v),
+        0x0400_0240u32 | 0x0400_0242u32 | 0x0400_0244u32 => {
+            let bank: u32 = addr - 0x0400_0240u32
+            vram_cnt_write(mut sys, bank, v & 0xFFu32)
+            vram_cnt_write(mut sys, bank + 1u32, v >> 8u32)
+        },
+        0x0400_0246u32 => {
+            vram_cnt_write(mut sys, 6u32, v & 0xFFu32)
+            map_swram(mut sys, v >> 8u32)
+        },
+        0x0400_0248u32 => {
+            vram_cnt_write(mut sys, 7u32, v & 0xFFu32)
+            vram_cnt_write(mut sys, 8u32, v >> 8u32)
+        },
+        0x0400_0280u32 => div_write_control(mut sys, v),
+        0x0400_02B0u32 => sqrt_write_control(mut sys, v),
+        0x0400_0300u32 => write_postflg9(mut sys, v),
+        0x0400_0304u32 => write_powcnt1(mut sys, mut ar, v),
+        _ => rest9_write(mut sys, 16u32, addr, v),
+    }
+}
+
+pub fn io9_write32(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    match addr {
+        0x0400_0004u32 | 0x0400_0064u32 | 0x0400_0068u32 => lcd_write(mut sys, ARM9, 32u32, addr, val),
+        0x0400_006Cu32 | 0x0400_106Cu32 => other_write(mut sys, TAG_GPU2D, ARM9, 32u32, addr, val),
+        0x0400_0060u32 => other_write(mut sys, TAG_GX, ARM9, 32u32, addr, val),
+        0x0400_00B0u32 | 0x0400_00B4u32 | 0x0400_00B8u32 | 0x0400_00BCu32 | 0x0400_00C0u32 |
+        0x0400_00C4u32 | 0x0400_00C8u32 | 0x0400_00CCu32 | 0x0400_00D0u32 | 0x0400_00D4u32 |
+        0x0400_00D8u32 | 0x0400_00DCu32 => dma_write_register(mut sys, mut ar, ARM9, 32u32, addr, val),
+        0x0400_00E0u32 | 0x0400_00E4u32 | 0x0400_00E8u32 | 0x0400_00ECu32 =>
+            sys.guest.io9.dma_fill[((addr >> 2u32) & 3u32).to_u64()] = val,
+        0x0400_0100u32 | 0x0400_0104u32 | 0x0400_0108u32 | 0x0400_010Cu32 => timer_write(mut sys, mut ar, ARM9, 32u32, addr, val),
+        0x0400_0130u32 => sys.guest.keys.control[ARM9.to_u64()] = val >> 16u32,
+        // both are the 16-bit register
+        0x0400_0180u32 | 0x0400_0184u32 => io9_write16(mut sys, mut ar, addr, val),
+        0x0400_0188u32 => ipc_send(mut sys, mut ar, ARM9, val),
+        0x0400_01A0u32 | 0x0400_01A4u32 | 0x0400_01A8u32 | 0x0400_01ACu32 | 0x0400_01B0u32 |
+        0x0400_01B4u32 => cart_write(mut sys, mut ar, ARM9, 32u32, addr, val),
+        0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0214u32 => irq_write(mut sys, mut ar, ARM9, 32u32, addr, val),
+        0x0400_0240u32 => {
+            vram_cnt_write(mut sys, 0u32, val & 0xFFu32)
+            vram_cnt_write(mut sys, 1u32, (val >> 8u32) & 0xFFu32)
+            vram_cnt_write(mut sys, 2u32, (val >> 16u32) & 0xFFu32)
+            vram_cnt_write(mut sys, 3u32, val >> 24u32)
+        },
+        0x0400_0244u32 => {
+            vram_cnt_write(mut sys, 4u32, val & 0xFFu32)
+            vram_cnt_write(mut sys, 5u32, (val >> 8u32) & 0xFFu32)
+            vram_cnt_write(mut sys, 6u32, (val >> 16u32) & 0xFFu32)
+            map_swram(mut sys, val >> 24u32)
+        },
+        0x0400_0248u32 => {
+            vram_cnt_write(mut sys, 7u32, val & 0xFFu32)
+            vram_cnt_write(mut sys, 8u32, (val >> 8u32) & 0xFFu32)
+        },
+        0x0400_0280u32 => div_write_control(mut sys, val),
+        0x0400_0290u32 | 0x0400_0294u32 | 0x0400_0298u32 | 0x0400_029Cu32 => div_write_operand(mut sys, addr, val),
+        0x0400_02B0u32 => sqrt_write_control(mut sys, val),
+        0x0400_02B8u32 | 0x0400_02BCu32 => sqrt_write_operand(mut sys, addr, val),
+        0x0400_0304u32 => write_powcnt1(mut sys, mut ar, val),
+        0x0410_0010u32 => cart_write(mut sys, mut ar, ARM9, 32u32, addr, val),
+        // NO$GBA's debug output: a raw string, two formatted strings, a character
+        0x04FF_FA10u32 => print_raw(mut sys, mut ar, val),
+        0x04FF_FA14u32 | 0x04FF_FA18u32 => print_formatted(mut sys, mut ar, val),
+        0x04FF_FA1Cu32 => {},
+        _ => rest9_write(mut sys, 32u32, addr, val),
+    }
+}
+
+fn write_postflg9(mut sys: Sys, val: u32) {
+    sys.guest.io9.postflg = (val | (sys.guest.io9.postflg & 1u32)) & 3u32
+}
+
+fn write_powcnt1(mut sys: Sys, mut ar: Arena, val: u32) {
+    sys.guest.io9.powcnt1 = val & 0x820Fu32
+    lcd_power(mut sys, mut ar, sys.guest.io9.powcnt1)
+}
+
+/// `SetExMemCnt` for the ARM9. Bits 13 and 14 are read-only, and the ARM7 sees bits 7
+/// to 15.
+fn write_exmemcnt9(mut sys: Sys, mut ar: Arena, val: u32) {
+    let old: u32 = sys.guest.exmemcnt0
+    let new: u32 = (old & 0x6000u32) | (val & 0x88FFu32)
+    sys.guest.exmemcnt0 = new
+    sys.guest.exmemcnt1 = (new & 0xFF80u32) | (sys.guest.exmemcnt1 & 0x007Fu32)
+    if ((old ^ new) & 0x00FFu32) != 0u32 { set_gba_timings(mut sys, mut ar) }
+    if ((old ^ new) & 0x0800u32) != 0u32 { cart_select(mut sys, (new >> 11u32) & 1u32) }
+}
+
+fn emulator_id(at: u32) -> u32 {
+    let id: str = "melonDS 1.1"
+    if at.to_u64() < id.len() { id.byte(at.to_u64()).to_u32() } else { 0u32 }
+}
+
+/// `GetSysClockCycles(0)`: the ARM9's time in bus clocks.
+fn sys_clock_cycles(sys: Sys) -> u64 {
+    sys.guest.lines[ARM9.to_u64()].ts >> 1u32
+}
+
+/// The raw string is read up to its NUL, at most 1023 bytes. Only the log sees it, but
+/// the reads act like any other. The reference makes them directly, past the bus function
+/// that `io_read` stands for, so the boundary stream holds none of them.
+@cold
+@overflow(wrap)
+fn print_raw(mut sys: Sys, mut ar: Arena, addr: u32) {
+    for i in 0u32..1023u32 {
+        if part_read(mut sys, mut ar, ARM9, 8u32, addr + i) == 0u32 { return }
+    }
+}
+
+/// `NocashPrint`. The text goes to the reference's log. What stays is its reads, and
+/// that `%lastclks%` and `%zeroclks%` note the clock. The reference also stops once the
+/// output is 1023 bytes, which 120 bytes of string can only reach through the unset
+/// buffer of a `%` command it does not know; that stop is left out.
+@cold
+@overflow(wrap)
+fn print_formatted(mut sys: Sys, mut ar: Arena, addr: u32) {
+    let at: u32 = addr
+    let taken: u32 = 0u32            // of 120 bytes of the string
+    while taken < 120u32 {
+        let ch: u32 = io_read(mut sys, mut ar, ARM9, 8u32, at)
+        at += 1u32
+        taken += 1u32
+        if ch == 0u32 { return }
+        if ch != 0x25u32 { continue }        // '%'
+        let name: [u8; 16] = [0u8; 16]
+        let n: u64 = 0u64
+        while n < 15u64 {
+            let next: u32 = io_read(mut sys, mut ar, ARM9, 8u32, at)
+            at += 1u32
+            taken += 1u32
+            if taken >= 120u32 || next == 0x25u32 { break }
+            name[n] = next.to_u8()
+            n += 1u64
+        }
+        // "lastclks" or "zeroclks", ending at a NUL
+        let tail: bool = name[4u64] == 0x63u8 && name[5u64] == 0x6Cu8 && name[6u64] == 0x6Bu8 &&
+                         name[7u64] == 0x73u8 && name[8u64] == 0u8
+        let head: u32 = std.bytes.load_u32_le(name, 0u64)
+        if tail && (head == 0x7473_616Cu32 || head == 0x6F72_657Au32) {
+            sys.guest.io9.last_sys_clock_cycles = sys_clock_cycles(sys)
+        }
+    }
+}

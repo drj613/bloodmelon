@@ -74,15 +74,16 @@ pub struct Guest {
     events: Events = Events {},
     irq: Irq = Irq {},
     timers: Timers = Timers {},
-    memctl: MemCtl = MemCtl {},
     lcd: Lcd = Lcd {},
     vram: Vram = Vram {},
     sound: Sound = Sound {},
     frame_counters: FrameCounters = FrameCounters {},
     dma: Dma = Dma {},
     ipc: Ipc = Ipc {},
-    divsqrt: DivSqrt = DivSqrt {},
-    keyregs: KeyRegs = KeyRegs {},
+    math: MathUnit = MathUnit {},
+    keys: Keys = Keys {},
+    io9: Io9 = Io9 {},
+    io7: Io7 = Io7 {},
     video: Video = Video {},
     gx: Gx = Gx {},
     mic: Mic = Mic {},
@@ -117,6 +118,7 @@ pub struct Host {
     pause_in: u64 = 0,                    // nonzero: `run` returns after this many instructions and turn ends
     pause_hit: bool = false,              // `pause_in` ran out inside a turn
     open_bus: bool = false,               // the CPU tests: no registers at all
+    unknown: UnknownIo = UnknownIo {},
     audio: AudioOut = AudioOut {},        // the mixed samples, for the host to take
     cart: CartHost = CartHost {},         // the ROM in the slot and the save ranges to write
     /// Stands in for the devices that are not written (stream.blood).

@@ -47,7 +47,7 @@ fn set_marks(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     sys.guest.sound.mix_interval = 704u32
     sys.guest.sound.channel[0u64].adpcm_index = 88i32
     sys.guest.lcd.disp_cnt = 0x0001_0100u32      // written by the guest, not in the engine
-    sys.guest.memctl.powcnt1 = 0x000Fu32       // 2D and 3D on, or a load clears the 3D registers
+    sys.guest.io9.powcnt1 = 0x000Fu32       // 2D and 3D on, or a load clears the 3D registers
     // and what the loader derives from them
     sys.guest.gx.geometry_enabled = true
     sys.guest.gx.rendering_enabled = true
@@ -135,7 +135,7 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     ar.b[VRAM + VRAM_LEN - 1u64] = 0u8
     ar.b[WIFI_RAM] = 0u8
     ar.b[SRAM + SRAM_BYTES.to_u64() - 1u64] = 0u8
-    sys.guest.divsqrt.div_numerator[0u64] = 7u32
+    sys.guest.math.numer = 7u64
     sys.guest.sound.blip.integrator[1u64] = 7i32
     sys.guest.sound.blip_timer = 9u32
     sys.host.audio.write = 4u32
@@ -145,7 +145,7 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
 
     assert load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
     assert_marks(c9, c7, sys, ar)
-    assert sys.guest.divsqrt.div_numerator[0u64] == 0u32
+    assert sys.guest.math.numer == 0u64
     assert sys.guest.sound.blip.integrator[1u64] == 0i32 && sys.guest.sound.blip_timer == 0u32
     assert sys.host.audio.read == sys.host.audio.write
     assert sys.guest.gx.raster.pixels.color[0u64] == 0u32
@@ -488,7 +488,7 @@ fn derives_entry(mut ar: Arena) -> u32 {
     c7.r[15u64] = 0x0380_0004u32
     sys.guest.lines[0u64].halted = 0x102u32
     sys.guest.exmemcnt0 = 0x0010u32                      // slot 2: 10 cycles, then 4
-    sys.guest.memctl.powcnt1 = 0x8208u32                 // engine B, geometry, screens swapped
+    sys.guest.io9.powcnt1 = 0x8208u32                 // engine B, geometry, screens swapped
     sys.guest.powcnt2 = 1u32
     sys.guest.sound.mute = true                          // in the file, against POWCNT2
     sys.guest.cart.cart_active = true

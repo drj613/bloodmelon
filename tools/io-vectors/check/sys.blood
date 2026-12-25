@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The part of the console that the I/O units and `timing.blood` use. The package's own
+/// `Sys` holds far more, so the checker builds these files against this one instead.
+namespace nds;
+
+pub const ARM9: u32 = 0
+pub const ARM7: u32 = 1
+pub const EVENT_DIV: u32 = 10
+pub const EVENT_SQRT: u32 = 11
+pub const ERROR_GBA_MODE: u32 = 2
+
+// the tags of the parts the I/O registers hand on to
+pub const TAG_GX: u32 = 7
+pub const TAG_SPI: u32 = 9
+pub const TAG_RTC: u32 = 10
+pub const TAG_GPU2D: u32 = 13
+pub const TAG_VRAM: u32 = 14
+
+pub struct Sys {
+    guest: Guest,
+    derived: Derived,
+    host: Host,
+}
+
+@derive(Copy)
+pub struct Lines {
+    ts: u64 = 0,
+    pc: u32 = 0,
+}
+
+pub struct SwramView {
+    mapped: bool = false,
+    base: u64 = 0,
+    mask: u32 = 0,
+}
+
+pub struct Guest {
+    lines: [Lines; 2] = [Lines {}; 2],
+    wramcnt: u32 = 0,
+    swram9: SwramView = SwramView {},
+    swram7: SwramView = SwramView {},
+    exmemcnt0: u32 = 0,
+    exmemcnt1: u32 = 0,
+    wifiwaitcnt: u32 = 0,
+    powcnt2: u32 = 0,
+    biosprot: u32 = 0,
+    code7_index: i32 = 0,
+    code7_thumb: bool = false,
+    ipc: Ipc = Ipc {},
+    math: MathUnit = MathUnit {},
+    keys: Keys = Keys {},
+    io9: Io9 = Io9 {},
+    io7: Io7 = Io7 {},
+}
+
+pub struct Derived {
+    code7_n: i32 = 0,
+    code7_s: i32 = 0,
+}
+
+pub struct Host {
+    unknown: UnknownIo = UnknownIo {},
+    units: Units = Units {},
+}
+
+pub fn Sys.new() -> Sys {
+    Sys { guest: Guest {}, derived: Derived {}, host: Host {} }
+}
+
+/// The CPUs' address caches, which the checker has none of.
+pub fn tlb_flush(mut sys: Sys) {}
+
+/// `MapSharedWRAM` is the bus's. The register is what these units pass it; the checker
+/// takes the views from the reference's records.
+pub fn map_swram(mut sys: Sys, val: u32) {
+    sys.guest.wramcnt = val
+}

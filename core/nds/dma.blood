@@ -3,7 +3,8 @@
 
 /// The eight DMA channels, four of the ARM9 then four of the ARM7. A channel that runs stops
 /// its CPU and moves units on that CPU's clock until its count is done, the turn's target is
-/// reached or the geometry FIFO stalls it.
+/// reached or the geometry FIFO stalls it. The ARM9's fill registers are with its I/O
+/// registers (io9.blood).
 namespace nds;
 
 // CNT, the upper half of DMAxCNT and the unit count below it
@@ -62,7 +63,6 @@ pub struct DmaChannel {
 @derive(Copy)
 pub struct Dma {
     channel: [DmaChannel; 8] = [DmaChannel {}; 8],
-    fill: [u32; 4] = [0u32; 4],    // DMAxFILL
 }
 
 /// One `DMAx` section. A burst count past the table, or a table with no last zero to bring

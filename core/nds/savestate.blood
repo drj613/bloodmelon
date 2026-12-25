@@ -101,13 +101,14 @@ fn reset_guest(mut g: Guest) {
     g.events = Events {}
     g.irq = Irq {}
     g.timers = Timers {}
-    g.memctl = MemCtl {}
     g.lcd = Lcd {}
     g.frame_counters = FrameCounters {}
     g.dma = Dma {}
     g.ipc = Ipc {}
-    g.divsqrt = DivSqrt {}
-    g.keyregs = KeyRegs {}
+    g.math = MathUnit {}
+    g.keys = Keys {}
+    g.io9 = Io9 {}
+    g.io7 = Io7 {}
     g.video = Video {}
     reset_gx_for_load(mut g.gx)
     g.sound = Sound {}
@@ -133,7 +134,7 @@ fn finish_load(mut sys: Sys) {
 /// What `POWCNT1` and `POWCNT2` switch in the 2D, 3D and sound units: melonDS
 /// `GPU::SetPowerCnt` and `SPU::SetPowerCnt`.
 fn set_power_registers(mut sys: Sys) {
-    let p: u32 = sys.guest.memctl.powcnt1
+    let p: u32 = sys.guest.io9.powcnt1
     sys.guest.video.engine[0u64].enabled = (p & 0x0002u32) != 0u32
     sys.guest.video.engine[1u64].enabled = (p & 0x0200u32) != 0u32
     sys.guest.gx.geometry_enabled = (p & 0x0008u32) != 0u32
@@ -397,30 +398,30 @@ fn walk_ndsg(mut c: Codec, mut sys: Sys, mut ar: Arena) {
     c.u32s(mut sys.guest.irq.flags)
     c.dsi_zero("IE2")
     c.dsi_zero("IF2")
-    c.byte_in_u32(mut sys.guest.memctl.postflg9)
-    c.byte_in_u32(mut sys.guest.memctl.postflg7)
-    c.half_in_u32(mut sys.guest.memctl.powcnt1)
+    c.byte_in_u32(mut sys.guest.io9.postflg)
+    c.byte_in_u32(mut sys.guest.io7.postflg)
+    c.half_in_u32(mut sys.guest.io9.powcnt1)
     c.half_max("POWCNT2", mut sys.guest.powcnt2, 3u32)
     c.half_in_u32(mut sys.guest.biosprot)
     walk_ipc(mut c, mut sys.guest.ipc)
-    c.u16(mut sys.guest.divsqrt.div_cnt)
-    c.u16(mut sys.guest.divsqrt.sqrt_cnt)
+    c.half_in_u32(mut sys.guest.math.divcnt)
+    c.half_in_u32(mut sys.guest.math.sqrtcnt)
     c.u32(mut sys.guest.conductor.cpu_stop)
     walk_timers(mut c, mut sys.guest.timers)
-    c.u32s(mut sys.guest.dma.fill)
+    c.u32s(mut sys.guest.io9.dma_fill)
     walk_events(mut c, mut sys.guest.events)
     for n in 0u64..2u64 {
         c.time("CPU time", mut sys.guest.lines[n].ts)
         c.time("CPU target", mut sys.guest.lines[n].target)
     }
     c.time("system time", mut sys.guest.events.now)
-    c.u64(mut sys.guest.frame_counters.last_sys_clock_cycles)
+    c.u64(mut sys.guest.io9.last_sys_clock_cycles)
     c.u64(mut sys.guest.frame_counters.frame_start_timestamp)
     c.u32(mut sys.guest.conductor.frames)
     c.u32(mut sys.guest.frame_counters.num_lag_frames)
-    c.b32(mut sys.guest.frame_counters.lag_frame_flag)
-    c.u16s(mut sys.guest.keyregs.key_cnt)
-    c.u16(mut sys.guest.keyregs.rcnt)
+    c.b32(mut sys.guest.keys.lag_frame)
+    for n in 0u64..2u64 { c.half_in_u32(mut sys.guest.keys.control[n]) }
+    c.half_in_u32(mut sys.guest.io7.rcnt)
     c.byte_in_u32(mut sys.guest.wramcnt)
     c.b32(mut sys.guest.frame_counters.running_game)
 }

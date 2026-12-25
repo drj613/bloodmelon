@@ -7,10 +7,10 @@ are parts of the video hardware.
 
 Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM, BIOS), CP15
 with the protection unit, the access timing tables, the main loop with its event list,
-interrupts, halt and sleep, the timers, the DMA channels, the system control registers, the
-timing of the LCD, the sound unit with its mixer, the cartridge slot with a retail cartridge
-and its save memory, and slot 2 with nothing in it. The behaviour is that of melonDS 94f9bf5,
-its bugs included.
+interrupts, halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the
+keys, the system control registers, the timing of the LCD, the sound unit with its mixer, the
+cartridge slot with a retail cartridge and its save memory, and slot 2 with nothing in it. The
+behaviour is that of melonDS 94f9bf5, its bugs included.
 
 The other devices are not in the loop yet. A run reads the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
@@ -147,6 +147,7 @@ runs a loop that looks none of them up.
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
 | `blood test` | Stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit and the cartridge slots in the console |
 | [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
+| `../../tools/io-vectors/gate.sh WORK REF` | [IPC, the divider and root, the keys and the I/O registers](../tools/io-vectors/README.md) match on constructed accesses |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/mainloop` | [Programs for the main loop](../tools/testroms/mainloop/README.md) match |
@@ -163,10 +164,9 @@ runs a loop that looks none of them up.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- IPC, 3D, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math registers, the keys
-  and the DMA fill registers are not in the loop: a run stops at its first call into one
-  without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels are not
-  kept. Their state loads and saves.
+- 3D, SPI, the clock chip, Wi-Fi, 2D and VRAM are not in the loop: a run stops at its first call
+  into one without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels
+  are not kept. Their state loads and saves.
 - The sound unit has no interpolation, no 10-bit output and no output rate but 48000 Hz (see
   [its other limits](../tools/spu-vectors/README.md#known-limits)). The microphone hears silence.
 - A request for GBA mode ends the run with an error.
