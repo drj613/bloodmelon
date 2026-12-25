@@ -1,44 +1,50 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (ARM.cpp). Copyright 2016-2026 melonDS team.
 
-/// `run_cpu` runs one CPU's turn: from `lines.ts` to `lines.target`, or until it halts.
+/// `run_cpu9` and `run_cpu7` run one CPU's turn: from `lines.ts` to `lines.target`, or until
+/// it halts.
 ///
 /// There are two loops for each CPU, from one body. The plain one runs when nothing
 /// watches. The other one, taken while hooks, tracing or `pause_in` are on, looks up each
 /// instruction in the hook map and records it before it runs.
 namespace nds;
 
-/// Why `run_cpu` returned.
-pub enum Stop {
-    /// The turn is over, or the CPU halted.
-    TurnEnd,
-    /// The instruction at `pc` is next and has not run. `ran` is false when its condition
-    /// fails: it was fetched, and resuming will skip it. Call `run_cpu` again to resume.
-    Hook { pc: u32, ran: bool },
+/// Runs the CPU, taking its lines from `sys.guest` and leaving them there. True when a hook
+/// or `pause_in` stopped it before an instruction, which has not run; call it again to go on.
+/// `hooks[num]` then holds the instruction's address, `stop_pc`, and `stop_ran`, which is
+/// false when its condition fails: it was fetched, and resuming will skip it.
+pub fn run_cpu(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    if c.num == ARM9 { run_cpu9(mut c, mut sys, mut ar) } else { run_cpu7(mut c, mut sys, mut ar) }
 }
 
-/// Runs the CPU, taking its lines from `sys.guest` and leaving them there.
+/// `run_cpu` for the ARM9's `Cpu`.
 @inline(always)
-pub fn run_cpu(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> Stop {
-    let n: u64 = c.num.to_u64()
-    sys.host.hooks[n].stopped = false
-    take_lines(mut c, sys)
-    if sys.host.hooks[n].len == 0u32 && sys.host.pause_in == 0u64 && !sys.host.tracing {
-        if c.num == ARM9 { run_plain_9(mut c, mut sys, mut ar) } else { run_plain_7(mut c, mut sys, mut ar) }
-    } else {
-        if c.num == ARM9 { run_watched_9(mut c, mut sys, mut ar) } else { run_watched_7(mut c, mut sys, mut ar) }
-    }
-    give_lines(c, mut sys)
-    if sys.host.hooks[n].stopped {
-        Stop.Hook { pc: sys.host.hooks[n].stop_pc, ran: sys.host.hooks[n].stop_ran }
-    } else {
-        Stop.TurnEnd
-    }
+pub fn run_cpu9(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    take_lines(ARM9, mut c, sys)
+    let stopped: bool = if unwatched(ARM9, sys) { run_plain_9(mut c, mut sys, mut ar) } else { run_watched_9(mut c, mut sys, mut ar) }
+    give_lines(ARM9, c, mut sys)
+    stopped
+}
+
+/// `run_cpu` for the ARM7's.
+@inline(always)
+pub fn run_cpu7(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    take_lines(ARM7, mut c, sys)
+    let stopped: bool = if unwatched(ARM7, sys) { run_plain_7(mut c, mut sys, mut ar) } else { run_watched_7(mut c, mut sys, mut ar) }
+    give_lines(ARM7, c, mut sys)
+    stopped
+}
+
+/// Nothing looks at each instruction: no hooks, no tracing, no `pause_in`.
+@inline(always)
+fn unwatched(num: u32, sys: Sys) -> bool {
+    sys.host.hooks[num.to_u64()].len == 0u32 && sys.host.pause_in == 0u64 && !sys.host.tracing
 }
 
 /// The CPU's copies of its lines, from `sys`.
-fn take_lines(mut c: Cpu, sys: Sys) {
-    let n: u64 = c.num.to_u64()
+@inline(always)
+fn take_lines(num: u32, mut c: Cpu, sys: Sys) {
+    let n: u64 = num.to_u64()
     c.ts = sys.guest.lines[n].ts
     c.target = sys.guest.lines[n].target
     c.halted = sys.guest.lines[n].halted
@@ -48,27 +54,28 @@ fn take_lines(mut c: Cpu, sys: Sys) {
 }
 
 /// What the CPU itself changes goes back to `sys`.
-pub fn give_lines(c: Cpu, mut sys: Sys) {
-    let n: u64 = c.num.to_u64()
+@inline(always)
+pub fn give_lines(num: u32, c: Cpu, mut sys: Sys) {
+    let n: u64 = num.to_u64()
     sys.guest.lines[n].ts = c.ts
     sys.guest.lines[n].halted = c.halted
     sys.guest.lines[n].pc = c.r[15u64]
 }
 
-fn run_plain_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM9, false, mut c, mut sys, mut ar) }
-fn run_plain_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM7, false, mut c, mut sys, mut ar) }
-fn run_watched_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM9, true, mut c, mut sys, mut ar) }
-fn run_watched_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM7, true, mut c, mut sys, mut ar) }
+fn run_plain_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool { run_loop(ARM9, false, mut c, mut sys, mut ar) }
+fn run_plain_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool { run_loop(ARM7, false, mut c, mut sys, mut ar) }
+fn run_watched_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool { run_loop(ARM9, true, mut c, mut sys, mut ar) }
+fn run_watched_7(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool { run_loop(ARM7, true, mut c, mut sys, mut ar) }
 
-/// What both `Execute` functions do before their loop. False: the turn is over.
-fn enter(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
-    if c.halted == 0u32 { return true }
+/// What both `Execute` functions do before their loop for a CPU that is halted. False: the
+/// turn is over.
+fn wake(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     let n: u64 = num.to_u64()
     if c.halted == 2u32 {
         c.halted = 0u32
     } else if halt_interrupted(sys, num) {
         c.halted = 0u32
-        if (sys.guest.irq.ime[n] & 1u32) != 0u32 { take_irq(num, mut c, mut sys, mut ar) }
+        if (sys.guest.irq.ime[n] & 1u32) != 0u32 { wake_into_irq(num, mut c, mut sys, mut ar) }
     } else {
         c.ts = c.target
         return false
@@ -76,11 +83,17 @@ fn enter(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     true
 }
 
+/// Out of line: a wake-up into the interrupt handler is rare, and its code inside `wake` had
+/// every halted turn save registers.
+@cold
+fn wake_into_irq(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) { take_irq(num, mut c, mut sys, mut ar) }
+
 /// `ARMv5::Execute` and `ARMv4::Execute`. `num` and `watched` are constants in each caller.
+/// True when `stops_before` stopped it.
 @overflow(wrap)
 @inline(always)
-fn run_loop(num: u32, watched: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
-    if !enter(num, mut c, mut sys, mut ar) { return }
+fn run_loop(num: u32, watched: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    if c.halted != 0u32 && !wake(num, mut c, mut sys, mut ar) { return false }
     let n: i32 = 0i32
     while c.ts < c.target {
         // a kick made here is undone if a hook stops before anything runs, so that it is
@@ -91,7 +104,7 @@ fn run_loop(num: u32, watched: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
             if (c.cpsr & FLAG_T) != 0u32 {
                 if watched && stops_before(num, c.r[15u64] - 2u32, c, mut sys) {
                     if own { unkick(mut c) }
-                    return
+                    return true
                 }
                 c.r[15u64] += 2u32
                 c.cur = c.next0
@@ -114,7 +127,7 @@ fn run_loop(num: u32, watched: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
             } else {
                 if watched && stops_before(num, c.r[15u64] - 4u32, c, mut sys) {
                     if own { unkick(mut c) }
-                    return
+                    return true
                 }
                 c.r[15u64] += 4u32
                 c.cur = c.next0
@@ -158,6 +171,7 @@ fn run_loop(num: u32, watched: bool, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
         }
     }
     if c.halted == 2u32 { c.halted = 0u32 }
+    false
 }
 
 /// Enters the interrupt handler. When the vector is outside RAM and BIOS its fetches are

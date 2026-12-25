@@ -109,16 +109,17 @@ there: its calls then run instead of being answered.
 
 ### Execute hooks
 
-`run_cpu` returns `Stop.Hook` before the instruction at a hooked address runs, and the next call
-resumes it. `set_pc` and `load_state` forget the stop, so a hook on the new instruction stops
-again. A CPU with no hooks, no trace and no pending pause runs a loop that looks none of them up.
+`run_cpu` returns true before the instruction at a hooked address runs, with the address in
+`hooks[num].stop_pc`, and the next call resumes it. `set_pc` and `load_state` forget the stop,
+so a hook on the new instruction stops again. A CPU with no hooks, no trace and no pending pause
+runs a loop that looks none of them up.
 
 ### Checks
 
 | Command | What it shows |
 |---|---|
 | `nds replay` against `refcore run --hash` | Frames of a real program match the reference, call for call |
-| `nds follow` on the streams of `refcore quirks` | Ten rare scheduler cases |
+| `nds follow` on the streams of `refcore quirks` | Nine of the ten rare scheduler cases. It cannot make the sleeping pass of `sleep` |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
 | `blood test` | Stops, savestates, snapshots and the loop's scheduling rules |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |

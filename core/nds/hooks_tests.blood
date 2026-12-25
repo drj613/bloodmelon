@@ -33,10 +33,7 @@ fn load_and_grant(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
 }
 
 fn stops_at_hook(mut c9: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
-    match run_cpu(mut c9, mut sys, mut ar) {
-        Stop.Hook { pc, ran: _ } => pc == HOOKED,
-        Stop.TurnEnd => false,
-    }
+    run_cpu(mut c9, mut sys, mut ar) && sys.host.hooks[0u64].stop_pc == HOOKED
 }
 
 /// The first fetch after a load reads ITCM when the state's ITCM covers the PC, though the

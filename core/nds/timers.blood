@@ -23,6 +23,7 @@ pub struct Timers {
 
 /// `RunTimers`: the timers of CPU `num` up to that CPU's time.
 @overflow(wrap)
+@inline(always)
 pub fn run_timers(mut sys: Sys, mut ar: Arena, num: u32) {
     let n: u64 = num.to_u64()
     let now: u64 = if num == ARM9 { sys.guest.lines[0u64].ts >> 1u64 } else { sys.guest.lines[1u64].ts }
@@ -91,7 +92,6 @@ pub fn timer_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) 
     let id: u32 = (num << 2u32) + ((addr >> 2u32) & 3u32)
     let n: u64 = id.to_u64()
     if width == 32u32 {
-        if (addr & 3u32) != 0u32 { return 0u32 }
         timer_count(mut sys, mut ar, id) | (sys.guest.timers.cnt[n] << 16u32)
     } else if width == 16u32 {
         if (addr & 3u32) == 0u32 { timer_count(mut sys, mut ar, id) } else { sys.guest.timers.cnt[n] }
@@ -105,7 +105,6 @@ pub fn timer_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32,
     let id: u32 = (num << 2u32) + ((addr >> 2u32) & 3u32)
     let n: u64 = id.to_u64()
     if width == 32u32 {
-        if (addr & 3u32) != 0u32 { return }
         sys.guest.timers.reload[n] = val & 0xFFFFu32
         set_timer_control(mut sys, mut ar, id, val >> 16u32)
     } else if width == 16u32 {

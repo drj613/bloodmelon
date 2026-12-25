@@ -162,18 +162,28 @@ fn full_fifo_stops_the_arm9(mut ar: Arena) {
     assert sys.guest.lines[0u64].halted == 2u32
 }
 
+fn error_of(stopped: Stopped) -> u32 {
+    match stopped {
+        Stopped.Error { why } => why,
+        _ => 0u32,
+    }
+}
+
 /// With the stream off, a turn that belongs to DMA channels stops the run and names them.
+/// The error is part of the guest's state: whoever restores that state gets it again, and a
+/// host that goes on with another state has no pause left over.
 fn unwritten_part_stops(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = Sys.new()
     // no start of a frame, which asks the DMA about the display FIFO
     sys.guest.conductor.cpu_stop = STOP_WAKEUP | 1u32
     // ends a run that goes on
     sys.host.pause_in = 100u64
-    let why: u32 = match run(mut c9, mut c7, mut sys, mut ar) {
-        Stopped.Error { why } => why,
-        _ => 0u32,
-    }
-    assert why == ERROR_UNWRITTEN + TAG_DMA
+    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_DMA
+    assert !sys.host.pause
+    let restored: Sys = Sys.new()
+    restored.guest = sys.guest
+    restored.host.pause_in = 100u64
+    assert error_of(run(mut c9, mut c7, mut restored, mut ar)) == ERROR_UNWRITTEN + TAG_DMA
 }
 
 /// With the stream off, an address that belongs to nothing and a write to a BIOS read 0 and
@@ -243,6 +253,38 @@ fn pause_counts_turn_ends(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     assert paused && made_all(sys, 10u64)
 }
 
+/// A wrong answer is the read's failure, though the part made records inside it.
+fn wrong_value_names_the_read(mut ar: Arena) {
+    let records: [Expect; 2] = [
+        Expect { kind: K_READ, from: TAG_SCHED, to: TAG_TIMER, a: 0x0400_0100u32, b: 16u32, d: 5u32 },
+        Expect { kind: K_TIMERS, from: TAG_TIMER, to: TAG_TIMER, depth: 1u32 },
+    ]
+    let sys: Sys = expecting(records)
+    let _: u32 = io_read(mut sys, mut ar, ARM9, 16u32, 0x0400_0100u32)
+    assert sys.host.stream.fail == STREAM_RESULT && sys.host.stream.taken == 2u64
+    assert sys.host.stream.failed_at == 0u64
+}
+
+/// The same for a device that reads other RAM than the stream's.
+fn other_ram_names_the_read(mut ar: Arena) {
+    let records: [Expect; 1] = [
+        Expect { kind: K_READ, from: TAG_DMA, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, d: 0x1234_5678u32 },
+    ]
+    let sys: Sys = expecting(records)
+    assert follow_one(mut sys, mut ar)
+    assert sys.host.stream.fail == STREAM_RAM_VALUE && sys.host.stream.failed_at == 0u64
+}
+
+/// A pass takes its own fires. One left for the follower is one the pass did not make, also
+/// of an event whose part is not written.
+fn fire_outside_a_pass(mut ar: Arena) {
+    let records: [Expect; 1] = [Expect { kind: K_FIRE, from: TAG_SCHED, to: TAG_SPU, a: 1u32 }]
+    let sys: Sys = expecting(records)
+    sys.host.stream.harness = true
+    assert follow_one(mut sys, mut ar)
+    assert sys.host.stream.fail == STREAM_NOT_MADE && sys.host.stream.taken == 0u64
+}
+
 @c_fn("core_conductor_test")
 fn conductor_test(mut ar: Arena) -> u32 {
     let c9: Cpu = Cpu {}
@@ -261,6 +303,9 @@ fn conductor_test(mut ar: Arena) -> u32 {
     full_fifo_stops_the_arm9(mut ar)
     pause_counts_turn_ends(mut c9, mut c7, mut ar)
     unwritten_part_stops(mut c9, mut c7, mut ar)
+    wrong_value_names_the_read(mut ar)
+    other_ram_names_the_read(mut ar)
+    fire_outside_a_pass(mut ar)
     1u32
 }
 

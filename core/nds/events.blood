@@ -72,16 +72,24 @@ pub fn begin_pass(mut sys: Sys, time: u64) {
 
 /// Fires the pass's next due event. False: the pass is over.
 pub fn pass_step(mut sys: Sys, mut ar: Arena) -> bool {
-    while sys.guest.conductor.pass_mask != 0u32 {
-        let id: u32 = sys.guest.conductor.pass_id
-        let visit: bool = (sys.guest.conductor.pass_mask & 1u32) != 0u32
-        sys.guest.conductor.pass_mask >>= 1u32
-        sys.guest.conductor.pass_id = id + 1u32
-        if visit && sys.guest.events.list[id.to_u64()].time <= sys.guest.events.now {
-            fire(mut sys, mut ar, id)
+    // bit 0 of `left` is the event `id`; both are written back only when the walk stops
+    let left: u32 = sys.guest.conductor.pass_mask
+    let id: u32 = sys.guest.conductor.pass_id
+    let now: u64 = sys.guest.events.now
+    while left != 0u32 {
+        let visit: bool = (left & 1u32) != 0u32
+        left >>= 1u32
+        let at: u32 = id
+        id += 1u32
+        if visit && sys.guest.events.list[at.to_u64()].time <= now {
+            sys.guest.conductor.pass_mask = left
+            sys.guest.conductor.pass_id = id
+            fire(mut sys, mut ar, at)
             return true
         }
     }
+    sys.guest.conductor.pass_mask = 0u32
+    sys.guest.conductor.pass_id = id
     false
 }
 
@@ -108,12 +116,11 @@ fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
 @overflow(wrap)
 pub fn next_target(sys: Sys) -> u64 {
     let first: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
-    let mask: u32 = sys.guest.events.mask
-    for id in 0u32..EVENTS {
-        if (mask >> id) & 1u32 != 0u32 {
-            let t: u64 = sys.guest.events.list[id.to_u64()].time
-            if t < first { first = t }
-        }
+    let left: u32 = sys.guest.events.mask & ((1u32 << EVENTS) - 1u32)
+    while left != 0u32 {
+        let t: u64 = sys.guest.events.list[left.trailing_zeros().to_u64()].time
+        if t < first { first = t }
+        left &= left - 1u32
     }
     let max: u64 = sys.guest.events.now + 64u64
     if first < max + 8u64 { first } else { max }

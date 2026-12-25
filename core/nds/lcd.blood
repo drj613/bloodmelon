@@ -100,8 +100,6 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
     } else if v == 192u32 {
         set_stat_irq(mut sys, mut ar, ARM9, STAT_VBLANK)
         set_stat_irq(mut sys, mut ar, ARM7, STAT_VBLANK)
-        sys.guest.lcd.stat[0u64] |= STAT_VBLANK
-        sys.guest.lcd.stat[1u64] |= STAT_VBLANK
         stop_dmas(mut sys, mut ar, ARM9, 4u32)
         check_dmas(mut sys, mut ar, ARM9, 1u32)
         check_dmas(mut sys, mut ar, ARM7, 0x11u32)

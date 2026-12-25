@@ -569,7 +569,7 @@ fn copy_derived(d: Derived) -> Derived {
 fn run_on(mut c9: Cpu, mut sys: Sys, mut ar: Arena) {
     sys.guest.lines[0u64].target = sys.guest.lines[0u64].ts + 1000u64
     let before: u32 = c9.r[15u64]
-    let _: Stop = run_cpu(mut c9, mut sys, mut ar)
+    let _: bool = run_cpu(mut c9, mut sys, mut ar)
     assert c9.r[15u64] != before
 }
 

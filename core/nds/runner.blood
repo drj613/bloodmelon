@@ -224,7 +224,8 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
     status
 }
 
-/// Follows every call of a stream that no main loop made (`refcore quirks`).
+/// `follow`: makes the calls of a stream that no main loop made (`refcore quirks`), up to
+/// the first one it cannot make.
 pub fn follow_stream(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }

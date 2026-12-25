@@ -17,7 +17,6 @@ pub struct Hooks {
     len: u32 = 0,
     at: [u32; 128] = [0u32; 128],      // sorted
     map: [u8; 4096] = [0u8; 4096],     // built from `at`
-    stopped: bool = false,
     stop_pc: u32 = 0,
     stop_ran: bool = false,
     skip_pc: u32 = 0,                  // the stop being resumed, and `insns` when it was made
@@ -106,7 +105,6 @@ fn hook_check(num: u32, pc: u32, c: Cpu, mut sys: Sys) -> bool {
     let cond: u32 = c.next0 >> 28u32
     sys.host.hooks[n].stop_ran = (c.cpsr & FLAG_T) != 0u32 || cond == 14u32 || check_cond(c.cpsr, cond)
         || (num == ARM9 && (c.next0 & 0xFE00_0000u32) == 0xFA00_0000u32)
-    sys.host.hooks[n].stopped = true
     true
 }
 

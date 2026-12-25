@@ -157,15 +157,12 @@ fn hook_code(mut h: Hooks, entry: u32) {
 fn drive(mut c: Cpu, mut sys: Sys, mut ar: Arena, mut hits: u64) {
     let n: u64 = c.num.to_u64()
     loop {
-        match run_cpu(mut c, mut sys, mut ar) {
-            Stop.Hook { pc, ran } => {
-                hits += 1u64
-                if hits % 3u64 == 0u64 {
-                    remove_hook(mut sys.host.hooks[n], pc)
-                    let _ = add_hook(mut sys.host.hooks[n], pc)
-                }
-            },
-            Stop.TurnEnd => break,
+        if !run_cpu(mut c, mut sys, mut ar) { break }
+        hits += 1u64
+        if hits % 3u64 == 0u64 {
+            let pc: u32 = sys.host.hooks[n].stop_pc
+            remove_hook(mut sys.host.hooks[n], pc)
+            let _ = add_hook(mut sys.host.hooks[n], pc)
         }
     }
 }

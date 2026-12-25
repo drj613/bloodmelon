@@ -106,7 +106,8 @@ pub fn run_frame(mut actions: StopActions, mut feed: Feed, mut c9: Cpu, mut c7: 
 }
 
 /// Follows the whole stream without the main loop: every call in it is made as recorded,
-/// with its clocks (the streams of `refcore quirks`).
+/// with its clocks. This is for the streams of `refcore quirks`. It cannot make a pass in
+/// sleep mode, so it stops at the one in the `sleep` case.
 pub fn follow_all(mut feed: Feed, mut sys: Sys, mut ar: Arena) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     sys.host.stream.harness = true
     while sys.host.stream.fail == 0u32 {

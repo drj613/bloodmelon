@@ -190,10 +190,13 @@ pub fn stream_header(data: [u8]) -> Option<(u64, u64)> {
 }
 
 /// Keeps the first failure. The core stops at its next chance.
-pub fn stream_fail(mut sys: Sys, what: u32) {
+pub fn stream_fail(mut sys: Sys, what: u32) { fail_record(mut sys, what, sys.host.stream.taken) }
+
+/// `at`: the number of the record that did not fit.
+fn fail_record(mut sys: Sys, what: u32, at: u64) {
     if sys.host.stream.fail != 0u32 { return }
     sys.host.stream.fail = what
-    sys.host.stream.failed_at = sys.host.stream.taken
+    sys.host.stream.failed_at = at
     // end the CPU turns that are running
     sys.guest.lines[0u64].target = 0u64
     sys.guest.lines[1u64].target = 0u64
@@ -331,10 +334,11 @@ pub fn record_turn_end(mut sys: Sys, num: u32, what: u32) {
 @inline(never)
 pub fn record_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
     let tag: u32 = address_tag(num, addr)
+    let at: u64 = sys.host.stream.taken
     let value: u32 = open_call(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
     if written(tag) {
         let own: u32 = part_read(mut sys, mut ar, num, width, addr)
-        check_result(mut sys, tag, addr, width, num, value, own)
+        check_result(mut sys, at, tag, addr, width, num, value, own)
         value = own
     } else {
         follow(mut sys, mut ar, sys.host.stream.depth)
@@ -438,17 +442,17 @@ pub fn record_lcd_power(mut sys: Sys, val: u32) { enter_call(mut sys, K_LCD_POWE
 @inline(never)
 pub fn record_map_wram(mut sys: Sys, val: u32) { note(mut sys, K_MAP_WRAM, TAG_MEMCTL, val, 0u32, 0u32, 0u32) }
 
-/// The value the open read returned must be the one its record holds. `a`, `b` and `c` are
-/// the read's arguments.
+/// The value the open read returned must be the one its record, number `at`, holds. `a`, `b`
+/// and `c` are the read's arguments.
 @cold
-pub fn check_result(mut sys: Sys, to: u32, a: u32, b: u32, c: u32, want: u32, got: u32) {
+fn check_result(mut sys: Sys, at: u64, to: u32, a: u32, b: u32, c: u32, want: u32, got: u32) {
     if !sys.host.stream.on || sys.host.stream.fail != 0u32 || want == got { return }
     // the record as it was made: outside the call it opened
     sys.host.stream.depth -= 1u64
     sys.host.stream.want = made(sys, K_READ, to, a, b, c, want)
     sys.host.stream.got = made(sys, K_READ, to, a, b, c, got)
     sys.host.stream.depth += 1u64
-    stream_fail(mut sys, STREAM_RESULT)
+    fail_record(mut sys, STREAM_RESULT, at)
 }
 
 /// A call into a device that is not written: its record, then what happened inside it.
@@ -470,7 +474,7 @@ pub fn follow(mut sys: Sys, mut ar: Arena, depth: u64) {
     while sys.host.stream.fail == 0u32 && stream_has(sys) {
         let r: Rec = next_record(sys)
         if r.depth.to_u64() < depth { return }
-        take_record(mut sys, mut ar, r, depth)
+        take_record(mut sys, mut ar, r)
     }
 }
 
@@ -479,7 +483,7 @@ pub fn follow_host(mut sys: Sys, mut ar: Arena) {
     while sys.host.stream.fail == 0u32 && stream_has(sys) {
         let r: Rec = next_record(sys)
         if r.from != TAG_HOST || r.kind == K_FRAME { return }
-        take_record(mut sys, mut ar, r, 0u64)
+        take_record(mut sys, mut ar, r)
         follow(mut sys, mut ar, 1u64)
     }
 }
@@ -489,7 +493,7 @@ pub fn follow_one(mut sys: Sys, mut ar: Arena) -> bool {
     if !stream_has(sys) { return false }
     let r: Rec = next_record(sys)
     if r.kind == K_FRAME { sys.host.stream.frame += 1u64 }
-    take_record(mut sys, mut ar, r, 0u64)
+    take_record(mut sys, mut ar, r)
     true
 }
 
@@ -504,9 +508,10 @@ fn set_clocks(mut sys: Sys, r: Rec) {
 }
 
 /// Makes the call that `r` records, or takes `r` when no written part is involved.
-fn take_record(mut sys: Sys, mut ar: Arena, r: Rec, depth: u64) {
-    // a written part's own call, met here, is one the core would have had to make by itself
-    if r.depth != 0u32 && written(r.from) {
+fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
+    // A written part's own call, or a pass's fire, is one the core has to make by itself.
+    // Met here, it did not.
+    if (r.depth != 0u32 && written(r.from)) || (r.depth == 0u32 && r.kind == K_FIRE) {
         sys.host.stream.want = r
         stream_fail(mut sys, STREAM_NOT_MADE)
         return
@@ -554,8 +559,6 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec, depth: u64) {
 /// What a call between other parts does to the state the core reads.
 fn environment(mut sys: Sys, r: Rec) {
     match r.kind {
-        // an unwritten event is fired by the pass, which has cleared its bit
-        K_FIRE => sys.guest.events.mask &= ~(1u32 << r.a),
         K_WRITE => if r.c == ARM9 && r.a >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, r.b, aligned(r.b, r.a), r.d) },
         // the main loop makes this record itself; without it, the time the passes reached
         // must still be the frame's
@@ -631,6 +634,7 @@ fn bus_call(mut sys: Sys, mut ar: Arena, r: Rec) {
                 ram_write7(sys, mut ar, r.a, size, r.d)
             }
         } else {
+            let at: u64 = sys.host.stream.taken
             let _: u32 = open_call(mut sys, K_READ, TAG_RAM, r.a, width, r.c, r.d, 0u32)
             match ram_peek(sys, ar, r.c, r.a, size) {
                 Option.Some(v) => {
@@ -639,7 +643,7 @@ fn bus_call(mut sys: Sys, mut ar: Arena, r: Rec) {
                         sys.host.stream.want = r
                         sys.host.stream.got = r
                         sys.host.stream.got.d = v
-                        stream_fail(mut sys, STREAM_RAM_VALUE)
+                        fail_record(mut sys, STREAM_RAM_VALUE, at)
                     }
                 },
                 Option.None => {},
