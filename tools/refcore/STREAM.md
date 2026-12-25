@@ -7,9 +7,10 @@ compared with it call by call. It needs a `-DREFCORE_HOOKS=ON` build.
 ```
 refcore run --rom ROM --state S --frames 60 --stream s.bin [--stream-from N] [--stream-start start.mln]
 refcore join --rom ROM --state START --stream s.bin --device timers|dma|sound
-refcore quirks --rom ROM --dir cases
+refcore quirks --rom ROM --dir quirks
+refcore cases --rom ROM --dir cases
 scripts/streamdiff.py [--tag DEVICE]... s.bin [other.bin|other.txt]
-scripts/quirks.py [--cases cases] [s.bin...]
+scripts/quirks.py [--cases quirks] [s.bin...]
 scripts/stream.py --bin build/refcore --rom ROM --work DIR STATE... boot
 ```
 
@@ -128,7 +129,37 @@ run or enter sleep mode, so the `cut-dma` and `sleep` cases cover those two.
 
 A join tests only what its stream makes the device do. A game that uses nothing
 but immediate ARM9 DMA says nothing about the other start modes or the ARM7's
-channels.
+channels. The `cases` streams cover those.
+
+## DMA and timer cases
+
+`cases` drives the DMA channels and the timers with register writes on a freshly
+booted console (the writes are in `src/cases.cpp`, and in each case's stream).
+Join a `dma-` case to `dma` and a `timer-` case to `timers`. The CPUs do not
+run. LCD, card, geometry and scheduler events do, and raise the start signals.
+
+| case | what it makes the reference do |
+|---|---|
+| `dma-grid` | six units of both widths and every address step, between every pair of memory regions, on both CPUs |
+| `dma-bursts` | 250 units to and from main RAM and each other region, under four GBA slot and Wi-Fi timings |
+| `dma-crossing` | an address that runs into or out of main RAM during a transfer |
+| `dma-cut` | turns too short for the transfer |
+| `dma-count-zero`, `dma-count-mask` | a count of 0, and count bits above a channel's width |
+| `dma-registers` | CNT, SAD, DAD and fill register accesses of 16 and 32 bits, and a channel that starts another |
+| `dma-running-writes` | CNT, SAD and DAD written while a channel runs |
+| `dma-vblank`, `dma-hblank`, `dma-display-start`, `dma-display-fifo` | the video start modes, with repeat and reload |
+| `dma-never-start` | the two start modes the reference does not implement |
+| `dma-card` | card starts on both CPUs, also with data already waiting |
+| `dma-gxfifo` | batches around 112 words, a full command FIFO, two channels on it |
+| `dma-gxfifo-reenable` | a channel disabled and enabled between two batches keeps its count; one enabled as immediate within a batch ends it without a FIFO check |
+| `timer-prescalers` | every prescaler on every timer, changed while running |
+| `timer-cascade` | count-up chains, also broken, stopped, and next to the other CPU's |
+| `timer-reloads` | reload, stop and start while running, many overflows in one catch-up |
+
+gcov of the reference under `cases` shows every line of `DMA.cpp` run but
+`DoSavestate` and the end of a batch on the ARM7, which has no start mode that
+runs in batches, and every line of the timer functions in `NDS.cpp`. The cases
+leave the DSi's NDMA out.
 
 ## Scheduler quirks
 

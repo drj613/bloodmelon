@@ -6,9 +6,10 @@ For every case: run with recording off and on (every hash must be equal), join
 the timers, DMA and sound to the stream, and report its size. On the first
 case, damage the stream five ways and require that streamdiff.py names the
 damaged record, and that the text it prints compares equal. Alter one call by
-each joined device and require that its join names it. Then run the
-constructed cases, count the scheduler quirks in them and in the recorded
-streams, and join the same three devices to each constructed case.
+each joined device and require that its join names it. Then run `quirks`,
+count the scheduler quirks in its cases and in the recorded streams, and join
+the same three devices to each case. Last, run `cases` and join each of its DMA
+and timer cases to that device.
 """
 import argparse
 import collections
@@ -181,6 +182,29 @@ def plants(case):
     return ok and r.returncode == 0
 
 
+def construct(args, command):
+    """The streams of `refcore quirks` or `refcore cases`."""
+    out = Path(args.work) / command
+    r = subprocess.run([args.bin, command, *common(args), '--dir', str(out)], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit('stream.py: %s failed: %s' % (command, r.stderr.strip()))
+    return sorted(out.glob('*.stream'))
+
+
+def joins(args, command, pairs):
+    """Join each (stream, device) pair; True if every one is as recorded."""
+    def join(pair):
+        stream, device = pair
+        r = subprocess.run([args.bin, 'join', *common(args), '--stream', str(stream), '--device', device],
+                           capture_output=True, text=True)
+        return '%s %s: %s' % (stream.stem, device, r.stderr.strip()) if r.returncode else None
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        failed = [f for f in pool.map(join, pairs) if f]
+    print('%d joins of the `%s` cases: %s' % (len(pairs), command, '\n'.join(failed) or 'all as recorded'))
+    return not failed
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--bin', required=True, help='refcore built with -DREFCORE_HOOKS=ON')
@@ -196,24 +220,14 @@ def main():
         ok = all(list(pool.map(Case.check, cases)))
     print('damage tests on %s:' % cases[0].name)
     ok = plants(cases[0]) and ok
-    quirks = Path(args.work) / 'quirks'
-    r = subprocess.run([args.bin, 'quirks', *common(args), '--dir', str(quirks)], capture_output=True, text=True)
-    if r.returncode:
-        raise SystemExit('stream.py: quirks failed: %s' % r.stderr.strip())
+    quirks = construct(args, 'quirks')
     print('scheduler quirks; streams %s' % ', '.join('%d = %s' % (i + 1, c.name) for i, c in enumerate(cases)))
-    r = subprocess.run([sys.executable, str(SCRIPTS / 'quirks.py'), '--cases', str(quirks),
+    r = subprocess.run([sys.executable, str(SCRIPTS / 'quirks.py'), '--cases', str(quirks[0].parent),
                         *[str(c.stream) for c in cases]])
     ok = ok and r.returncode == 0
-    failed = []
-    constructed = sorted(quirks.glob('*.stream'))
-    for stream in constructed:
-        for device in DEVICES:
-            r = subprocess.run([args.bin, 'join', *common(args), '--stream', str(stream), '--device', device],
-                               capture_output=True, text=True)
-            if r.returncode:
-                failed.append('%s %s: %s' % (stream.stem, device, r.stderr.strip()))
-    print('joins of the %d constructed cases: %s' % (len(constructed), '\n'.join(failed) or 'all as recorded'))
-    ok = ok and not failed
+    ok = joins(args, 'quirks', [(stream, device) for stream in quirks for device in DEVICES]) and ok
+    ok = joins(args, 'cases', [(stream, 'timers' if stream.stem.startswith('timer-') else 'dma')
+                               for stream in construct(args, 'cases')]) and ok
     print('PASS' if ok else 'FAIL')
     return 0 if ok else 1
 

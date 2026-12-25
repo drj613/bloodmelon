@@ -33,6 +33,7 @@ bool FinishStream();
 
 int CmdJoin(const Options&);
 int CmdQuirks(const Options&);
+int CmdCases(const Options&);
 
 #ifdef REFCORE_HOOKS
 // Little-endian, 40 bytes.

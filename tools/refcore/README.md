@@ -26,15 +26,15 @@ The source tree is only read. The build uses the tree's own release flags
 and OpenGL off.
 
 A second build with `-DREFCORE_HOOKS=ON` adds `trace`, the event log, the oracle log
-(`run --oracle` and `replay`), the [boundary stream](STREAM.md) (`run --stream`, `join` and
-`quirks`) and the `audioraw`, `events` and `insns` hashes. It applies
+(`run --oracle` and `replay`), the [boundary stream](STREAM.md) (`run --stream`, `join`,
+`quirks` and `cases`) and the `audioraw`, `events` and `insns` hashes. It applies
 `patches/` to a copy of the core inside the build directory. Use a separate build directory, and
 keep benchmarks on the plain build.
 
 ## Use
 
 ```
-refcore <run|bench|profile|mem|dumpstate|trace|replay|join|quirks> --rom FILE [options]
+refcore <run|bench|profile|mem|dumpstate|trace|replay|join|quirks|cases> --rom FILE [options]
 ```
 
 | Option | Meaning |
