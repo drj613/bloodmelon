@@ -12,17 +12,19 @@ namespace refcore { double ProcessStartMs = 0; }
 using namespace refcore;
 
 static const char* const kUsage =
-    "usage: refcore <run|bench|profile|mem|dumpstate|trace|replay|join|quirks|cases> --rom FILE [options]\n"
+    "usage: refcore <run|bench|profile|mem|dumpstate|trace|replay|join|quirks|cases|pictures> --rom FILE [options]\n"
     "common:    --save FILE  --state FILE  --input SCRIPT  --frames N  --out FILE\n"
     "           --threaded-3d  --rtc 'YYYY-MM-DD hh:mm:ss'  --audio-rate HZ  --audio-bits 16|10  --verbose\n"
     "run:       --hash all|none|cpu,mainram,swram,wram7,itcm,dtcm,vram,palette,oam,io,fb,audio,audioraw,state,unsaved,events,insns\n"
     "           --final-state-hash  --final-state FILE\n"
     "           --oracle LOG  --oracle-from FRAME  --oracle-start FILE\n"
     "           --stream FILE  --stream-from FRAME  --stream-start FILE\n"
+    "           --no-picture-records  (with --stream)\n"
     "replay:    --oracle LOG  --no-check\n"
     "join:      --stream FILE  --state START  --device timers|dma|sound\n"
     "quirks:    --dir DIR\n"
     "cases:     --dir DIR\n"
+    "pictures:  --dir DIR\n"
     "bench:     --warmup N\n"
     "profile:   --warmup N  --cycles-per-sample N\n"
     "dumpstate: --at N  --dir DIR\n"
@@ -100,6 +102,7 @@ int main(int argc, char** argv)
         else if (a == "--stream") o.stream = value();
         else if (a == "--stream-from") o.streamFrom = number();
         else if (a == "--stream-start") o.streamStart = value();
+        else if (a == "--no-picture-records") o.pictures = false;
         else if (a == "--device") o.device = value();
         else { fprintf(stderr, "refcore: unknown option %s\n%s", a.c_str(), kUsage); return 2; }
     }
@@ -115,6 +118,7 @@ int main(int argc, char** argv)
     if (cmd == "join") return CmdJoin(o);
     if (cmd == "quirks") return CmdQuirks(o);
     if (cmd == "cases") return CmdCases(o);
+    if (cmd == "pictures") return CmdPictures(o);
     fputs(kUsage, stderr);
     return 2;
 }

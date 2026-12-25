@@ -558,7 +558,7 @@ Case Open(const std::string& name, Rng& rng, const Rom& rom, u32 saveLength, boo
     // only the slot's events run
     c.nds->SchedListMask = 0;
 
-    if (!refcore::StartStream(*c.nds, c.dir + "/stream.bin", 0)) Fail("cannot record in " + c.dir);
+    if (!refcore::StartStream(*c.nds, c.dir + "/stream.bin", 0, false)) Fail("cannot record in " + c.dir);
     refcore::StreamBeginFrame();
     // flags: bit 0 direct boot, bit 1 no cartridge
     REFCORE_NOTE(None, Cart, kMarkCase, (u32)direct | (cartridge ? 0u : 2u),

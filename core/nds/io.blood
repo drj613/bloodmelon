@@ -22,14 +22,18 @@ pub fn address_tag(num: u32, addr: u32) -> u32 {
     if addr == 0x0410_0000u32 { return TAG_IPC }
     if addr == 0x0410_0010u32 { return TAG_CART }
     let at: u32 = addr - 0x0400_0000u32
-    if num == ARM9 && at >= 0x320u32 && at < 0x6A4u32 { return TAG_GX }
+    // the 3D engine's registers: the rasteriser's, the command FIFO's with GXSTAT, then the
+    // geometry engine's
+    if num == ARM9 && at >= 0x320u32 && at < 0x6A4u32 {
+        return if at < 0x400u32 { TAG_RASTER } else if at < 0x604u32 { TAG_GX } else { TAG_GEOMETRY }
+    }
     if num == ARM7 && at >= 0x400u32 && at < 0x520u32 { return TAG_SPU }
     if at < 0x004u32 { TAG_GPU2D }
     else if at < 0x008u32 { TAG_LCD }
     else if at < 0x060u32 { TAG_GPU2D }
-    else if at < 0x064u32 { TAG_GX }
+    else if at < 0x064u32 { TAG_RASTER }
     else if at < 0x06Cu32 { TAG_LCD }
-    else if at < 0x070u32 { TAG_GPU2D }
+    else if at < 0x070u32 { TAG_OUTPUT }
     else if at >= 0x0B0u32 && at < 0x0F0u32 { TAG_DMA }
     else if at >= 0x100u32 && at < 0x110u32 { TAG_TIMER }
     else if (at >= 0x130u32 && at < 0x134u32) || at == 0x136u32 || at == 0x137u32 { TAG_KEYS }
@@ -44,7 +48,8 @@ pub fn address_tag(num: u32, addr: u32) -> u32 {
     else if at == 0x248u32 || at == 0x249u32 { TAG_VRAM }
     else if at >= 0x280u32 && at < 0x2C0u32 { TAG_MATH }
     else if at >= 0x300u32 && at < 0x309u32 { TAG_MEMCTL }
-    else if at >= 0x1000u32 && at < 0x1070u32 { TAG_GPU2D }
+    else if at >= 0x1000u32 && at < 0x106Cu32 { TAG_GPU2D }
+    else if at >= 0x106Cu32 && at < 0x1070u32 { TAG_OUTPUT }
     else { TAG_OTHER }
 }
 

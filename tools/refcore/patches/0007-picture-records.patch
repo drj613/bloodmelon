@@ -1,0 +1,366 @@
+Reason: a wrong polygon, line or view must show at its first record, not in a later comparison of frames. Observing only; compiled in the REFCORE_HOOKS build alone.
+
+diff --git a/src/GPU.cpp b/src/GPU.cpp
+index a7a6954..9f9cd5e 100644
+--- a/src/GPU.cpp
++++ b/src/GPU.cpp
+@@ -22,9 +22,12 @@
+ #include "GPU.h"
+ 
+ #include "ARMJIT.h"
++#include "xxhash/xxhash.h"
+ 
+ #include "GPU_Soft.h"
+ 
++uint32_t refcore_hooks::Hash(const void* data, size_t size) { return (uint32_t)XXH64(data, size, 0); }
++
+ namespace melonDS
+ {
+ using Platform::Log;
+@@ -1183,11 +1186,16 @@ void GPU::StartHBlank(u32 line) noexcept
+         NDS.ScheduleEvent(Event_LCD, true, (LINE_CYCLES - HBLANK_CYCLES), LCD_FinishFrame, line+1);
+     else
+         NDS.ScheduleEvent(Event_LCD, true, (LINE_CYCLES - HBLANK_CYCLES), LCD_StartScanline, line+1);
++
++    // every visible line of the scheduler, drawn or not
++    if (line < 192)
++        Rend->RefcoreOutputLine(line);
+ }
+ 
+ void GPU::FinishFrame(u32 lines) noexcept
+ {
+     Rend->SwapBuffers();
++    REFCORE_NOTE(FinishFrame, Output, Rend->FrontBuffer());
+ 
+     TotalScanlines = lines;
+ 
+@@ -1469,49 +1477,57 @@ template NonStupidBitField<512*1024/VRAMDirtyGranularity> VRAMTrackingSet<512*10
+ 
+ 
+ 
++
++// The record of a view refresh. The ids are those of STREAM.md.
++static bool RefcoreView(u32 view, bool changed)
++{
++    REFCORE_NOTE(VRAMFlat, Views, view, 0, 0, changed);
++    return changed;
++}
++
+ bool GPU::MakeVRAMFlat_TextureCoherent(NonStupidBitField<512*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<128*1024>(VRAMFlat_Texture, VRAMMap_Texture, dirty, &GPU::ReadVRAM_Texture<u64>);
++    return RefcoreView(8, CopyLinearVRAM<128*1024>(VRAMFlat_Texture, VRAMMap_Texture, dirty, &GPU::ReadVRAM_Texture<u64>));
+ }
+ bool GPU::MakeVRAMFlat_TexPalCoherent(NonStupidBitField<128*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<16*1024>(VRAMFlat_TexPal, VRAMMap_TexPal, dirty, &GPU::ReadVRAM_TexPal<u64>);
++    return RefcoreView(9, CopyLinearVRAM<16*1024>(VRAMFlat_TexPal, VRAMMap_TexPal, dirty, &GPU::ReadVRAM_TexPal<u64>));
+ }
+ 
+ bool GPU::MakeVRAMFlat_ABGCoherent(NonStupidBitField<512*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<16*1024>(VRAMFlat_ABG, VRAMMap_ABG, dirty, &GPU::ReadVRAM_ABG<u64>);
++    return RefcoreView(0, CopyLinearVRAM<16*1024>(VRAMFlat_ABG, VRAMMap_ABG, dirty, &GPU::ReadVRAM_ABG<u64>));
+ }
+ bool GPU::MakeVRAMFlat_BBGCoherent(NonStupidBitField<128*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<16*1024>(VRAMFlat_BBG, VRAMMap_BBG, dirty, &GPU::ReadVRAM_BBG<u64>);
++    return RefcoreView(2, CopyLinearVRAM<16*1024>(VRAMFlat_BBG, VRAMMap_BBG, dirty, &GPU::ReadVRAM_BBG<u64>));
+ }
+ 
+ bool GPU::MakeVRAMFlat_AOBJCoherent(NonStupidBitField<256*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<16*1024>(VRAMFlat_AOBJ, VRAMMap_AOBJ, dirty, &GPU::ReadVRAM_AOBJ<u64>);
++    return RefcoreView(1, CopyLinearVRAM<16*1024>(VRAMFlat_AOBJ, VRAMMap_AOBJ, dirty, &GPU::ReadVRAM_AOBJ<u64>));
+ }
+ bool GPU::MakeVRAMFlat_BOBJCoherent(NonStupidBitField<128*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<16*1024>(VRAMFlat_BOBJ, VRAMMap_BOBJ, dirty, &GPU::ReadVRAM_BOBJ<u64>);
++    return RefcoreView(3, CopyLinearVRAM<16*1024>(VRAMFlat_BOBJ, VRAMMap_BOBJ, dirty, &GPU::ReadVRAM_BOBJ<u64>));
+ }
+ 
+ bool GPU::MakeVRAMFlat_ABGExtPalCoherent(NonStupidBitField<32*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<8*1024>(VRAMFlat_ABGExtPal, VRAMMap_ABGExtPal, dirty, &GPU::ReadVRAM_ABGExtPal<u64>);
++    return RefcoreView(4, CopyLinearVRAM<8*1024>(VRAMFlat_ABGExtPal, VRAMMap_ABGExtPal, dirty, &GPU::ReadVRAM_ABGExtPal<u64>));
+ }
+ bool GPU::MakeVRAMFlat_BBGExtPalCoherent(NonStupidBitField<32*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<8*1024>(VRAMFlat_BBGExtPal, VRAMMap_BBGExtPal, dirty, &GPU::ReadVRAM_BBGExtPal<u64>);
++    return RefcoreView(6, CopyLinearVRAM<8*1024>(VRAMFlat_BBGExtPal, VRAMMap_BBGExtPal, dirty, &GPU::ReadVRAM_BBGExtPal<u64>));
+ }
+ 
+ bool GPU::MakeVRAMFlat_AOBJExtPalCoherent(NonStupidBitField<8*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<8*1024>(VRAMFlat_AOBJExtPal, &VRAMMap_AOBJExtPal, dirty, &GPU::ReadVRAM_AOBJExtPal<u64>);
++    return RefcoreView(5, CopyLinearVRAM<8*1024>(VRAMFlat_AOBJExtPal, &VRAMMap_AOBJExtPal, dirty, &GPU::ReadVRAM_AOBJExtPal<u64>));
+ }
+ bool GPU::MakeVRAMFlat_BOBJExtPalCoherent(NonStupidBitField<8*1024/VRAMDirtyGranularity>& dirty) noexcept
+ {
+-    return CopyLinearVRAM<8*1024>(VRAMFlat_BOBJExtPal, &VRAMMap_BOBJExtPal, dirty, &GPU::ReadVRAM_BOBJExtPal<u64>);
++    return RefcoreView(7, CopyLinearVRAM<8*1024>(VRAMFlat_BOBJExtPal, &VRAMMap_BOBJExtPal, dirty, &GPU::ReadVRAM_BOBJExtPal<u64>));
+ }
+ 
+ 
+diff --git a/src/GPU.h b/src/GPU.h
+index b0e1faf..912a8f1 100644
+--- a/src/GPU.h
++++ b/src/GPU.h
+@@ -861,6 +861,8 @@ public:
+     // if the renderer uses RAM buffers, they should be 32-bit BGRA, 256x192 for each screen
+     virtual bool GetFramebuffers(void** top, void** bottom) = 0;
+     virtual void SwapBuffers() { BackBuffer ^= 1; }
++    int FrontBuffer() const { return BackBuffer ^ 1; }
++    virtual void RefcoreOutputLine(u32 line) {}
+ 
+     virtual bool NeedsShaderCompile() { return false; }
+     virtual void ShaderCompileStep(int& current, int& count) {}
+diff --git a/src/GPU2D_Soft.cpp b/src/GPU2D_Soft.cpp
+index 5adc545..8dc2180 100644
+--- a/src/GPU2D_Soft.cpp
++++ b/src/GPU2D_Soft.cpp
+@@ -16,6 +16,7 @@
+     with melonDS. If not, see http://www.gnu.org/licenses/.
+ */
+ 
++#include "RefcoreHooks.h"
+ #include "GPU_Soft.h"
+ #include "GPU_ColorOp.h"
+ 
+@@ -1021,6 +1022,20 @@ void SoftRenderer2D::InterleaveSprites(u32 prio)
+         } \
+     } while (0)
+ 
++void SoftRenderer2D::RefcoreSprites(u32 line) const
++{
++    if (refcore_hooks::Enter)
++        REFCORE_NOTE(DrawSprites, Sprites, GPU2D.Num, line, refcore_hooks::Hash(OBJLine, sizeof(OBJLine)),
++                     refcore_hooks::Hash(OBJWindow, sizeof(OBJWindow)));
++}
++
++void SoftRenderer2D::RefcoreLine(u32 line) const
++{
++    if (refcore_hooks::Enter)
++        REFCORE_NOTE(DrawScanline, Lines2D, GPU2D.Num, line, 0,
++                     refcore_hooks::Hash(Parent.Output2D[GPU2D.Num], 256 * sizeof(u32)));
++}
++
+ void SoftRenderer2D::DrawSprites(u32 line)
+ {
+     // the OBJ buffers don't get updated at all if the 2D engine is disabled
+diff --git a/src/GPU2D_Soft.h b/src/GPU2D_Soft.h
+index 548efe1..bdc6460 100644
+--- a/src/GPU2D_Soft.h
++++ b/src/GPU2D_Soft.h
+@@ -36,6 +36,8 @@ public:
+     void DrawSprites(u32 line) override;
+     void VBlank() override {}
+     void VBlankEnd() override {};
++    void RefcoreSprites(u32 line) const;
++    void RefcoreLine(u32 line) const;
+ 
+ private:
+     SoftRenderer& Parent;
+diff --git a/src/GPU3D.cpp b/src/GPU3D.cpp
+index cc36734..dbe43d6 100644
+--- a/src/GPU3D.cpp
++++ b/src/GPU3D.cpp
+@@ -934,6 +934,31 @@ bool ClipCoordsEqual(Vertex* a, Vertex* b)
+            a->Position[3] == b->Position[3];
+ }
+ 
++// The hash of a polygon's record: the fields of Polygon and of its vertices,
++// without the pointers, the entries past NumVertices, and HiresPosition, which
++// is not written for W = 0 and which only the OpenGL renderer reads.
++static u32 RefcorePolygonHash(const Polygon& p)
++{
++    u32 words[18 + 10 * 16];
++    int n = 0;
++    for (u32 v : {p.NumVertices, p.Attr, p.TexParam, p.TexPalette, (u32)p.Degenerate, (u32)p.FacingView,
++                  (u32)p.Translucent, (u32)p.IsShadowMask, (u32)p.IsShadow, (u32)p.WBuffer, (u32)p.Type,
++                  p.VTop, p.VBottom, (u32)p.YTop, (u32)p.YBottom, (u32)p.XTop, (u32)p.XBottom, p.SortKey})
++        words[n++] = v;
++    for (u32 i = 0; i < p.NumVertices; i++)
++    {
++        const Vertex& v = *p.Vertices[i];
++        for (s32 x : {p.FinalZ[i], p.FinalW[i], v.Position[0], v.Position[1], v.Position[2], v.Position[3],
++                      v.Color[0], v.Color[1], v.Color[2]})
++            words[n++] = (u32)x;
++        words[n++] = (u16)v.TexCoords[0] | (u32)(u16)v.TexCoords[1] << 16;
++        words[n++] = v.Clipped;
++        for (s32 x : {v.FinalPosition[0], v.FinalPosition[1], v.FinalColor[0], v.FinalColor[1], v.FinalColor[2]})
++            words[n++] = (u32)x;
++    }
++    return refcore_hooks::Hash(words, n * 4);
++}
++
+ void GPU3D::SubmitPolygon() noexcept
+ {
+     Vertex clippedvertices[10];
+@@ -1333,6 +1358,10 @@ void GPU3D::SubmitPolygon() noexcept
+         poly->FinalW[i] = w;
+     }
+ 
++    if (refcore_hooks::Enter)
++        REFCORE_NOTE(SubmitPolygon, Geometry, (u32)(poly - &PolygonRAM[0]), poly->NumVertices, 0,
++                     RefcorePolygonHash(*poly));
++
+     if (PolygonMode >= 2)
+         LastStripPolygon = poly;
+     else
+@@ -1737,6 +1766,10 @@ void GPU3D::ExecuteCommand() noexcept
+ {
+     CmdFIFOEntry entry = CmdFIFORead();
+ 
++    // opened after the FIFO read, whose DMA and unstall are not part of the command
++    const s32 refcoreCycles = CycleCount;
++    REFCORE_CALL(GXCommand, Geometry, entry.Command, entry.Param);
++
+     //printf("FIFO: processing %02X %08X. Levels: FIFO=%d, PIPE=%d\n", entry.Command, entry.Param, CmdFIFO->Level(), CmdPIPE->Level());
+ 
+     // each FIFO entry takes 1 cycle to be processed
+@@ -2335,6 +2368,14 @@ void GPU3D::ExecuteCommand() noexcept
+             }
+         }
+     }
++
++    if (refcoreCall.open)
++    {
++        // the bits of GXSTAT the geometry engine sets
++        refcore_hooks::ResultC((GXStat & 0x8002) | ((PosMatrixStackPointer & 0x1F) << 8) |
++                               ((ProjMatrixStackPointer & 0x1) << 13));
++        refcore_hooks::Result(CycleCount - refcoreCycles);
++    }
+ }
+ 
+ s32 GPU3D::CyclesToRunFor() const noexcept
+@@ -2347,6 +2388,7 @@ s32 GPU3D::CyclesToRunFor() const noexcept
+ 
+ void GPU3D::FinishWork(s32 cycles) noexcept
+ {
++    REFCORE_CALL(GXFinishWork, Geometry, cycles);
+     AddCycles(cycles);
+     if (NormalPipeline)
+         NormalPipeline -= std::min(NormalPipeline, cycles);
+@@ -2354,7 +2396,11 @@ void GPU3D::FinishWork(s32 cycles) noexcept
+     CycleCount = 0;
+ 
+     if (VertexPipeline || NormalPipeline || PolygonPipeline)
++    {
++        // still busy
++        if (refcoreCall.open) refcore_hooks::Result(1);
+         return;
++    }
+ 
+     GXStat &= ~(1<<27);
+ }
+@@ -2431,7 +2477,7 @@ bool YSort(Polygon* a, Polygon* b)
+ 
+ void GPU3D::VBlank() noexcept
+ {
+-    REFCORE_DEVICE(GXVBlank, GX);
++    REFCORE_DEVICE(GXVBlank, Geometry);
+     if (GeometryEnabled)
+     {
+         if (RenderingEnabled)
+@@ -2492,6 +2538,15 @@ void GPU3D::VBlank() noexcept
+             RenderClearAttr2 = ClearAttr2;
+         }
+ 
++        if (refcore_hooks::Enter)
++        {
++            u16 list[2048];
++            for (u32 i = 0; i < RenderNumPolygons; i++)
++                list[i] = (u16)(RenderPolygonRAM[i] - &PolygonRAM[0]);
++            REFCORE_NOTE(RenderList, Geometry, RenderNumPolygons, NumOpaquePolygons, NumVertices,
++                         refcore_hooks::Hash(list, RenderNumPolygons * sizeof(u16)));
++        }
++
+         if (FlushRequest)
+         {
+             CurRAMBank = CurRAMBank?0:1;
+@@ -2510,7 +2565,7 @@ void GPU3D::VBlank() noexcept
+ 
+ void GPU3D::SetRenderXPos(u16 xpos, u16 mask) noexcept
+ {
+-    REFCORE_DEVICE(GXXPos, GX, xpos, mask);
++    REFCORE_DEVICE(GXXPos, Raster, xpos, mask);
+     if (!RenderingEnabled) return;
+ 
+     RenderXPos = (RenderXPos & ~mask) | (xpos & mask & 0x01FF);
+diff --git a/src/GPU3D_Soft.cpp b/src/GPU3D_Soft.cpp
+index e620270..dff025c 100644
+--- a/src/GPU3D_Soft.cpp
++++ b/src/GPU3D_Soft.cpp
+@@ -16,6 +16,7 @@
+     with melonDS. If not, see http://www.gnu.org/licenses/.
+ */
+ 
++#include "RefcoreHooks.h"
+ #include "GPU3D_Soft.h"
+ 
+ #include <algorithm>
+@@ -1618,6 +1619,11 @@ void SoftRenderer3D::ScanlineFinalPass(s32 y)
+             ColorBuffer[pixeladdr] = topR | (topG << 8) | (topB << 16) | (topA << 24);
+         }
+     }
++
++    // the line's colours are final: GetLine reads the top layer
++    if (refcore_hooks::Enter)
++        REFCORE_NOTE(ScanlineFinalPass, Raster, y, 0, 0,
++                     refcore_hooks::Hash(&ColorBuffer[(y * ScanlineWidth) + FirstPixelOffset], 256 * sizeof(u32)));
+ }
+ 
+ void SoftRenderer3D::ClearBuffers()
+@@ -1752,6 +1758,7 @@ void SoftRenderer3D::RenderFrame()
+     bool texPalChanged = GPU.MakeVRAMFlat_TexPalCoherent(texPalDirty);
+ 
+     FrameIdentical = !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical;
++    REFCORE_NOTE(RenderFrame, Raster, textureChanged, texPalChanged, FrameIdentical);
+ 
+     if (RenderThreadRunning.load(std::memory_order_relaxed))
+     {
+diff --git a/src/GPU_Soft.cpp b/src/GPU_Soft.cpp
+index 3a48988..3be272e 100644
+--- a/src/GPU_Soft.cpp
++++ b/src/GPU_Soft.cpp
+@@ -117,7 +117,9 @@ void SoftRenderer::DrawScanline(u32 line)
+ 
+         // draw BG/OBJ layers
+         Rend2D_A->DrawScanline(line);
++        static_cast<SoftRenderer2D&>(*Rend2D_A).RefcoreLine(line);
+         Rend2D_B->DrawScanline(line);
++        static_cast<SoftRenderer2D&>(*Rend2D_B).RefcoreLine(line);
+ 
+         // draw the final screen output
+         DrawScanlineA(line, dstA);
+@@ -161,7 +163,17 @@ void SoftRenderer::DrawScanline(u32 line)
+ void SoftRenderer::DrawSprites(u32 line)
+ {
+     Rend2D_A->DrawSprites(line);
++    static_cast<SoftRenderer2D&>(*Rend2D_A).RefcoreSprites(line);
+     Rend2D_B->DrawSprites(line);
++    static_cast<SoftRenderer2D&>(*Rend2D_B).RefcoreSprites(line);
++}
++
++void SoftRenderer::RefcoreOutputLine(u32 line)
++{
++    if (refcore_hooks::Enter)
++        REFCORE_NOTE(OutputLine, Output, line, GPU.VCount,
++                     refcore_hooks::Hash(&Framebuffer[BackBuffer][0][256 * line], 256 * sizeof(u32)),
++                     refcore_hooks::Hash(&Framebuffer[BackBuffer][1][256 * line], 256 * sizeof(u32)));
+ }
+ 
+ void SoftRenderer::DrawScanlineA(u32 line, u32* dst)
+diff --git a/src/GPU_Soft.h b/src/GPU_Soft.h
+index d6396af..0419e8f 100644
+--- a/src/GPU_Soft.h
++++ b/src/GPU_Soft.h
+@@ -50,6 +50,7 @@ public:
+     void SyncVRAMCapture(u32 bank, u32 start, u32 len, bool complete) override {};
+ 
+     bool GetFramebuffers(void** top, void** bottom) override;
++    void RefcoreOutputLine(u32 line) override;
+ 
+ private:
+     friend class SoftRenderer2D;

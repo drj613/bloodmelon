@@ -23,8 +23,9 @@ struct Options;
 // A console that can record the stream (hooks build only, else null).
 std::unique_ptr<melonDS::NDS> MakeStreamConsole(melonDS::NDSArgs&& args);
 
-// Opens `path`; `frame` is the number of the next frame.
-bool StartStream(melonDS::NDS& nds, const std::string& path, u64 frame);
+// Opens `path`; `frame` is the number of the next frame. Without `pictures` the
+// stream holds no picture records.
+bool StartStream(melonDS::NDS& nds, const std::string& path, u64 frame, bool pictures);
 // Recording is on between these two, so reading the console is not recorded.
 void StreamBeginFrame();
 void StreamEndFrame(u64 frame);
@@ -34,6 +35,7 @@ bool FinishStream();
 int CmdJoin(const Options&);
 int CmdQuirks(const Options&);
 int CmdCases(const Options&);
+int CmdPictures(const Options&);
 
 #ifdef REFCORE_HOOKS
 // Little-endian, 40 bytes.
@@ -60,6 +62,9 @@ static_assert(sizeof(StreamHeader) == 24);
 
 // The kind names and the tag names, each list on one line, in enum order.
 std::string StreamNames();
+
+// The picture records are the kinds from Pictures on.
+inline bool IsPicture(u8 kind) { return kind >= refcore_hooks::Kind_Pictures; }
 
 // The device behind a bus address.
 refcore_hooks::Tag AddressTag(int cpu, u32 addr);

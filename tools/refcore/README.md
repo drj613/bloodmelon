@@ -27,14 +27,14 @@ and OpenGL off.
 
 A second build with `-DREFCORE_HOOKS=ON` adds `trace`, the event log, the oracle log
 (`run --oracle` and `replay`), the [boundary stream](STREAM.md) (`run --stream`, `join`,
-`quirks` and `cases`) and the `audioraw`, `events` and `insns` hashes. It applies
+`quirks`, `cases` and `pictures`) and the `audioraw`, `events` and `insns` hashes. It applies
 `patches/` to a copy of the core inside the build directory. Use a separate build directory, and
 keep benchmarks on the plain build.
 
 ## Use
 
 ```
-refcore <run|bench|profile|mem|dumpstate|trace|replay|join|quirks|cases> --rom FILE [options]
+refcore <run|bench|profile|mem|dumpstate|trace|replay|join|quirks|cases|pictures> --rom FILE [options]
 ```
 
 | Option | Meaning |
@@ -321,3 +321,5 @@ compiled only with `REFCORE_HOOKS=ON`.
 | `0003-raw-audio-hook` | The mixer's samples before resampling. |
 | `0004-turn-hooks` | Entry to and exit from each CPU's `Execute()`, for the oracle log. |
 | `0005-boundary-hooks` | Every call between the CPUs, the scheduler and the devices, for the boundary stream. |
+| `0006-capture-lines` | The lines display capture writes, for the boundary stream. |
+| `0007-picture-records` | Geometry commands, polygons, views and 3D, sprite, 2D and screen lines, for the boundary stream. |

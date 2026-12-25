@@ -38,6 +38,7 @@ struct Options
     std::string stream;            // boundary stream
     std::string streamStart;       // savestate written where the stream starts
     u64 streamFrom = 0;            // first recorded frame
+    bool pictures = true;          // record the picture records
     std::string device;            // join: timers, dma or sound
 };
 

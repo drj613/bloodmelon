@@ -63,9 +63,23 @@ pub const K_MAP_WRAM: u32 = 43
 pub const K_KEYS: u32 = 44
 pub const K_TOUCH: u32 = 45
 pub const K_CAPTURE: u32 = 46
+// The picture records: the kinds from K_PICTURES on. A recording can leave them out, and
+// one that holds them says so with a Pictures record first.
+pub const K_PICTURES: u32 = 47
+pub const K_GX_COMMAND: u32 = 48
+pub const K_GX_FINISH_WORK: u32 = 49
+pub const K_SUBMIT_POLYGON: u32 = 50
+pub const K_RENDER_LIST: u32 = 51
+pub const K_VRAM_FLAT: u32 = 52
+pub const K_RENDER_FRAME: u32 = 53
+pub const K_SCANLINE_FINAL_PASS: u32 = 54
+pub const K_DRAW_SPRITES: u32 = 55
+pub const K_DRAW_SCANLINE: u32 = 56
+pub const K_OUTPUT_LINE: u32 = 57
+pub const K_FINISH_FRAME: u32 = 58
 
-const KIND_NAMES: str = "None Frame Turn TurnEnd Read Write Pass Fire Schedule Cancel SetIRQ ClearIRQ IRQLine Stop Resume Halt GXStall GXUnstall Sleep DMACheck DMAStopMode DMAInMode DMAStart DMARun DMAStall Timers TimerOverflow GXRun GXCycles GXCheckIRQ GXCheckDMA GXVBlank GXEnable GXXPos StartFrame BlankFrame Restart3D LCDPower CartDMA CartSelect SPUPower Sample WifiPower MapWRAM Keys Touch Capture"
-const TAG_NAMES: str = "CPU Sched IRQ Timer DMA IPC Cart GX SPU SPI RTC Wifi LCD GPU2D VRAM Math Keys MemCtl GBA RAM Host Other"
+const KIND_NAMES: str = "None Frame Turn TurnEnd Read Write Pass Fire Schedule Cancel SetIRQ ClearIRQ IRQLine Stop Resume Halt GXStall GXUnstall Sleep DMACheck DMAStopMode DMAInMode DMAStart DMARun DMAStall Timers TimerOverflow GXRun GXCycles GXCheckIRQ GXCheckDMA GXVBlank GXEnable GXXPos StartFrame BlankFrame Restart3D LCDPower CartDMA CartSelect SPUPower Sample WifiPower MapWRAM Keys Touch Capture Pictures GXCommand GXFinishWork SubmitPolygon RenderList VRAMFlat RenderFrame ScanlineFinalPass DrawSprites DrawScanline OutputLine FinishFrame"
+const TAG_NAMES: str = "CPU Sched IRQ Timer DMA IPC Cart GX SPU SPI RTC Wifi LCD GPU2D VRAM Math Keys MemCtl GBA RAM Host Other Geometry Raster Views Sprites Lines2D Output"
 
 pub const TAG_CPU: u32 = 0
 pub const TAG_SCHED: u32 = 1
@@ -89,6 +103,12 @@ pub const TAG_GBA: u32 = 18
 pub const TAG_RAM: u32 = 19
 pub const TAG_HOST: u32 = 20
 pub const TAG_OTHER: u32 = 21
+pub const TAG_GEOMETRY: u32 = 22
+pub const TAG_RASTER: u32 = 23
+pub const TAG_VIEWS: u32 = 24
+pub const TAG_SPRITES: u32 = 25
+pub const TAG_LINES2D: u32 = 26
+pub const TAG_OUTPUT: u32 = 27
 
 /// The parts that are in the core: a call into one runs.
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
@@ -152,6 +172,11 @@ pub struct Stream {
     /// No loop of the core runs: records at depth 0 are calls made by the host, which also
     /// sets the clocks (`refcore quirks`).
     harness: bool = false,
+    /// The stream holds picture records.
+    pictures: bool = false,
+    /// The frame being run is drawn. Set it before the frame: in a frame that is not drawn
+    /// the records of pictures are passed over, in one that is every record must be made.
+    draws: bool = true,
     fail: u32 = 0,               // STREAM_*, the first one
     failed_at: u64 = 0,
     want: Rec = Rec {},
@@ -240,6 +265,55 @@ fn made(sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32) -> Rec {
     }
 }
 
+/// Takes a picture record that no call of the core makes.
+@cold
+fn pass(mut sys: Sys, r: Rec) {
+    if r.kind == K_PICTURES { sys.host.stream.pictures = true }
+    advance(mut sys)
+}
+
+/// Passes over the picture records in front of the next record that the core must match.
+fn pass_pictures(mut sys: Sys) {
+    while stream_has(sys) {
+        let r: Rec = next_record(sys)
+        if !passed_over(r, WRITTEN, sys.host.stream.draws) { return }
+        pass(mut sys, r)
+    }
+}
+
+/// The fields of a call that are its answer take the record's values.
+@inline(always)
+fn answer(mut call: Rec, want: Rec, wild: u32) {
+    if (wild & WILD_A) != 0u32 { call.a = want.a }
+    if (wild & WILD_B) != 0u32 { call.b = want.b }
+    if (wild & WILD_C) != 0u32 { call.c = want.c }
+    if (wild & WILD_D) != 0u32 { call.d = want.d }
+}
+
+/// The next record is not the call's: passes over the picture records in front of the
+/// call's own, or fails. Returns the `d` of the record taken, if any.
+@cold
+fn unmatched(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
+    let got: Rec = made(sys, kind, to, a, b, c, d)
+    pass_pictures(mut sys)
+    // in a stream without picture records the core's own have nothing to match
+    if kind >= K_PICTURES && !sys.host.stream.pictures { return 0u32 }
+    if !stream_has(sys) {
+        sys.host.stream.got = got
+        stream_fail(mut sys, STREAM_ENDED)
+        return 0u32
+    }
+    let want: Rec = next_record(sys)
+    answer(mut got, want, wild)
+    if !same(want, got) {
+        sys.host.stream.want = want
+        sys.host.stream.got = got
+        stream_fail(mut sys, STREAM_DIFFERS)
+    }
+    advance(mut sys)
+    want.d
+}
+
 fn same(x: Rec, y: Rec) -> bool {
     x.kind == y.kind && x.from == y.from && x.to == y.to && x.depth == y.depth && x.cpu == y.cpu
         && x.ts9 == y.ts9 && x.ts7 == y.ts7 && x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d
@@ -255,23 +329,15 @@ pub fn recording(sys: Sys) -> bool { CHECKED && sys.host.stream.on }
 @cold
 fn open_call(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
     let got: Rec = made(sys, kind, to, a, b, c, d)
-    let want: Rec = Rec {}
+    let result: u32 = 0
     if sys.host.stream.fail == 0u32 {
-        if !stream_has(sys) {
-            sys.host.stream.got = got
-            stream_fail(mut sys, STREAM_ENDED)
-        } else {
-            want = next_record(sys)
-            if (wild & WILD_A) != 0u32 { got.a = want.a }
-            if (wild & WILD_B) != 0u32 { got.b = want.b }
-            if (wild & WILD_C) != 0u32 { got.c = want.c }
-            if (wild & WILD_D) != 0u32 { got.d = want.d }
-            if !same(want, got) {
-                sys.host.stream.want = want
-                sys.host.stream.got = got
-                stream_fail(mut sys, STREAM_DIFFERS)
-            }
+        let want: Rec = if stream_has(sys) { next_record(sys) } else { Rec {} }
+        answer(mut got, want, wild)
+        if same(want, got) {
             advance(mut sys)
+            result = want.d
+        } else {
+            result = unmatched(mut sys, kind, to, a, b, c, d, wild)
         }
     }
     let depth: u64 = sys.host.stream.depth
@@ -281,7 +347,7 @@ fn open_call(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, w
     } else {
         stream_fail(mut sys, STREAM_DEPTH)
     }
-    want.d
+    result
 }
 
 /// Closes the innermost open call.
@@ -517,6 +583,7 @@ pub fn record_sample(mut sys: Sys, left: i16, right: i16) {
 /// `block`. The core's offset and block must be the record's. Returns the record's pixels.
 @inline(never)
 pub fn record_capture(mut sys: Sys, offset: u32, block: u32) -> (u32, u32) {
+    pass_pictures(mut sys)
     let next: Rec = if stream_has(sys) { next_record(sys) } else { Rec {} }
     let _: u32 = open_call(mut sys, K_CAPTURE, TAG_VRAM, offset, block, 0u32, 0u32, WILD_C | WILD_D)
     close_call(mut sys)
@@ -586,9 +653,13 @@ fn set_clocks(mut sys: Sys, r: Rec) {
 
 /// Makes the call that `r` records, or takes `r` when no written part is involved.
 fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
-    // A written part's own call, or a pass's fire, is one the core has to make by itself.
-    // Met here, it did not.
-    if (r.depth != 0u32 && written(r.from)) || (r.depth == 0u32 && r.kind == K_FIRE) {
+    if passed_over(r, WRITTEN, sys.host.stream.draws) {
+        pass(mut sys, r)
+        return
+    }
+    // A picture record of a part in the core, a written part's own call and a pass's fire are
+    // ones the core has to make by itself. Met here, it did not.
+    if r.kind >= K_PICTURES || (r.depth != 0u32 && written(r.from)) || (r.depth == 0u32 && r.kind == K_FIRE) {
         sys.host.stream.want = r
         stream_fail(mut sys, STREAM_NOT_MADE)
         return
@@ -645,6 +716,32 @@ fn environment(mut sys: Sys, r: Rec) {
             stream_fail(mut sys, STREAM_DIFFERS)
         },
         _ => {},
+    }
+}
+
+/// A picture record that a core with the parts `parts` does not make: its part is not in
+/// the core, or it is of a picture and the frame is not drawn. Every other record must be
+/// matched.
+pub fn passed_over(r: Rec, parts: u32, draws: bool) -> bool {
+    if r.kind < K_PICTURES { return false }
+    if r.kind == K_PICTURES { return true }       // says only that picture records follow
+    let here: u32 = match r.kind {
+        // the command FIFO asks the geometry engine for a command's cycles
+        K_GX_COMMAND | K_GX_FINISH_WORK => (parts >> TAG_GX) | (parts >> TAG_GEOMETRY),
+        // a renderer asks whether its view changed
+        K_VRAM_FLAT => (parts >> TAG_VIEWS) | (parts >> view_user(r.a)),
+        _ => parts >> r.to,
+    }
+    let of_a_picture: bool = r.kind >= K_SCANLINE_FINAL_PASS && r.kind <= K_OUTPUT_LINE
+    (here & 1u32) == 0u32 || (!draws && of_a_picture)
+}
+
+/// The part that draws from `view` (`VIEW_*`).
+fn view_user(view: u32) -> u32 {
+    match view {
+        VIEW_AOBJ | VIEW_BOBJ => TAG_SPRITES,
+        VIEW_TEXTURE | VIEW_TEX_PAL => TAG_RASTER,
+        _ => TAG_LINES2D,
     }
 }
 
@@ -802,7 +899,7 @@ pub fn gx_enable(mut sys: Sys, mut ar: Arena, geometry: u32, rendering: u32) {
 }
 
 pub fn gx_vblank(mut sys: Sys, mut ar: Arena) {
-    let _: u32 = answered(mut sys, mut ar, K_GX_VBLANK, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
+    let _: u32 = answered(mut sys, mut ar, K_GX_VBLANK, TAG_GEOMETRY, 0u32, 0u32, 0u32, 0u32, 0u32)
 }
 
 // Reporting.
@@ -852,4 +949,21 @@ pub fn stream_failure(s: Stream) -> str {
     } else {
         "$head\n  stream: ${record_text(s.want)}\n  core:   ${record_text(s.got)}"
     }
+}
+
+test "a picture record is passed over when its part is not in the core or its frame is not drawn" {
+    let raster: u32 = WRITTEN | (1u32 << TAG_RASTER)
+    let line: Rec = Rec { kind: K_SCANLINE_FINAL_PASS, to: TAG_RASTER }
+    let frame: Rec = Rec { kind: K_RENDER_FRAME, to: TAG_RASTER }
+    assert !passed_over(Rec { kind: K_WRITE, to: TAG_VRAM }, WRITTEN, false)
+    assert passed_over(line, WRITTEN, true)
+    assert !passed_over(line, raster, true)
+    // a frame that is not drawn has no pixels, and still has what the next frame reads
+    assert passed_over(line, raster, false)
+    assert !passed_over(frame, raster, false)
+    // a view is asked for by its renderer
+    assert !passed_over(Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_TEXTURE }, raster, true)
+    assert passed_over(Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_BOBJ }, raster, true)
+    // a command's cycles are the command FIFO's input
+    assert !passed_over(Rec { kind: K_GX_COMMAND, to: TAG_GEOMETRY }, WRITTEN | (1u32 << TAG_GX), true)
 }

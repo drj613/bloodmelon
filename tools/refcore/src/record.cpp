@@ -309,6 +309,10 @@ int CmdRun(const Options& o)
         return 2;
 #endif
         if (!o.oracle.empty()) { fprintf(stderr, "refcore: record --stream and --oracle in separate runs\n"); return 2; }
+        // a savestate does not hold all that the picture records show
+        if (o.streamFrom && o.pictures) { fprintf(stderr, "refcore: --stream-from needs --no-picture-records\n"); return 2; }
+        // the render thread would record its lines while the main thread records
+        if (o.cfg.threaded3d) { fprintf(stderr, "refcore: --stream cannot record with --threaded-3d\n"); return 2; }
         if (o.streamFrom >= o.frames) { fprintf(stderr, "refcore: --stream-from must be below --frames\n"); return 2; }
         cfg.makeConsole = MakeStreamConsole;
     }
@@ -372,7 +376,7 @@ int CmdRun(const Options& o)
                 if (!SaveStateToBuffer(nds, statebuf, len)) { fprintf(stderr, "refcore: savestate failed\n"); return 1; }
                 if (!WriteFile(o.streamStart, statebuf.data(), len)) return 1;
             }
-            if (!StartStream(nds, o.stream, i)) return 1;
+            if (!StartStream(nds, o.stream, i, o.pictures)) return 1;
         }
         StreamBeginFrame();
         u32 lines = m.RunFrame();

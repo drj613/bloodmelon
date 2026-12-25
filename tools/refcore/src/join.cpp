@@ -64,10 +64,15 @@ struct Joiner
     u32 answer = 0;            // what a call that did not run returns
     u64 in = 0, out = 0;       // records matched: calls into and by the device
 
-    // The next record without taking it; null at the end of the stream.
+    // The next record without taking it; null at the end of the stream. A joined
+    // device makes no picture record, so they are passed over here.
     const StreamRec* Peek()
     {
-        if (!have) have = fread(&next, sizeof(next), 1, file) == 1;
+        while (!have && fread(&next, sizeof(next), 1, file) == 1)
+        {
+            if (IsPicture(next.kind)) taken++;
+            else have = true;
+        }
         return have ? &next : nullptr;
     }
     StreamRec Take()

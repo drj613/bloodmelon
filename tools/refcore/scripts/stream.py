@@ -2,18 +2,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check the boundary stream of a refcore hooks build.
 
-For every case: run with recording off and on (every hash must be equal), join
+For every case: run with recording off and on (every hash must be equal), record
+without picture records and require the same stream less those records, join
 the timers, DMA and sound to the stream, and report its size. On the first
 case, damage the stream five ways and require that streamdiff.py names the
 damaged record, and that the text it prints compares equal. Alter one call by
 each joined device and require that its join names it. Then run `quirks`,
 count the scheduler quirks in its cases and in the recorded streams, and join
-the same three devices to each case. Last, run `cases` and join each of its DMA
-and timer cases to that device.
+the same three devices to each case. Then run `cases` and join each of its DMA
+and timer cases to that device. Last, run `pictures` and join the three devices
+to each of its cases.
 """
 import argparse
 import collections
 import concurrent.futures
+import itertools
 import subprocess
 import sys
 import zlib
@@ -81,12 +84,18 @@ class Case:
         start = [] if self.state else ['--stream-start', str(self.start)]
         self.run('on.tsv', '--stream', str(self.stream), *start)
         same = (self.dir / 'off.tsv').read_bytes() == (self.dir / 'on.tsv').read_bytes()
+        bare = self.dir / 'bare.bin'
+        self.run('bare.tsv', '--stream', str(bare), '--no-picture-records')
+        left_out = all(a == b for a, b in itertools.zip_longest(without_pictures(Stream(self.stream)),
+                                                               Stream(bare).records()))
+        bare.unlink()
         size, records, packed, kinds = self.size()
         lines = ['%s: recording changes nothing over %d frames: %s' %
                  (self.name, self.args.frames, 'yes' if same else 'NO'),
+                 '    a stream without picture records is this one without them: %s' % ('yes' if left_out else 'NO'),
                  '    %d bytes per frame (%d records), %d compressed' % (size, records, packed),
                  '    per frame: ' + ', '.join('%s %.0f' % k for k in kinds if k[1] >= 0.5)]
-        ok = same
+        ok = same and left_out
         for device in DEVICES:
             r = self.join(device, self.stream)
             ok = ok and r.returncode == 0
@@ -94,6 +103,11 @@ class Case:
                                    'join %s failed, exit %d: %s' % (device, r.returncode, r.stderr)).strip())
         print('\n'.join(lines))
         return ok
+
+
+def without_pictures(stream):
+    first = stream.kinds.index('Pictures')
+    return (r for r in stream.records() if r[KIND] < first)
 
 
 def streamdiff(*argv):
@@ -228,6 +242,8 @@ def main():
     ok = joins(args, 'quirks', [(stream, device) for stream in quirks for device in DEVICES]) and ok
     ok = joins(args, 'cases', [(stream, 'timers' if stream.stem.startswith('timer-') else 'dma')
                                for stream in construct(args, 'cases')]) and ok
+    ok = joins(args, 'pictures', [(stream, device) for stream in construct(args, 'pictures')
+                                  for device in DEVICES]) and ok
     print('PASS' if ok else 'FAIL')
     return 0 if ok else 1
 

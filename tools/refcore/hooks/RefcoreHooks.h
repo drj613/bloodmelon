@@ -29,7 +29,8 @@ extern void (*Turn)(uint32_t cpu, bool begin);
 
 // The boundary stream: calls between the CPUs, the scheduler and the devices.
 // STREAM.md gives the arguments of each kind. The names are written into every
-// stream, so this list is their only definition.
+// stream, so this list is their only definition. The kinds from Pictures on are
+// the picture records, which a recording may leave out.
 #define REFCORE_KINDS(X) \
     X(Frame) X(Turn) X(TurnEnd) X(Read) X(Write) \
     X(Pass) X(Fire) X(Schedule) X(Cancel) \
@@ -40,11 +41,14 @@ extern void (*Turn)(uint32_t cpu, bool begin);
     X(GXRun) X(GXCycles) X(GXCheckIRQ) X(GXCheckDMA) X(GXVBlank) X(GXEnable) X(GXXPos) \
     X(StartFrame) X(BlankFrame) X(Restart3D) X(LCDPower) \
     X(CartDMA) X(CartSelect) X(SPUPower) X(Sample) X(WifiPower) X(MapWRAM) \
-    X(Keys) X(Touch) X(Capture)
+    X(Keys) X(Touch) X(Capture) \
+    X(Pictures) X(GXCommand) X(GXFinishWork) X(SubmitPolygon) X(RenderList) X(VRAMFlat) \
+    X(RenderFrame) X(ScanlineFinalPass) X(DrawSprites) X(DrawScanline) X(OutputLine) X(FinishFrame)
 
 #define REFCORE_TAGS(X) \
     X(CPU) X(Sched) X(IRQ) X(Timer) X(DMA) X(IPC) X(Cart) X(GX) X(SPU) X(SPI) X(RTC) X(Wifi) \
-    X(LCD) X(GPU2D) X(VRAM) X(Math) X(Keys) X(MemCtl) X(GBA) X(RAM) X(Host) X(Other)
+    X(LCD) X(GPU2D) X(VRAM) X(Math) X(Keys) X(MemCtl) X(GBA) X(RAM) X(Host) X(Other) \
+    X(Geometry) X(Raster) X(Views) X(Sprites) X(Lines2D) X(Output)
 
 #define REFCORE_ENUM_KIND(n) Kind_##n,
 enum Kind : uint8_t { Kind_None, REFCORE_KINDS(REFCORE_ENUM_KIND) Kind_Count };
@@ -58,6 +62,12 @@ extern bool (*Enter)(Kind kind, Tag to, uint32_t a, uint32_t b, uint32_t c, uint
 extern void (*Leave)();
 // Sets argument d of the innermost call: the value it returns.
 extern void (*Result)(uint32_t value);
+// Sets argument c of the innermost call.
+extern void (*ResultC)(uint32_t value);
+
+// The hash a picture record holds: the low 32 bits of XXH64 with seed 0. The
+// patched core defines it (GPU.cpp).
+uint32_t Hash(const void* data, size_t size);
 
 struct Call
 {

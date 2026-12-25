@@ -149,7 +149,7 @@ int WriteCases(const Options& o, const char* command, const ConstructedCase* cas
         if (!m.Setup(cfg, err)) { fprintf(stderr, "refcore: %s\n", err.c_str()); return 1; }
         CaseNDS& n = static_cast<CaseNDS&>(m.Nds());
         NDS::Current = &n;
-        if (!StartStream(n, o.dir + "/" + cases[i].name + ".stream", 0)) return 1;
+        if (!StartStream(n, o.dir + "/" + cases[i].name + ".stream", 0, o.pictures)) return 1;
         StreamBeginFrame();
         cases[i].run(n);
         StreamEndFrame(0);

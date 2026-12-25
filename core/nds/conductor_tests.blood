@@ -305,6 +305,40 @@ fn touch_moves_the_pen_bit(mut ar: Arena) {
     assert made_all(sys, 4u64)
 }
 
+/// Picture records in front of a captured line's pixels are not the pixels.
+fn capture_takes_its_own_record() {
+    let records: [Expect; 3] = [
+        Expect { kind: K_PICTURES, from: TAG_HOST, to: TAG_HOST },
+        Expect { kind: K_DRAW_SCANLINE, from: TAG_SCHED, to: TAG_LINES2D, d: 0x1111_1111u32 },
+        Expect { kind: K_CAPTURE, from: TAG_SCHED, to: TAG_VRAM, a: 8u32, b: 2u32, c: 0x2222_2222u32, d: 0x3333_3333u32 },
+    ]
+    let sys: Sys = expecting(records)
+    assert record_capture(mut sys, 8u32, 2u32) == (0x2222_2222u32, 0x3333_3333u32)
+    assert made_all(sys, 3u64)
+}
+
+/// In a stream without picture records the core's own have nothing to match, at its end too.
+/// In one that has them each must match.
+fn own_picture_records(mut ar: Arena) {
+    let bare: [Expect; 1] = [Expect { kind: K_KEYS, from: TAG_HOST, to: TAG_KEYS, a: 0xFFEu32 }]
+    let sys: Sys = expecting(bare)
+    record_view(mut sys)
+    assert sys.host.stream.fail == 0u32 && sys.host.stream.taken == 0u64
+    follow_host(mut sys, mut ar)
+    record_view(mut sys)
+    assert made_all(sys, 1u64)
+
+    let told: [Expect; 2] = [
+        Expect { kind: K_PICTURES, from: TAG_HOST, to: TAG_HOST },
+        Expect { kind: K_KEYS, from: TAG_HOST, to: TAG_KEYS, a: 0xFFEu32 },
+    ]
+    let refused: Sys = expecting(told)
+    record_view(mut refused)
+    assert refused.host.stream.fail == STREAM_DIFFERS
+}
+
+fn record_view(mut sys: Sys) { note(mut sys, K_VRAM_FLAT, TAG_VIEWS, VIEW_TEXTURE, 0u32, 0u32, 1u32) }
+
 /// The host's keys reach KEYINPUT.
 fn keys_record_sets_the_keys(mut ar: Arena) {
     let records: [Expect; 2] = [
@@ -496,6 +530,8 @@ fn conductor_test(mut ar: Arena) -> u32 {
     record_of_a_call_to_rcnt_lands(mut ar)
     touch_moves_the_pen_bit(mut ar)
     keys_record_sets_the_keys(mut ar)
+    own_picture_records(mut ar)
+    capture_takes_its_own_record()
     frames_count_lag(mut c9, mut c7, mut ar)
     unaligned_read_is_vram(mut ar)
     timers_have_no_bytes(mut ar)
