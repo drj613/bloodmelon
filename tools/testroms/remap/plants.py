@@ -75,10 +75,10 @@ PLANTS = {
     "region": [keep("cp15.blood", "pu_region[((id >> 4u32) & 7u32).to_u64()] = val",
                     "\n            update_pu_regions(mut sys, mut ar, true)")],
     "arm7-code-times": [keep("timing.blood", "", "    set_code7(mut sys, ar, sys.guest.code7_index, sys.guest.code7_thumb)\n")],
-    "slot-waits": [Edit("io_log.blood", "{ set_gba_timings(mut sys, mut ar) }", "{ }")],
-    "wifi-waits": [keep("io_log.blood", "wifiwaitcnt = (val & 0xFFFFu64).to_u32()\n",
-                        "            update_wifi_timings(mut sys, mut ar)\n")],
-    "wifi-power": [Edit("io_log.blood", "{ update_wifi_timings(mut sys, mut ar) }", "{ }")],
+    "slot-waits": [Edit("memctl.blood", "{ set_gba_timings(mut sys, mut ar) }", "{ }", 2)],
+    "wifi-waits": [keep("memctl.blood", "sys.guest.wifiwaitcnt = v\n",
+                        "                update_wifi_timings(mut sys, mut ar)\n")],
+    "wifi-power": [Edit("memctl.blood", "{ update_wifi_timings(mut sys, mut ar) }", "{ }")],
 }
 # the source as it is must pass every program
 CLEAN = "clean"

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The system control registers: EXMEMCNT, WIFIWAITCNT, WRAMCNT, POSTFLG, HALTCNT,
+/// POWCNT1, POWCNT2 and BIOSPROT.
+namespace nds;
+
+pub struct MemCtl {
+    powcnt1: u32 = 0,      // `PowerControl9`
+    postflg9: u32 = 0,
+    postflg7: u32 = 0,
+}
+
+pub fn memctl_read(sys: Sys, num: u32, width: u32, addr: u32) -> u32 {
+    let reg: u32 = addr & 0xFFFu32
+    if num == ARM9 {
+        match reg {
+            0x204u32 => if width == 16u32 { sys.guest.exmemcnt0 } else { 0u32 },
+            0x247u32 => if width == 8u32 { sys.guest.wramcnt } else { 0u32 },
+            0x300u32 => sys.guest.memctl.postflg9,
+            0x304u32 => if width == 8u32 { 0u32 } else { sys.guest.memctl.powcnt1 },
+            _ => 0u32,
+        }
+    } else {
+        match reg {
+            0x204u32 => if width == 16u32 { sys.guest.exmemcnt1 } else { 0u32 },
+            0x206u32 => if width == 16u32 && (sys.guest.powcnt2 & 2u32) != 0u32 { sys.guest.wifiwaitcnt } else { 0u32 },
+            0x300u32 => if width == 32u32 { 0u32 } else { sys.guest.memctl.postflg7 },
+            0x304u32 => sys.guest.powcnt2,
+            0x308u32 => if width == 8u32 { 0u32 } else { sys.guest.biosprot },
+            _ => 0u32,
+        }
+    }
+}
+
+pub fn memctl_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    let reg: u32 = addr & 0xFFFu32
+    if num == ARM9 { memctl_write9(mut sys, mut ar, width, reg, val) } else { memctl_write7(mut sys, mut ar, width, reg, val) }
+}
+
+fn memctl_write9(mut sys: Sys, mut ar: Arena, width: u32, reg: u32, val: u32) {
+    match reg {
+        0x204u32 => if width == 16u32 { set_exmemcnt9(mut sys, mut ar, val) },
+        0x247u32 => if width == 8u32 { map_swram(mut sys, val) },
+        // POSTFLG bit 0 stays set once set
+        0x300u32 => if width != 32u32 {
+            sys.guest.memctl.postflg9 = (val | (sys.guest.memctl.postflg9 & 1u32)) & 3u32
+        },
+        0x304u32 => if width != 8u32 {
+            sys.guest.memctl.powcnt1 = val & 0x820Fu32
+            lcd_power(mut sys, mut ar, sys.guest.memctl.powcnt1)
+        },
+        _ => {},
+    }
+}
+
+fn memctl_write7(mut sys: Sys, mut ar: Arena, width: u32, reg: u32, val: u32) {
+    match reg {
+        0x204u32 => if width == 16u32 { set_exmemcnt7(mut sys, mut ar, val) },
+        0x206u32 => if width == 16u32 && (sys.guest.powcnt2 & 2u32) != 0u32 {
+            let v: u32 = val & 0xFFFFu32
+            if v != sys.guest.wifiwaitcnt {
+                sys.guest.wifiwaitcnt = v
+                update_wifi_timings(mut sys, mut ar)
+            }
+        },
+        // POSTFLG and HALTCNT: only code in the BIOS may write POSTFLG
+        0x300u32 => if width != 32u32 && sys.guest.lines[1u64].pc < 0x4000u32 {
+            if (sys.guest.memctl.postflg7 & 1u32) == 0u32 { sys.guest.memctl.postflg7 = val & 1u32 }
+        },
+        0x301u32 => if width == 8u32 {
+            match val & 0xC0u32 {
+                0x40u32 => stop_run(mut sys, ERROR_GBA_MODE),
+                0x80u32 => halt(mut sys, ARM7, 1u32),
+                0xC0u32 => enter_sleep(mut sys),
+                _ => {},
+            }
+        },
+        0x304u32 => if width != 8u32 {
+            let change: u32 = sys.guest.powcnt2 ^ (val & 0xFFFFu32)
+            sys.guest.powcnt2 = val & 3u32
+            spu_power(mut sys, mut ar, val & 1u32)
+            wifi_power(mut sys, mut ar, val & 2u32)
+            if (change & 2u32) != 0u32 { update_wifi_timings(mut sys, mut ar) }
+        },
+        0x308u32 => if width != 8u32 && sys.guest.biosprot == 0u32 { sys.guest.biosprot = val & 0xFFFEu32 },
+        _ => {},
+    }
+}
+
+/// `SetExMemCnt` for the ARM9's register, whose upper bits the ARM7's mirrors.
+fn set_exmemcnt9(mut sys: Sys, mut ar: Arena, val: u32) {
+    let old: u32 = sys.guest.exmemcnt0
+    let new: u32 = (old & 0x6000u32) | (val & 0x88FFu32)
+    sys.guest.exmemcnt0 = new
+    sys.guest.exmemcnt1 = (new & 0xFF80u32) | (sys.guest.exmemcnt1 & 0x7Fu32)
+    if ((old ^ new) & 0xFFu32) != 0u32 { set_gba_timings(mut sys, mut ar) }
+    if ((old ^ new) & 0x800u32) != 0u32 { cart_select(mut sys, mut ar, (new >> 11u32) & 1u32) }
+}
+
+fn set_exmemcnt7(mut sys: Sys, mut ar: Arena, val: u32) {
+    let old: u32 = sys.guest.exmemcnt1
+    sys.guest.exmemcnt1 = (old & 0xFF80u32) | (val & 0x7Fu32)
+    if ((old ^ sys.guest.exmemcnt1) & 0xFFu32) != 0u32 { set_gba_timings(mut sys, mut ar) }
+}

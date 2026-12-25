@@ -2,7 +2,8 @@
 // Load order and its quirks follow melonDS (NDS.cpp, ARM.cpp, CP15.cpp).
 // Copyright 2016-2026 melonDS team.
 
-/// Loads what the CPUs and their memories need from a melonDS savestate, version 14.
+/// Loads what the CPUs, their memories, the main loop and the LCD need from a melonDS
+/// savestate, version 14.
 namespace nds;
 
 const MAGIC: u32 = 0x4E4C_454D      // "MELN"
@@ -12,6 +13,8 @@ const VERSION: u32 = 14
 const NDSG_LEN: u64 = 0x101_833B
 const ARM_LEN: u64 = 172
 const CP15_LEN: u64 = 0xC040
+const GPUG_LEN: u64 = 572
+const GP2A_LEN: u64 = 4
 
 pub enum LoadError {
     NotAState,
@@ -88,6 +91,55 @@ fn load_cpu(mut c: Cpu, mut sys: Sys, d: [u8], at: u64) {
     c.exc_base = get32(d, at + 168u64)
 }
 
+/// The interrupt controllers, the timers, the event list and the loop's clocks.
+fn load_console(d: [u8], mut sys: Sys, nds: u64) {
+    for n in 0u64..2u64 {
+        sys.guest.irq.ime[n] = get32(d, nds + 0x101_800Au64 + n * 4u64)
+        sys.guest.irq.ie[n] = get32(d, nds + 0x101_8012u64 + n * 4u64)
+        sys.guest.irq.flags[n] = get32(d, nds + 0x101_801Au64 + n * 4u64)
+        sys.guest.timers.check[n] = d[nds + 0x101_813Au64 + n].to_u32()
+        sys.guest.timers.ts[n] = std.bytes.load_u64_le(d, nds + 0x101_813Cu64 + n * 8u64)
+    }
+    sys.guest.memctl.postflg9 = d[nds + 0x101_802Au64].to_u32()
+    sys.guest.memctl.postflg7 = d[nds + 0x101_802Bu64].to_u32()
+    sys.guest.memctl.powcnt1 = get16(d, nds + 0x101_802Cu64)
+    sys.guest.conductor.cpu_stop = get32(d, nds + 0x101_80D6u64)
+    for i in 0u64..8u64 {
+        let at: u64 = nds + 0x101_80DAu64 + i * 12u64
+        sys.guest.timers.reload[i] = get16(d, at)
+        sys.guest.timers.cnt[i] = get16(d, at + 2u64)
+        sys.guest.timers.counter[i] = get32(d, at + 4u64)
+        sys.guest.timers.shift[i] = get32(d, at + 8u64)
+    }
+    for i in 0u64..12u64 {
+        let at: u64 = nds + 0x101_815Cu64 + i * 16u64
+        sys.guest.events.list[i] = Event { time: std.bytes.load_u64_le(d, at), func: get32(d, at + 8u64), param: get32(d, at + 12u64) }
+    }
+    // the ids past the DS's are the DSi's
+    sys.guest.events.mask = get32(d, nds + 0x101_82ECu64) & ((1u32 << EVENTS) - 1u32)
+    sys.guest.lines[0u64].ts = std.bytes.load_u64_le(d, nds + 0x101_82F0u64)
+    sys.guest.lines[0u64].target = std.bytes.load_u64_le(d, nds + 0x101_82F8u64)
+    sys.guest.lines[1u64].ts = std.bytes.load_u64_le(d, nds + 0x101_8300u64)
+    sys.guest.lines[1u64].target = std.bytes.load_u64_le(d, nds + 0x101_8308u64)
+    sys.guest.events.now = std.bytes.load_u64_le(d, nds + 0x101_8310u64)
+    sys.guest.conductor.frames = get32(d, nds + 0x101_8328u64)
+}
+
+/// `GPU::DoSavestate` up to the capture unit, and engine A's DISPCNT.
+fn load_lcd(d: [u8], mut sys: Sys, gpu: u64, engine_a: u64) {
+    sys.guest.lcd.vcount = get16(d, gpu + 2u64)
+    sys.guest.lcd.vcount_written = d[gpu + 4u64] != 0u8
+    sys.guest.lcd.next_vcount = get16(d, gpu + 5u64)
+    sys.guest.lcd.total_scanlines = get16(d, gpu + 7u64)
+    for n in 0u64..2u64 {
+        sys.guest.lcd.stat[n] = get16(d, gpu + 9u64 + n * 2u64)
+        sys.guest.lcd.vmatch[n] = get16(d, gpu + 13u64 + n * 2u64)
+    }
+    sys.guest.lcd.capture_cnt = get32(d, gpu + 567u64)
+    sys.guest.lcd.capture_enable = d[gpu + 571u64] != 0u8
+    sys.guest.lcd.disp_cnt = get32(d, engine_a)
+}
+
 /// Replaces the guest state with the one in `d`. The BIOS images are already in the arena.
 /// Nothing changes when the result is an error.
 pub fn load_state(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<LoadError> {
@@ -102,6 +154,10 @@ pub fn load_state(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
     if cp15 == 0u64 { return Option.Some(LoadError.Section { tag: "CP15", len: CP15_LEN }) }
     let arm7: u64 = section(d, 0x374D_5241u32, ARM_LEN)
     if arm7 == 0u64 { return Option.Some(LoadError.Section { tag: "ARM7", len: ARM_LEN }) }
+    let gpu: u64 = section(d, 0x4755_5047u32, GPUG_LEN)
+    if gpu == 0u64 { return Option.Some(LoadError.Section { tag: "GPUG", len: GPUG_LEN }) }
+    let engine_a: u64 = section(d, 0x4132_5047u32, GP2A_LEN)
+    if engine_a == 0u64 { return Option.Some(LoadError.Section { tag: "GP2A", len: GP2A_LEN }) }
 
     c9 = Cpu {}
     c7 = Cpu { num: ARM7 }
@@ -126,8 +182,8 @@ pub fn load_state(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
     sys.guest.wifiwaitcnt = get16(d, nds + 0x101_8008u64)
     sys.guest.powcnt2 = get16(d, nds + 0x101_802Eu64)
     sys.guest.biosprot = get16(d, nds + 0x101_8030u64)
-    sys.guest.lines[0u64].ts = std.bytes.load_u64_le(d, nds + 0x101_82F0u64)
-    sys.guest.lines[1u64].ts = std.bytes.load_u64_le(d, nds + 0x101_8300u64)
+    load_console(d, mut sys, nds)
+    load_lcd(d, mut sys, gpu, engine_a)
     // loading writes the field first, so MapSharedWRAM sees no change and the mapping stays
     sys.guest.wramcnt = d[nds + 0x101_833Au64].to_u32()
     init_timings(mut sys, mut ar)

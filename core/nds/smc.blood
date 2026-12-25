@@ -101,7 +101,7 @@ pub fn run_smc(path: str, hooked: bool, mut ar: Arena) -> u8 needs { std.sys.Fs,
     let sys: Sys = Sys.new()
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
-    sys.host.log.open_bus = true
+    sys.host.open_bus = true
     sys.host.tracing = true
     fill_memories(mut ar)
     init_timings(mut sys, mut ar)

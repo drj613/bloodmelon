@@ -4,8 +4,8 @@
 /// `run_cpu` runs one CPU's turn: from `lines.ts` to `lines.target`, or until it halts.
 ///
 /// There are two loops for each CPU, from one body. The plain one runs when nothing
-/// watches. The other one, taken while hooks or tracing are on, looks up each instruction
-/// in the hook map and records it before it runs.
+/// watches. The other one, taken while hooks, tracing or `pause_in` are on, looks up each
+/// instruction in the hook map and records it before it runs.
 namespace nds;
 
 /// Why `run_cpu` returned.
@@ -23,7 +23,7 @@ pub fn run_cpu(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> Stop {
     let n: u64 = c.num.to_u64()
     sys.host.hooks[n].stopped = false
     take_lines(mut c, sys)
-    if sys.host.hooks[n].len == 0u32 && !sys.host.tracing {
+    if sys.host.hooks[n].len == 0u32 && sys.host.pause_in == 0u64 && !sys.host.tracing {
         if c.num == ARM9 { run_plain_9(mut c, mut sys, mut ar) } else { run_plain_7(mut c, mut sys, mut ar) }
     } else {
         if c.num == ARM9 { run_watched_9(mut c, mut sys, mut ar) } else { run_watched_7(mut c, mut sys, mut ar) }
@@ -52,6 +52,7 @@ pub fn give_lines(c: Cpu, mut sys: Sys) {
     let n: u64 = c.num.to_u64()
     sys.guest.lines[n].ts = c.ts
     sys.guest.lines[n].halted = c.halted
+    sys.guest.lines[n].pc = c.r[15u64]
 }
 
 fn run_plain_9(mut c: Cpu, mut sys: Sys, mut ar: Arena) { run_loop(ARM9, false, mut c, mut sys, mut ar) }
@@ -65,9 +66,9 @@ fn enter(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     let n: u64 = num.to_u64()
     if c.halted == 2u32 {
         c.halted = 0u32
-    } else if sys.guest.lines[n].wake && (num != ARM9 || sys.guest.lines[n].ime) {
+    } else if halt_interrupted(sys, num) {
         c.halted = 0u32
-        if sys.guest.lines[n].ime { take_irq(num, mut c, mut sys, mut ar) }
+        if (sys.guest.irq.ime[n] & 1u32) != 0u32 { take_irq(num, mut c, mut sys, mut ar) }
     } else {
         c.ts = c.target
         return false

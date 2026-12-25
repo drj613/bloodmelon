@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The address map past RAM and BIOS: which part answers, and the call into it.
+namespace nds;
+
+/// The part at `addr` on the bus of CPU `num` (GBATEK, "DS I/O Map").
+pub fn address_tag(num: u32, addr: u32) -> u32 {
+    let top: u32 = addr >> 24u32
+    if top != 4u32 {
+        return match top {
+            2u32 | 3u32 => TAG_RAM,
+            5u32 | 7u32 => TAG_GPU2D,
+            6u32 => TAG_VRAM,
+            8u32 | 9u32 | 10u32 => TAG_GBA,
+            _ => TAG_OTHER,
+        }
+    }
+    if addr >= 0x0480_0000u32 { return TAG_WIFI }
+    if addr == 0x0410_0000u32 { return TAG_IPC }
+    if addr == 0x0410_0010u32 { return TAG_CART }
+    let at: u32 = addr - 0x0400_0000u32
+    if num == ARM9 && at >= 0x320u32 && at < 0x6A4u32 { return TAG_GX }
+    if num == ARM7 && at >= 0x400u32 && at < 0x520u32 { return TAG_SPU }
+    if at < 0x004u32 { TAG_GPU2D }
+    else if at < 0x008u32 { TAG_LCD }
+    else if at < 0x060u32 { TAG_GPU2D }
+    else if at < 0x064u32 { TAG_GX }
+    else if at < 0x06Cu32 { TAG_LCD }
+    else if at < 0x070u32 { TAG_GPU2D }
+    else if at >= 0x0B0u32 && at < 0x0F0u32 { TAG_DMA }
+    else if at >= 0x100u32 && at < 0x110u32 { TAG_TIMER }
+    else if (at >= 0x130u32 && at < 0x134u32) || at == 0x136u32 || at == 0x137u32 { TAG_KEYS }
+    else if at >= 0x138u32 && at < 0x13Cu32 { TAG_RTC }
+    else if at >= 0x180u32 && at < 0x190u32 { TAG_IPC }
+    else if at >= 0x1A0u32 && at < 0x1C0u32 { TAG_CART }
+    else if at >= 0x1C0u32 && at < 0x1C4u32 { TAG_SPI }
+    else if at >= 0x204u32 && at < 0x208u32 { TAG_MEMCTL }
+    else if at >= 0x208u32 && at < 0x218u32 { TAG_IRQ }
+    else if at >= 0x240u32 && at < 0x247u32 { TAG_VRAM }
+    else if at == 0x247u32 { TAG_MEMCTL }
+    else if at == 0x248u32 || at == 0x249u32 { TAG_VRAM }
+    else if at >= 0x280u32 && at < 0x2C0u32 { TAG_MATH }
+    else if at >= 0x300u32 && at < 0x309u32 { TAG_MEMCTL }
+    else if at >= 0x1000u32 && at < 0x1070u32 { TAG_GPU2D }
+    else { TAG_OTHER }
+}
+
+/// A read of `width` bits by CPU `num` or one of its DMA channels. A part that is not there
+/// reads as 0.
+pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+    if !sys.host.stream.on {
+        return if sys.host.open_bus { 0u32 } else { part_read(mut sys, mut ar, address_tag(num, addr), num, width, addr) }
+    }
+    let tag: u32 = address_tag(num, addr)
+    let value: u32 = tap(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
+    if written(tag) {
+        let own: u32 = part_read(mut sys, mut ar, tag, num, width, addr)
+        check_result(mut sys, value, own)
+        value = own
+    } else {
+        follow(mut sys, mut ar, sys.host.stream.depth)
+    }
+    untap(mut sys)
+    value
+}
+
+pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    if num == ARM9 { lcd_sees_write(mut sys, width, addr, val) }
+    if !sys.host.stream.on {
+        if !sys.host.open_bus { part_write(mut sys, mut ar, address_tag(num, addr), num, width, addr, val) }
+        return
+    }
+    let tag: u32 = address_tag(num, addr)
+    let _: u32 = tap(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
+    if written(tag) {
+        part_write(mut sys, mut ar, tag, num, width, addr, val)
+    } else {
+        follow(mut sys, mut ar, sys.host.stream.depth)
+    }
+    untap(mut sys)
+}
+
+fn part_read(mut sys: Sys, mut ar: Arena, tag: u32, num: u32, width: u32, addr: u32) -> u32 {
+    match tag {
+        TAG_IRQ => irq_read(sys, num, width, addr),
+        TAG_TIMER => timer_read(mut sys, mut ar, num, width, addr),
+        TAG_MEMCTL => memctl_read(sys, num, width, addr),
+        TAG_LCD => lcd_read(sys, num, width, addr),
+        _ => 0u32,
+    }
+}
+
+fn part_write(mut sys: Sys, mut ar: Arena, tag: u32, num: u32, width: u32, addr: u32, val: u32) {
+    match tag {
+        TAG_IRQ => irq_write(mut sys, mut ar, num, width, addr, val),
+        TAG_TIMER => timer_write(mut sys, mut ar, num, width, addr, val),
+        TAG_MEMCTL => memctl_write(mut sys, mut ar, num, width, addr, val),
+        TAG_LCD => lcd_write(mut sys, num, width, addr, val),
+        _ => {},
+    }
+}

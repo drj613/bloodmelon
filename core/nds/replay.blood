@@ -1,89 +1,133 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// Runs the frames of a log: the turns come from it, as there is no scheduler.
+/// Runs frames against a boundary stream (stream.blood) and answers what stops the core.
 namespace nds;
 
-/// What the replay does when a hook stops it: counts, prints and changes the hooks.
+/// What the driver does when a hook stops it: counts, prints and changes the hooks.
 pub struct StopActions {
     print: bool = false,
     /// Nonzero for a CPU: change its hooks at every stop, choosing with this state.
     churn: [u64; 2] = [0u64; 2],
+    /// Nonzero: stop again after a random number of steps, chosen with this state.
+    pause: u64 = 0,
+    paused: u64 = 0,         // stops that `pause` made
 }
 
-/// Runs the turn whose record is at the cursor and takes its end record.
-fn run_turn(mut actions: StopActions, mut c: Cpu, mut sys: Sys, mut ar: Arena) needs { std.sys.Stdio } {
-    let n: u64 = c.num.to_u64()
-    let turn: LogRecord = log_record(sys.host.log)
-    sys.host.log.pos += REC
-    if (turn.flags & 8u32) != 0u32 {
-        sys.guest.lines[n].ts = turn.ts
-    } else if sys.host.log.check && sys.guest.lines[n].ts != turn.ts {
-        diverge(mut sys, c.num, FAIL_TURN_TS, turn.ts, sys.guest.lines[n].ts)
-        return
-    }
-    // between turns a device can only put a running or woken CPU into halt state 2
-    let halted: u32 = sys.guest.lines[n].halted
-    if sys.host.log.check && turn.arg != halted && !(turn.arg == 2u32 && halted == 0u32) {
-        diverge(mut sys, c.num, FAIL_HALT, turn.arg.to_u64(), halted.to_u64())
-        return
-    }
-    sys.guest.lines[n].halted = turn.arg
-    sys.guest.lines[n].irq = turn.flags & 1u32
-    sys.guest.lines[n].wake = (turn.flags & 2u32) != 0u32
-    sys.guest.lines[n].ime = (turn.flags & 4u32) != 0u32
-    sys.guest.lines[n].target = turn.val
-
-    let before: u64 = sys.host.insns[n]
-    loop {
-        match run_cpu(mut c, mut sys, mut ar) {
-            Stop.Hook { pc, ran } => on_stop(mut actions, mut c, mut sys, pc, ran),
-            Stop.TurnEnd => break,
-        }
-    }
-
-    if sys.guest.bad_vector { diverge(mut sys, c.num, FAIL_BAD_VECTOR, 0u64, 0u64) }
-    if sys.host.log.fail != 0u32 { return }
-    if !log_has(sys.host.log) { diverge(mut sys, c.num, FAIL_LOG_END, 0u64, 0u64); return }
-    let end: LogRecord = log_record(sys.host.log)
-    if end.kind != K_END || end.cpu != c.num {
-        diverge(mut sys, c.num, FAIL_KIND, end.kind.to_u64(), K_END.to_u64())
-        return
-    }
-    sys.host.log.pos += REC
-    if sys.host.log.check {
-        if end.ts != sys.guest.lines[n].ts { diverge(mut sys, c.num, FAIL_END_TS, end.ts, sys.guest.lines[n].ts) }
-        let ran_here: u64 = sys.host.insns[n] - before
-        if end.addr.to_u64() != ran_here { diverge(mut sys, c.num, FAIL_END_COUNT, end.addr.to_u64(), ran_here) }
-    }
+/// A stream and how far it has been read: a file, which is open only while it is read, or
+/// standard input when the path is `-`.
+pub struct Feed {
+    path: str,
+    at: u64 = 0,             // of the file, read so far
+    first_frame: u64 = 0,
 }
 
-/// One logged frame. False when it diverged; `sys.host.log.fail` says how.
-pub fn run_frame(mut actions: StopActions, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena, frame: u64) -> bool needs { std.sys.Stdio } {
-    loop {
-        if !log_has(sys.host.log) {
-            diverge(mut sys, ARM9, FAIL_LOG_END, 0u64, 0u64)
-            return false
+/// Reads the start of `path` as the console's stream. Nothing, with a message, when it is
+/// not one.
+pub fn open_stream(path: str, mut sys: Sys) -> Option<Feed> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let feed: Feed = Feed { path: path.clone() }
+    sys.host.stream.on = true
+    sys.host.stream.eof = false
+    refill(mut feed, mut sys)?
+    let Option.Some((first, length)) = stream_header(sys.host.stream.buf.view_of()) else {
+        std.sys.Stdio.eprintln("nds: $path is not a boundary stream of tools/refcore")
+        return Option.None
+    }
+    sys.host.stream.pos = length
+    feed.first_frame = first
+    Option.Some(feed)
+}
+
+/// Keeps `LOW_RECORDS` records or the rest of the file in the buffer.
+pub fn refill(mut feed: Feed, mut sys: Sys) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if sys.host.stream.eof || sys.host.stream.buf.len() - sys.host.stream.pos >= LOW_RECORDS * RECORD { return }
+    sys.host.stream.buf.consume(sys.host.stream.pos)
+    sys.host.stream.pos = 0u64
+    let want: u64 = BUFFER_RECORDS * RECORD - sys.host.stream.buf.len()
+    if feed.path == "-" {
+        // a pipe gives what it has: read until there is enough or the writer has closed it
+        let had: u64 = sys.host.stream.buf.len()
+        while !sys.host.stream.eof && sys.host.stream.buf.len() - had < want {
+            if std.sys.Stdio.read_in(mut sys.host.stream.buf)? == 0u64 { sys.host.stream.eof = true }
         }
-        let r: LogRecord = log_record(sys.host.log)
-        if r.kind == K_FRAME {
-            sys.host.log.pos += REC
-            if r.addr.to_u64() != (frame & 0xFFFF_FFFFu64) {
-                diverge(mut sys, ARM9, FAIL_FRAME, r.addr.to_u64(), frame)
+        return
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(feed.path.clone(), std.sys.OpenHow.Read)?
+    let got: u64 = {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_at(fd, feed.at, want, mut sys.host.stream.buf)?
+    }
+    std.sys.Fs.close(move fd)?
+    feed.at += got
+    if got < want { sys.host.stream.eof = true }
+}
+
+fn next_pause(mut actions: StopActions, mut sys: Sys) {
+    if actions.pause == 0u64 { return }
+    actions.pause = actions.pause.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    let r: u64 = actions.pause >> 32u64
+    // mostly short runs, some of a whole frame
+    sys.host.pause_in = 1u64 + (r >> 8u64) % (1u64 << (r % 22u64))
+}
+
+/// Runs to the end of frame `frame`. False when the core and the stream part or the console
+/// cannot go on; a message says why.
+pub fn run_frame(mut actions: StopActions, mut feed: Feed, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena, frame: u64) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    sys.host.stream.frame = frame
+    refill(mut feed, mut sys)?
+    follow_host(mut sys, mut ar)
+    next_pause(mut actions, mut sys)
+    loop {
+        match run(mut c9, mut c7, mut sys, mut ar) {
+            Stopped.Frame { lines } => {
+                let now: u64 = sys.guest.events.now
+                note(mut sys, K_FRAME, TAG_HOST, frame.to_u32(), 0u32, now.to_u32(), (now >> 32u64).to_u32())
+                break
+            },
+            Stopped.Hook { num, pc, ran } => {
+                if num == ARM9 { on_stop(mut actions, mut c9, mut sys, pc, ran) } else { on_stop(mut actions, mut c7, mut sys, pc, ran) }
+            },
+            Stopped.Paused => {
+                refill(mut feed, mut sys)?
+                if actions.pause != 0u64 && sys.host.pause_in == 0u64 { actions.paused += 1u64 }
+                if sys.host.pause_in == 0u64 { next_pause(mut actions, mut sys) }
+            },
+            Stopped.Target => break,
+            Stopped.Error { why } => {
+                report_error(sys, why, frame)
                 return false
-            }
-            return true
+            },
         }
-        if r.kind == K_RAMW {
-            log_ram_write(mut sys, mut ar, ARM9)
-        } else if r.kind == K_TURN && r.cpu == ARM9 {
-            run_turn(mut actions, mut c9, mut sys, mut ar)
-        } else if r.kind == K_TURN && r.cpu == ARM7 {
-            run_turn(mut actions, mut c7, mut sys, mut ar)
-        } else {
-            diverge(mut sys, ARM9, FAIL_KIND, r.kind.to_u64(), K_TURN.to_u64())
-        }
-        maybe_rederive(mut c9, mut sys, mut ar)
-        if sys.host.log.fail != 0u32 { return false }
+    }
+    sys.host.pause_in = 0u64
+    if sys.host.stream.fail != 0u32 {
+        report_error(sys, ERROR_STREAM, frame)
+        return false
+    }
+    true
+}
+
+/// Follows the whole stream without the main loop: every call in it is made as recorded,
+/// with its clocks (the streams of `refcore quirks`).
+pub fn follow_all(mut feed: Feed, mut sys: Sys, mut ar: Arena) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    sys.host.stream.harness = true
+    while sys.host.stream.fail == 0u32 {
+        refill(mut feed, mut sys)?
+        if !follow_one(mut sys, mut ar) { break }
+    }
+    if sys.host.stream.fail != 0u32 {
+        report_error(sys, ERROR_STREAM, sys.host.stream.frame)
+        return false
+    }
+    true
+}
+
+fn report_error(sys: Sys, why: u32, frame: u64) needs { std.sys.Stdio } {
+    if why == ERROR_STREAM {
+        std.sys.Stdio.eprintln("nds: ${stream_failure(sys.host.stream)}")
+    } else if why == ERROR_GBA_MODE {
+        std.sys.Stdio.eprintln("nds: frame $frame: the program asked for GBA mode, which is not supported")
+    } else {
+        std.sys.Stdio.eprintln("nds: frame $frame: the ARM9 took an exception whose vector it may not execute")
     }
 }
 

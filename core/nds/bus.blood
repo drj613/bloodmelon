@@ -29,6 +29,7 @@ pub fn load(ram: [u8], at: u64, size: u32) -> u32 {
 fn hand_over(num: u32, c: Cpu, mut sys: Sys) {
     sys.guest.lines[num.to_u64()].ts = c.ts
     sys.guest.lines[num.to_u64()].halted = c.halted
+    sys.guest.lines[num.to_u64()].pc = c.r[15u64]
 }
 
 /// The lines after an access. An instruction that leaves the CPU halted or interrupted is
@@ -180,6 +181,7 @@ pub fn bus7_read32(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 { 
 
 /// `MapSharedWRAM`. Like the reference, it does nothing when the value is unchanged.
 pub fn map_swram(mut sys: Sys, val: u32) {
+    note(mut sys, K_MAP_WRAM, TAG_MEMCTL, val, 0u32, 0u32, 0u32)
     if val == sys.guest.wramcnt { return }
     tlb_flush(mut sys)
     sys.guest.wramcnt = val

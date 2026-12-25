@@ -41,20 +41,22 @@ fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
     Call.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
 }
 
-const USAGE: str = "usage: nds replay STATE LOG FRAMES BIOSDIR [OPTION...]
-       nds bench  STATE LOG FRAMES BIOSDIR [OPTION...]
+const USAGE: str = "usage: nds replay STATE STREAM FRAMES BIOSDIR [OPTION...]
+       nds bench  STATE STREAM FRAMES BIOSDIR
+       nds follow STATE STREAM BIOSDIR
        nds vectors FILE
        nds smc FILE
        nds hooksmc FILE
        nds tlbtest SEED OPS
        nds putest SEED N
-options:
-  --no-check       replay the log without comparing each access with it
-  --no-trace       replay without the instruction trace; its columns then count nothing
+A STREAM of - is read from standard input.
+options of replay:
+  --no-trace       run without the instruction trace; its columns then count nothing
   --hooks FILE     hook the addresses in FILE, lines of `x CPU HEXADDR`
   --print-hits     print the registers at every stop on stderr
   --churn SEED     add and remove hooks at every stop
-  --rederive N     rebuild all derived state after about one turn in N"
+  --pause SEED     stop at random places and resume
+  --rederive N     rebuild all derived state after about one slice in N"
 
 /// A decimal argument, or nothing and a message.
 fn number(a: str) -> Option<u64> needs { std.sys.Stdio } {
@@ -88,6 +90,9 @@ fn dispatch(mut ar: Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
         } else if n >= 5u64 && (command == "replay" || command == "bench") {
             let Option.Some(o) = parse_options(args.view_of()) else { return 2u8 }
             if command == "replay" { replay(o, mut ar)? } else { bench(o, mut ar)? }
+        } else if n == 4u64 && command == "follow" {
+            let Option.Some(o) = parse_options(args.view_of()) else { return 2u8 }
+            follow_stream(o, mut ar)?
         } else {
             std.sys.Stdio.eprintln(USAGE)
             2u8

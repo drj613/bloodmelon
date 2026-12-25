@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU.cpp, NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The LCD's timing (`GPU::StartFrame`, `StartScanline`, `StartHBlank`, `FinishFrame`,
+/// `DisplayFIFO`) and its registers: DISPSTAT, VCOUNT and DISPCAPCNT. A frame is 263 lines
+/// of 355 dots of 6 system clocks. Drawing is not here.
+namespace nds;
+
+// what the LCD event does
+const LCD_START_HBLANK: u32 = 0
+const LCD_START_SCANLINE: u32 = 1
+const LCD_FINISH_FRAME: u32 = 2
+
+const DRAWN_CLOCKS: u32 = 1584      // 48 + 256 dots, up to HBlank
+const HBLANK_CLOCKS: u32 = 546
+
+const STAT_VBLANK: u32 = 1
+const STAT_HBLANK: u32 = 2
+const STAT_VMATCH: u32 = 4
+/// DISPSTAT's bits that a write cannot change.
+const STAT_FIXED: u32 = 0x47
+
+pub struct Lcd {
+    total_scanlines: u32 = 0,   // `TotalScanlines`: nonzero ends the frame
+    vcount: u32 = 0,
+    /// A write to VCOUNT takes effect when the next line starts.
+    next_vcount: u32 = 0,
+    vcount_written: bool = false,
+    stat: [u32; 2] = [0u32; 2],     // DISPSTAT of each CPU
+    vmatch: [u32; 2] = [0u32; 2],   // the line each asks for
+    capture_cnt: u32 = 0,           // DISPCAPCNT
+    capture_enable: bool = false,   // a capture runs in this frame
+    run_fifo: bool = false,         // the display FIFO is fed in this frame
+    /// Engine A's DISPCNT, a register of the 2D engine; the display mode is read here.
+    disp_cnt: u32 = 0,
+}
+
+/// The line starts: flags, DMA, the VBlank at line 192 and the line match.
+pub fn start_frame(mut sys: Sys, mut ar: Arena) {
+    let _: u32 = tap(mut sys, K_START_FRAME, TAG_LCD, 0u32, 0u32, 0u32, 0u32, 0u32)
+    // the FIFO is fed only for a display or capture that reads it, or a DMA that writes it
+    let cnt: u32 = sys.guest.lcd.capture_cnt
+    let shows: bool = ((sys.guest.lcd.disp_cnt >> 16u32) & 3u32) == 3u32
+        || ((cnt & (1u32 << 25u32)) != 0u32 && ((cnt >> 29u32) & 3u32) != 0u32)
+    sys.guest.lcd.run_fifo = shows || dmas_in_mode(mut sys, mut ar, ARM9, 4u32)
+    sys.guest.lcd.total_scanlines = 0u32
+    start_scanline(mut sys, mut ar, 0u32)
+    untap(mut sys)
+}
+
+/// A frame that sleep mode skipped.
+pub fn blank_frame(mut sys: Sys) {
+    note(mut sys, K_BLANK_FRAME, TAG_LCD, 0u32, 0u32, 0u32, 0u32)
+    sys.guest.lcd.total_scanlines = 263u32
+}
+
+/// `Restart3DFrame`, on waking from sleep: only the renderer has work.
+pub fn restart_3d(mut sys: Sys) {
+    note(mut sys, K_RESTART_3D, TAG_LCD, 0u32, 0u32, 0u32, 0u32)
+}
+
+/// `SetPowerCnt`: POWCNT1 powers the 3D engine's two halves.
+pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {
+    let _: u32 = tap(mut sys, K_LCD_POWER, TAG_LCD, val, 0u32, 0u32, 0u32, 0u32)
+    gx_enable(mut sys, mut ar, (val >> 3u32) & 1u32, (val >> 2u32) & 1u32)
+    untap(mut sys)
+}
+
+/// The LCD's two events, `EVENT_LCD` and `EVENT_DISPLAY_FIFO`.
+pub fn lcd_event(mut sys: Sys, mut ar: Arena, id: u32, func: u32, param: u32) {
+    if id == EVENT_DISPLAY_FIFO {
+        display_fifo(mut sys, mut ar, param)
+    } else if func == LCD_START_HBLANK {
+        start_hblank(mut sys, mut ar, param)
+    } else if func == LCD_START_SCANLINE {
+        start_scanline(mut sys, mut ar, param)
+    } else if func == LCD_FINISH_FRAME {
+        sys.guest.lcd.total_scanlines = param
+    }
+}
+
+@overflow(wrap)
+fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
+    sys.guest.lcd.stat[0u64] &= ~STAT_HBLANK
+    sys.guest.lcd.stat[1u64] &= ~STAT_HBLANK
+    let v: u32 = if line == 0u32 { 0u32 } else { (sys.guest.lcd.vcount + 1u32) & 0x1FFu32 }
+    sys.guest.lcd.vcount = v
+
+    if v >= 2u32 && v < 194u32 {
+        check_dmas(mut sys, mut ar, ARM9, 3u32)
+    } else if v == 194u32 {
+        stop_dmas(mut sys, mut ar, ARM9, 3u32)
+    }
+    if v < 192u32 && sys.guest.lcd.run_fifo { schedule_event(mut sys, EVENT_DISPLAY_FIFO, false, 32u32, 0u32, 0u32) }
+
+    if v == 0u32 {
+        if (sys.guest.lcd.capture_cnt & 0x8000_0000u32) != 0u32 { sys.guest.lcd.capture_enable = true }
+    } else if v == 192u32 {
+        set_stat_irq(mut sys, mut ar, ARM9, STAT_VBLANK)
+        set_stat_irq(mut sys, mut ar, ARM7, STAT_VBLANK)
+        sys.guest.lcd.stat[0u64] |= STAT_VBLANK
+        sys.guest.lcd.stat[1u64] |= STAT_VBLANK
+        stop_dmas(mut sys, mut ar, ARM9, 4u32)
+        check_dmas(mut sys, mut ar, ARM9, 1u32)
+        check_dmas(mut sys, mut ar, ARM7, 0x11u32)
+        gx_vblank(mut sys, mut ar)
+        if sys.guest.lcd.capture_enable {
+            sys.guest.lcd.capture_cnt &= 0x7FFF_FFFFu32
+            sys.guest.lcd.capture_enable = false
+        }
+    } else if v == 262u32 {
+        sys.guest.lcd.stat[0u64] &= ~STAT_VBLANK
+        sys.guest.lcd.stat[1u64] &= ~STAT_VBLANK
+    }
+
+    if sys.guest.lcd.vcount_written {
+        sys.guest.lcd.vcount = sys.guest.lcd.next_vcount
+        sys.guest.lcd.vcount_written = false
+    }
+    for num in 0u32..2u32 {
+        let n: u64 = num.to_u64()
+        if sys.guest.lcd.vcount == sys.guest.lcd.vmatch[n] {
+            set_stat_irq(mut sys, mut ar, num, STAT_VMATCH)
+        } else {
+            sys.guest.lcd.stat[n] &= ~STAT_VMATCH
+        }
+    }
+    schedule_event(mut sys, EVENT_LCD, true, DRAWN_CLOCKS, LCD_START_HBLANK, line)
+}
+
+@overflow(wrap)
+fn start_hblank(mut sys: Sys, mut ar: Arena, line: u32) {
+    sys.guest.lcd.stat[0u64] |= STAT_HBLANK
+    sys.guest.lcd.stat[1u64] |= STAT_HBLANK
+    if sys.guest.lcd.vcount < 192u32 { check_dmas(mut sys, mut ar, ARM9, 2u32) }
+    // unlike the other two, the HBlank interrupt is raised on every line
+    for num in 0u32..2u32 {
+        if (sys.guest.lcd.stat[num.to_u64()] & 0x10u32) != 0u32 { set_irq(mut sys, mut ar, num, 1u32) }
+    }
+    let last: bool = sys.guest.lcd.vcount == 262u32 || sys.guest.lcd.vcount == 511u32
+    let next: u32 = if last { LCD_FINISH_FRAME } else { LCD_START_SCANLINE }
+    schedule_event(mut sys, EVENT_LCD, true, HBLANK_CLOCKS, next, line + 1u32)
+}
+
+/// `SetDispStatIRQ`: the flag raises its interrupt only when it was clear. The flag's bit
+/// number is the interrupt's.
+fn set_stat_irq(mut sys: Sys, mut ar: Arena, num: u32, flag: u32) {
+    let n: u64 = num.to_u64()
+    let stat: u32 = sys.guest.lcd.stat[n]
+    if (stat & flag) != 0u32 { return }
+    sys.guest.lcd.stat[n] = stat | flag
+    if (stat & (flag << 3u32)) != 0u32 {
+        set_irq(mut sys, mut ar, num, if flag == STAT_VBLANK { 0u32 } else { 2u32 })
+    }
+}
+
+/// `DisplayFIFO` for dot `x`: its DMA moves the next 8 pixels in.
+fn display_fifo(mut sys: Sys, mut ar: Arena, x: u32) {
+    if x < 256u32 {
+        check_dmas(mut sys, mut ar, ARM9, 4u32)
+        schedule_event(mut sys, EVENT_DISPLAY_FIFO, true, 6u32 * 8u32, 0u32, x + 8u32)
+    }
+}
+
+fn set_stat(mut sys: Sys, num: u32, val: u32, mask: u32) {
+    let n: u64 = num.to_u64()
+    let stat: u32 = (sys.guest.lcd.stat[n] & ((~mask | STAT_FIXED) & 0xFFFFu32)) | (val & mask & ~STAT_FIXED)
+    sys.guest.lcd.stat[n] = stat
+    sys.guest.lcd.vmatch[n] = (stat >> 8u32) | ((stat & 0x80u32) << 1u32)
+}
+
+fn set_vcount(mut sys: Sys, val: u32, mask: u32) {
+    sys.guest.lcd.next_vcount = (sys.guest.lcd.next_vcount & (~mask & 0xFFFFu32)) | (val & mask & 0x1FFu32)
+    sys.guest.lcd.vcount_written = true
+}
+
+/// Reads of 0x04000004..0x04000007 and, for the ARM9, 0x04000064..0x0400006B.
+pub fn lcd_read(sys: Sys, num: u32, width: u32, addr: u32) -> u32 {
+    let shift: u32 = (addr & 3u32) * 8u32
+    let word: u32 = if (addr & 0xFCu32) == 0x04u32 {
+        sys.guest.lcd.stat[num.to_u64()] | (sys.guest.lcd.vcount << 16u32)
+    } else if (addr & 0xFCu32) == 0x64u32 && num == ARM9 {
+        sys.guest.lcd.capture_cnt
+    } else {
+        0u32
+    }
+    (word >> shift) & (0xFFFF_FFFFu32 >> (32u32 - width))
+}
+
+pub fn lcd_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
+    let shift: u32 = (addr & 3u32) * 8u32
+    let mask: u32 = (0xFFFF_FFFFu32 >> (32u32 - width)) << shift
+    let bits: u32 = (val << shift) & mask
+    if (addr & 0xFCu32) == 0x04u32 {
+        if (mask & 0xFFFFu32) != 0u32 { set_stat(mut sys, num, bits & 0xFFFFu32, mask & 0xFFFFu32) }
+        if (mask >> 16u32) != 0u32 { set_vcount(mut sys, bits >> 16u32, mask >> 16u32) }
+    } else if (addr & 0xFCu32) == 0x64u32 && num == ARM9 {
+        sys.guest.lcd.capture_cnt = (sys.guest.lcd.capture_cnt & ~mask) | (bits & 0xEF3F_1F1Fu32)
+    }
+    // the rest is the display FIFO, which only drawing reads
+}
+
+/// A write by the ARM9 or its DMA to engine A's DISPCNT.
+pub fn lcd_sees_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+    if (addr & 0xFFFF_FFFCu32) != 0x0400_0000u32 { return }
+    let shift: u32 = (addr & 3u32) * 8u32
+    let mask: u32 = (0xFFFF_FFFFu32 >> (32u32 - width)) << shift
+    sys.guest.lcd.disp_cnt = (sys.guest.lcd.disp_cnt & ~mask) | ((val << shift) & mask)
+}

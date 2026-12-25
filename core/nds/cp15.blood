@@ -109,7 +109,12 @@ pub fn cp15_write(mut c: Cpu, mut sys: Sys, mut ar: Arena, id: u32, value: u32) 
             sys.guest.cp15.pu_region[((id >> 4u32) & 7u32).to_u64()] = val
             update_pu_regions(mut sys, mut ar, true)
         },
-        0x704u32 | 0x782u32 => { c.halted = 1u32; kick(mut c) },
+        0x704u32 | 0x782u32 => {
+            hand_over(ARM9, c, mut sys)
+            halt(mut sys, ARM9, 1u32)
+            c.halted = sys.guest.lines[0u64].halted
+            kick(mut c)
+        },
         0x910u32 => {
             sys.guest.cp15.dtcm_setting = val & 0xFFFF_F03Eu32
             update_dtcm(mut sys)

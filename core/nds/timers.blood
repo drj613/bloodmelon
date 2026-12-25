@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The eight timers: 0 to 3 are the ARM9's, 4 to 7 the ARM7's. They count system clocks
+/// and are brought up to date after each turn of their CPU and before an access.
+namespace nds;
+
+const CNT_CASCADE: u32 = 0x04
+const CNT_IRQ: u32 = 0x40
+const CNT_ENABLE: u32 = 0x80
+
+pub struct Timers {
+    reload: [u32; 8] = [0u32; 8],
+    cnt: [u32; 8] = [0u32; 8],
+    /// The count in bits 10 to 25; the bits below are the prescaler's.
+    counter: [u32; 8] = [0u32; 8],
+    shift: [u32; 8] = [0u32; 8],   // `CycleShift`
+    /// The enabled timers of each CPU that count clocks and not the timer below.
+    check: [u32; 2] = [0u32; 2],
+    ts: [u64; 2] = [0u64; 2],      // the time each CPU's timers have reached
+}
+
+/// `RunTimers`: the timers of CPU `num` up to that CPU's time.
+@overflow(wrap)
+pub fn run_timers(mut sys: Sys, mut ar: Arena, num: u32) {
+    let n: u64 = num.to_u64()
+    let now: u64 = if num == ARM9 { sys.guest.lines[0u64].ts >> 1u64 } else { sys.guest.lines[1u64].ts }
+    let cycles: u32 = (now - sys.guest.timers.ts[n]).to_u32()
+    let mask: u32 = sys.guest.timers.check[n]
+    let _: u32 = tap(mut sys, K_TIMERS, TAG_TIMER, num, mask, cycles, 0u32, 0u32)
+    for i in 0u32..4u32 {
+        if (mask >> i) & 1u32 != 0u32 { run_timer(mut sys, mut ar, (num << 2u32) + i, cycles) }
+    }
+    // the count of clocks is signed: a clock behind the timers moves them back
+    sys.guest.timers.ts[n] += cycles.to_i32().to_i64().to_u64()
+    untap(mut sys)
+}
+
+@overflow(wrap)
+fn run_timer(mut sys: Sys, mut ar: Arena, id: u32, cycles: u32) {
+    let n: u64 = id.to_u64()
+    sys.guest.timers.counter[n] += cycles << sys.guest.timers.shift[n]
+    while (sys.guest.timers.counter[n] >> 26u32) != 0u32 {
+        sys.guest.timers.counter[n] -= 1u32 << 26u32
+        overflow_timer(mut sys, mut ar, id)
+    }
+}
+
+/// `HandleTimerOverflow`: reload, raise the interrupt, and count the cascaded timers above.
+@cold
+@overflow(wrap)
+fn overflow_timer(mut sys: Sys, mut ar: Arena, id: u32) {
+    let n: u64 = id.to_u64()
+    note(mut sys, K_TIMER_OVERFLOW, TAG_TIMER, id, sys.guest.timers.counter[n] >> sys.guest.timers.shift[n], 0u32, 0u32)
+    sys.guest.timers.counter[n] += sys.guest.timers.reload[n] << 10u32
+    let num: u32 = id >> 2u32
+    if (sys.guest.timers.cnt[n] & CNT_IRQ) != 0u32 { set_irq(mut sys, mut ar, num, IRQ_TIMER0 + (id & 3u32)) }
+    let tid: u32 = id
+    while (tid & 3u32) != 3u32 {
+        tid += 1u32
+        let t: u64 = tid.to_u64()
+        if (sys.guest.timers.cnt[t] & (CNT_ENABLE | CNT_CASCADE)) != (CNT_ENABLE | CNT_CASCADE) { break }
+        sys.guest.timers.counter[t] += 1u32 << 10u32
+        if (sys.guest.timers.counter[t] >> 26u32) == 0u32 { break }
+        sys.guest.timers.counter[t] = sys.guest.timers.reload[t] << 10u32
+        if (sys.guest.timers.cnt[t] & CNT_IRQ) != 0u32 { set_irq(mut sys, mut ar, num, IRQ_TIMER0 + (tid & 3u32)) }
+    }
+}
+
+/// `TimerStart`: a write of a control register.
+fn set_timer_control(mut sys: Sys, mut ar: Arena, id: u32, val: u32) {
+    let n: u64 = id.to_u64()
+    let was: u32 = sys.guest.timers.cnt[n] & CNT_ENABLE
+    run_timers(mut sys, mut ar, id >> 2u32)
+    sys.guest.timers.cnt[n] = val
+    sys.guest.timers.shift[n] = match val & 3u32 { 0u32 => 10u32, 1u32 => 4u32, 2u32 => 2u32, _ => 0u32 }
+    if was == 0u32 && (val & CNT_ENABLE) != 0u32 { sys.guest.timers.counter[n] = sys.guest.timers.reload[n] << 10u32 }
+    let bit: u32 = 1u32 << (id & 3u32)
+    let num: u64 = (id >> 2u32).to_u64()
+    if (val & (CNT_ENABLE | CNT_CASCADE)) == CNT_ENABLE { sys.guest.timers.check[num] |= bit } else { sys.guest.timers.check[num] &= ~bit }
+}
+
+fn timer_count(mut sys: Sys, mut ar: Arena, id: u32) -> u32 {
+    run_timers(mut sys, mut ar, id >> 2u32)
+    (sys.guest.timers.counter[id.to_u64()] >> 10u32) & 0xFFFFu32
+}
+
+/// Reads of 0x04000100..0x0400010F. There are no 8-bit reads.
+pub fn timer_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+    let id: u32 = (num << 2u32) + ((addr >> 2u32) & 3u32)
+    let n: u64 = id.to_u64()
+    if width == 32u32 {
+        if (addr & 3u32) != 0u32 { return 0u32 }
+        timer_count(mut sys, mut ar, id) | (sys.guest.timers.cnt[n] << 16u32)
+    } else if width == 16u32 {
+        if (addr & 3u32) == 0u32 { timer_count(mut sys, mut ar, id) } else { sys.guest.timers.cnt[n] }
+    } else {
+        0u32
+    }
+}
+
+/// Writes of 0x04000100..0x0400010F. There are no 8-bit writes.
+pub fn timer_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    let id: u32 = (num << 2u32) + ((addr >> 2u32) & 3u32)
+    let n: u64 = id.to_u64()
+    if width == 32u32 {
+        if (addr & 3u32) != 0u32 { return }
+        sys.guest.timers.reload[n] = val & 0xFFFFu32
+        set_timer_control(mut sys, mut ar, id, val >> 16u32)
+    } else if width == 16u32 {
+        if (addr & 3u32) == 0u32 {
+            sys.guest.timers.reload[n] = val & 0xFFFFu32
+        } else {
+            set_timer_control(mut sys, mut ar, id, val & 0xFFFFu32)
+        }
+    }
+}

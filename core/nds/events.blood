@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The event list and its passes. Times are system clocks (ARM7 clocks).
+namespace nds;
+
+pub const EVENT_LCD: u32 = 0
+pub const EVENT_SPU: u32 = 1
+pub const EVENT_WIFI: u32 = 2
+pub const EVENT_RTC: u32 = 3
+pub const EVENT_DISPLAY_FIFO: u32 = 4
+pub const EVENT_SPI: u32 = 9
+pub const EVENT_DIV: u32 = 10
+pub const EVENT_SQRT: u32 = 11
+/// The DS's events. The ids above them are the DSi's.
+pub const EVENTS: u32 = 12
+
+/// The part that owns each event, by id.
+const EVENT_TAGS: [u32; 12] = [
+    TAG_LCD, TAG_SPU, TAG_WIFI, TAG_RTC, TAG_LCD, TAG_CART, TAG_CART, TAG_CART, TAG_CART, TAG_SPI, TAG_MATH, TAG_MATH,
+]
+
+@derive(Copy)
+pub struct Event {
+    time: u64 = 0,
+    func: u32 = 0,
+    param: u32 = 0,
+}
+
+pub struct Events {
+    now: u64 = 0,                         // `SysTimestamp`
+    mask: u32 = 0,                        // the events that are scheduled
+    list: [Event; 12] = [Event {}; 12],
+}
+
+/// `ScheduleEvent`. A scheduled event keeps its time and parameter. A periodic one counts
+/// from its own last time, a one-shot one from the clock of the CPU that is running.
+@overflow(wrap)
+pub fn schedule_event(mut sys: Sys, id: u32, periodic: bool, delay: u32, func: u32, param: u32) {
+    let n: u64 = id.to_u64()
+    let arm9: bool = sys.guest.conductor.cur_cpu == ARM9
+    let args: u32 = id | (func << 8u32) | (if periodic { 0x1_0000u32 } else { 0u32 })
+    if (sys.guest.events.mask >> id) & 1u32 != 0u32 {
+        note(mut sys, K_SCHEDULE, TAG_SCHED, args | 0x2_0000u32, param, delay, 0u32)
+        return
+    }
+    let from: u64 = if periodic { sys.guest.events.list[n].time }
+        else if arm9 { sys.guest.lines[0u64].ts >> 1u64 }
+        else { sys.guest.lines[1u64].ts }
+    let time: u64 = from + delay.to_i32().to_i64().to_u64()
+    sys.guest.events.list[n] = Event { time: time, func: func, param: param }
+    sys.guest.events.mask |= 1u32 << id
+
+    // `Reschedule`: the CPU that runs stops at the event if it comes before its target
+    let moves: bool = if arm9 { time < (sys.guest.lines[0u64].target >> 1u64) } else { time < sys.guest.lines[1u64].target }
+    note(mut sys, K_SCHEDULE, TAG_SCHED, args | (if moves { 0x4_0000u32 } else { 0u32 }), param, delay, time.to_u32())
+    if moves {
+        if arm9 { sys.guest.lines[0u64].target = time << 1u64 } else { sys.guest.lines[1u64].target = time }
+    }
+}
+
+pub fn cancel_event(mut sys: Sys, id: u32) {
+    note(mut sys, K_CANCEL, TAG_SCHED, id, (sys.guest.events.mask >> id) & 1u32, 0u32, 0u32)
+    sys.guest.events.mask &= ~(1u32 << id)
+}
+
+/// The start of `RunSystem`: the pass visits the events that are scheduled now, whatever
+/// the events it fires schedule or cancel.
+pub fn begin_pass(mut sys: Sys, time: u64) {
+    sys.guest.events.now = time
+    sys.guest.conductor.pass_mask = sys.guest.events.mask
+    sys.guest.conductor.pass_id = 0u32
+    note(mut sys, K_PASS, TAG_SCHED, sys.guest.events.mask, 0u32, time.to_u32(), (time >> 32u64).to_u32())
+}
+
+/// Fires the pass's next due event. False: the pass is over.
+pub fn pass_step(mut sys: Sys, mut ar: Arena) -> bool {
+    while sys.guest.conductor.pass_mask != 0u32 {
+        let id: u32 = sys.guest.conductor.pass_id
+        let visit: bool = (sys.guest.conductor.pass_mask & 1u32) != 0u32
+        sys.guest.conductor.pass_mask >>= 1u32
+        sys.guest.conductor.pass_id = id + 1u32
+        if visit && sys.guest.events.list[id.to_u64()].time <= sys.guest.events.now {
+            fire(mut sys, mut ar, id)
+            return true
+        }
+    }
+    false
+}
+
+pub fn run_system(mut sys: Sys, mut ar: Arena, time: u64) {
+    begin_pass(mut sys, time)
+    while pass_step(mut sys, mut ar) {}
+}
+
+fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
+    sys.guest.events.mask &= ~(1u32 << id)
+    let e: Event = sys.guest.events.list[id.to_u64()]
+    let tag: u32 = EVENT_TAGS[id.to_u64()]
+    if tag == TAG_LCD {
+        let _: u32 = tap(mut sys, K_FIRE, tag, id, e.func, e.param, 0u32, 0u32)
+        lcd_event(mut sys, mut ar, id, e.func, e.param)
+        untap(mut sys)
+    } else {
+        let _: u32 = answered(mut sys, mut ar, K_FIRE, tag, id, e.func, e.param, 0u32, 0u32)
+    }
+}
+
+/// `NextTarget`: the next event's time, but at most 64 clocks on, or up to 8 more when an
+/// event is that close.
+@overflow(wrap)
+pub fn next_target(sys: Sys) -> u64 {
+    let first: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+    let mask: u32 = sys.guest.events.mask
+    for id in 0u32..EVENTS {
+        if (mask >> id) & 1u32 != 0u32 {
+            let t: u64 = sys.guest.events.list[id.to_u64()].time
+            if t < first { first = t }
+        }
+    }
+    let max: u64 = sys.guest.events.now + 64u64
+    if first < max + 8u64 { first } else { max }
+}
+
+/// `NextTargetSleep`: only the SPU and the RTC end a step in sleep mode.
+pub fn next_target_sleep(sys: Sys) -> u64 {
+    let first: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+    for id in [EVENT_SPU, EVENT_RTC] {
+        if (sys.guest.events.mask >> id) & 1u32 != 0u32 {
+            let t: u64 = sys.guest.events.list[id.to_u64()].time
+            if t < first { first = t }
+        }
+    }
+    first
+}
+
+/// `RunSystemSleep`: the RTC runs; every other due event moves along with the time.
+@overflow(wrap)
+pub fn run_system_sleep(mut sys: Sys, mut ar: Arena, time: u64) {
+    let offset: u64 = time - sys.guest.events.now
+    sys.guest.events.now = time
+    let mask: u32 = sys.guest.events.mask
+    note(mut sys, K_PASS, TAG_SCHED, mask, 1u32, time.to_u32(), (time >> 32u64).to_u32())
+    for id in 0u32..EVENTS {
+        let n: u64 = id.to_u64()
+        if (mask >> id) & 1u32 != 0u32 && sys.guest.events.list[n].time <= time {
+            if id == EVENT_RTC {
+                fire(mut sys, mut ar, id)
+            } else {
+                sys.guest.events.list[n].time += offset
+            }
+        }
+    }
+}

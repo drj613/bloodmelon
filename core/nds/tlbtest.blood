@@ -184,7 +184,7 @@ fn hit(c: Cpu, sys: Sys, op: u32, addr: u32) -> bool {
 pub fn tlbtest(seed: u64, count: u64, mut ar: Arena) -> u8 needs { std.sys.Stdio } {
     let s: u64 = seed
     let sys: Sys = Sys.new()
-    sys.host.log.open_bus = true
+    sys.host.open_bus = true
     init_timings(mut sys, mut ar)
     fill_random(mut ar.b[MAIN_RAM..RAM_END], mut s)
     let c9: Cpu = Cpu {}

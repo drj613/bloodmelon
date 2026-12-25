@@ -1,2 +1,2 @@
 # name	start of the first difference the core reports
-abort_load	nds: diverged at record 35 (frame 0): value written: log
+abort_load	nds: stream differs at record 99 (frame 0): another call, or other arguments

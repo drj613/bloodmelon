@@ -30,7 +30,7 @@ fn pu_hash(ar: Arena) -> u64 {
 pub fn putest(seed: u64, count: u64, mut ar: Arena) -> u8 needs { std.sys.Stdio } {
     let s: u64 = seed
     let sys: Sys = Sys.new()
-    sys.host.log.open_bus = true
+    sys.host.open_bus = true
     init_timings(mut sys, mut ar)
     let c: Cpu = Cpu {}
     direct_boot_cp15(mut c, mut sys, mut ar)

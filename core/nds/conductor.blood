@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The main loop (`NDS::RunFrame`): frames, the turns of the two CPUs, the scheduler
+/// passes and sleep mode, and what stops a CPU.
+///
+/// `run` returns at every frame end and at the stops of `Stopped`. Where it left off is in
+/// `Conductor.phase`, so a stop may come anywhere, inside a turn included, and calling
+/// `run` again goes on as if there had been none.
+///
+/// One slice: the ARM9 runs to a target at most a few dozen system clocks ahead, the ARM7
+/// follows in as many turns as it takes, then the events that are due fire.
+namespace nds;
+
+// `CPUStop`
+pub const STOP_DMA9: u32 = 0x0000_0FFF
+pub const STOP_DMA7: u32 = 0x0FFF_0000
+pub const STOP_WAKEUP: u32 = 0x2000_0000
+pub const STOP_SLEEP: u32 = 0x4000_0000
+pub const STOP_GX_STALL: u32 = 0x8000_0000
+
+pub const ERROR_BAD_VECTOR: u32 = 1
+pub const ERROR_GBA_MODE: u32 = 2
+pub const ERROR_STREAM: u32 = 3
+
+const FRAME_CLOCKS: u64 = 560190
+
+// where the loop goes on
+const PHASE_FRAME: u32 = 0       // a frame begins
+const PHASE_OUTER: u32 = 1       // the frame goes on, in sleep mode or not
+const PHASE_SLEEP: u32 = 2
+const PHASE_SLICE: u32 = 3
+const PHASE_CPU9: u32 = 4        // inside the ARM9's turn
+const PHASE_CPU9_END: u32 = 5
+const PHASE_ARM7: u32 = 6        // the ARM7 follows
+const PHASE_CPU7: u32 = 7        // inside the ARM7's turn
+const PHASE_PASS: u32 = 8        // between two events of a pass
+
+pub struct Conductor {
+    phase: u32 = 0,
+    cpu_stop: u32 = 0,
+    cur_cpu: u32 = 0,            // `CurCPU`: whose clock a one-shot event counts from
+    frame_target: u64 = 0,
+    slice_end: u64 = 0,          // the system time the running slice ends at
+    pass_mask: u32 = 0,          // what is left of the running pass
+    pass_id: u32 = 0,
+    frames: u32 = 0,             // `NumFrames`
+    error: u32 = 0,              // ERROR_*: the console cannot go on
+}
+
+/// Why `run` returned.
+pub enum Stopped {
+    /// A frame ended.
+    Frame { lines: u32 },
+    /// The instruction at `pc` of CPU `num` is next and has not run; see `Stop.Hook`.
+    Hook { num: u32, pc: u32, ran: bool },
+    /// The system time `host.until` is reached.
+    Target,
+    /// `host.pause_in` ran out, or `host.pause` was set.
+    Paused,
+    Error { why: u32 },
+}
+
+/// Runs the console until something stops it.
+pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
+    loop {
+        match sys.guest.conductor.phase {
+            PHASE_FRAME => {
+                if sys.guest.events.now >= sys.host.until { return Stopped.Target }
+                sys.guest.lcd.total_scanlines = 0u32
+                sys.guest.conductor.phase = PHASE_OUTER
+            },
+            PHASE_OUTER => {
+                sys.guest.conductor.frame_target = sys.guest.events.now + FRAME_CLOCKS
+                if (sys.guest.conductor.cpu_stop & STOP_SLEEP) != 0u32 {
+                    sys.guest.conductor.phase = PHASE_SLEEP
+                } else {
+                    if (sys.guest.conductor.cpu_stop & STOP_WAKEUP) == 0u32 { start_frame(mut sys, mut ar) }
+                    sys.guest.conductor.cpu_stop &= ~STOP_WAKEUP
+                    sys.guest.conductor.phase = PHASE_SLICE
+                }
+            },
+            PHASE_SLEEP => {
+                let awake: bool = sys.guest.events.now < sys.guest.conductor.frame_target && sleep_step(mut sys, mut ar)
+                let over: bool = sys.guest.events.now >= sys.guest.conductor.frame_target
+                if awake || over {
+                    if over { blank_frame(mut sys) }
+                    if sys.guest.lcd.total_scanlines != 0u32 { return end_frame(mut sys) }
+                    sys.guest.conductor.phase = PHASE_OUTER
+                }
+            },
+            PHASE_SLICE => {
+                if sys.guest.events.now >= sys.host.until { return Stopped.Target }
+                maybe_rederive(mut c9, mut sys, mut ar)
+                begin_slice(mut sys, mut ar)
+            },
+            PHASE_CPU9 => match run_cpu(mut c9, mut sys, mut ar) {
+                Stop.Hook { pc, ran } => return stopped_in_turn(mut sys, ARM9, pc, ran),
+                Stop.TurnEnd => {
+                    end_cpu_turn(mut sys, ARM9)
+                    sys.guest.conductor.phase = PHASE_CPU9_END
+                },
+            },
+            PHASE_CPU9_END => {
+                run_timers(mut sys, mut ar, ARM9)
+                gx_run(mut sys, mut ar)
+                sys.guest.conductor.slice_end = sys.guest.lines[0u64].ts >> 1u64
+                sys.guest.conductor.cur_cpu = ARM7
+                sys.guest.conductor.phase = PHASE_ARM7
+            },
+            PHASE_ARM7 => {
+                if sys.guest.lines[1u64].ts < sys.guest.conductor.slice_end {
+                    begin_arm7_turn(mut sys, mut ar)
+                } else {
+                    begin_pass(mut sys, sys.guest.conductor.slice_end)
+                    sys.guest.conductor.phase = PHASE_PASS
+                }
+            },
+            PHASE_CPU7 => match run_cpu(mut c7, mut sys, mut ar) {
+                Stop.Hook { pc, ran } => return stopped_in_turn(mut sys, ARM7, pc, ran),
+                Stop.TurnEnd => {
+                    end_cpu_turn(mut sys, ARM7)
+                    run_timers(mut sys, mut ar, ARM7)
+                    sys.guest.conductor.phase = PHASE_ARM7
+                },
+            },
+            _ => if !pass_step(mut sys, mut ar) {
+                if sys.guest.lcd.total_scanlines != 0u32 { return end_frame(mut sys) }
+                let asleep: bool = (sys.guest.conductor.cpu_stop & STOP_SLEEP) != 0u32
+                sys.guest.conductor.phase = if asleep { PHASE_OUTER } else { PHASE_SLICE }
+            },
+        }
+        // checked after a step, so that every call makes some progress
+        if sys.host.stream.fail != 0u32 { return Stopped.Error { why: ERROR_STREAM } }
+        if sys.guest.conductor.error != 0u32 { return Stopped.Error { why: sys.guest.conductor.error } }
+        if sys.host.pause {
+            sys.host.pause = false
+            return Stopped.Paused
+        }
+        if sys.host.pause_in != 0u64 {
+            sys.host.pause_in -= 1u64
+            if sys.host.pause_in == 0u64 { return Stopped.Paused }
+        }
+    }
+}
+
+/// The ARM9's part of a slice, up to where the CPU itself runs.
+fn begin_slice(mut sys: Sys, mut ar: Arena) {
+    let target: u64 = next_target(sys) << 1u64
+    sys.guest.lines[0u64].target = target
+    sys.guest.conductor.cur_cpu = ARM9
+    if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) != 0u32 {
+        // the geometry FIFO is full: time passes while the engine works
+        turn_record(mut sys, K_TURN, ARM9, 2u32)
+        let cycles: u64 = gx_cycles(mut sys, mut ar).to_i32().to_i64().to_u64()
+        let to: u64 = sys.guest.lines[0u64].ts.wrapping_add(cycles << 1u64)
+        sys.guest.lines[0u64].ts = if to < target { to } else { target }
+        turn_record(mut sys, K_TURN_END, ARM9, 2u32)
+        sys.guest.conductor.phase = PHASE_CPU9_END
+    } else if (sys.guest.conductor.cpu_stop & STOP_DMA9) != 0u32 {
+        turn_record(mut sys, K_TURN, ARM9, 1u32)
+        dma_run(mut sys, mut ar, 0u32)
+        for channel in 1u32..4u32 {
+            if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) == 0u32 { dma_run(mut sys, mut ar, channel) }
+        }
+        turn_record(mut sys, K_TURN_END, ARM9, 1u32)
+        sys.guest.conductor.phase = PHASE_CPU9_END
+    } else {
+        turn_record(mut sys, K_TURN, ARM9, 0u32)
+        sys.guest.conductor.phase = PHASE_CPU9
+    }
+}
+
+fn begin_arm7_turn(mut sys: Sys, mut ar: Arena) {
+    sys.guest.lines[1u64].target = sys.guest.conductor.slice_end
+    if (sys.guest.conductor.cpu_stop & STOP_DMA7) != 0u32 {
+        turn_record(mut sys, K_TURN, ARM7, 1u32)
+        for channel in 4u32..8u32 { dma_run(mut sys, mut ar, channel) }
+        turn_record(mut sys, K_TURN_END, ARM7, 1u32)
+        run_timers(mut sys, mut ar, ARM7)
+    } else {
+        turn_record(mut sys, K_TURN, ARM7, 0u32)
+        sys.guest.conductor.phase = PHASE_CPU7
+    }
+}
+
+/// `what`: 0 the CPU runs, 1 its DMA channels, 2 the ARM9 waits for the geometry FIFO.
+fn turn_record(mut sys: Sys, kind: u32, num: u32, what: u32) {
+    if !sys.host.stream.on { return }
+    let n: u64 = num.to_u64()
+    let state: u32 = sys.guest.lines[n].halted | (sys.guest.lines[n].irq << 8u32)
+    let target: u64 = if kind == K_TURN { sys.guest.lines[n].target } else { 0u64 }
+    note(mut sys, kind, TAG_CPU, what, state, target.to_u32(), (target >> 32u64).to_u32())
+}
+
+fn end_cpu_turn(mut sys: Sys, num: u32) {
+    if sys.guest.bad_vector { stop_run(mut sys, ERROR_BAD_VECTOR) }
+    turn_record(mut sys, K_TURN_END, num, 0u32)
+}
+
+fn end_frame(mut sys: Sys) -> Stopped {
+    sys.guest.conductor.phase = PHASE_FRAME
+    sys.guest.conductor.frames = sys.guest.conductor.frames.wrapping_add(1u32)
+    Stopped.Frame { lines: sys.guest.lcd.total_scanlines }
+}
+
+/// A hook, or `pause_in` running out, inside a turn.
+fn stopped_in_turn(mut sys: Sys, num: u32, pc: u32, ran: bool) -> Stopped {
+    if sys.host.pause_hit {
+        sys.host.pause_hit = false
+        return Stopped.Paused
+    }
+    Stopped.Hook { num: num, pc: pc, ran: ran }
+}
+
+/// Time passes to the next event that wakes, or the frame's end. True when it woke.
+@overflow(wrap)
+fn sleep_step(mut sys: Sys, mut ar: Arena) -> bool {
+    let next: u64 = next_target_sleep(sys)
+    let time: u64 = if next < sys.guest.conductor.frame_target { next } else { sys.guest.conductor.frame_target }
+    sys.guest.lines[0u64].ts = time << 1u64
+    sys.guest.lines[1u64].ts = time
+    sys.guest.timers.ts[0u64] = time
+    sys.guest.timers.ts[1u64] = time
+    run_system_sleep(mut sys, mut ar, time)
+    (sys.guest.conductor.cpu_stop & STOP_SLEEP) == 0u32
+}
+
+/// The console cannot go on: both turns end here.
+pub fn stop_run(mut sys: Sys, why: u32) {
+    sys.guest.conductor.error = why
+    sys.guest.lines[0u64].target = 0u64
+    sys.guest.lines[1u64].target = 0u64
+}
+
+/// `ARM::Halt`: 1 halted, 2 stopped until the turn ends. A halted CPU stays halted.
+pub fn halt(mut sys: Sys, num: u32, state: u32) {
+    let n: u64 = num.to_u64()
+    let before: u32 = sys.guest.lines[n].halted
+    let keeps: bool = state == 2u32 && before == 1u32
+    note(mut sys, K_HALT, TAG_SCHED, num, state, before, if keeps { 1u32 } else { 0u32 })
+    if !keeps { sys.guest.lines[n].halted = state }
+}
+
+/// `StopCPU`: DMA channels take a CPU's bus.
+pub fn stop_cpu(mut sys: Sys, num: u32, mask: u32) {
+    let _: u32 = tap(mut sys, K_STOP, TAG_SCHED, num, mask, 0u32, 0u32, 0u32)
+    sys.guest.conductor.cpu_stop |= if num == ARM9 { mask } else { mask << 16u32 }
+    halt(mut sys, num, 2u32)
+    untap(mut sys)
+}
+
+pub fn resume_cpu(mut sys: Sys, num: u32, mask: u32) {
+    let _: u32 = tap(mut sys, K_RESUME, TAG_SCHED, num, mask, 0u32, 0u32, 0u32)
+    sys.guest.conductor.cpu_stop &= ~(if num == ARM9 { mask } else { mask << 16u32 })
+    untap(mut sys)
+}
+
+pub fn gxfifo_stall(mut sys: Sys, mut ar: Arena) {
+    let _: u32 = tap(mut sys, K_GX_STALL, TAG_SCHED, 0u32, 0u32, 0u32, 0u32, 0u32)
+    if (sys.guest.conductor.cpu_stop & STOP_GX_STALL) == 0u32 {
+        sys.guest.conductor.cpu_stop |= STOP_GX_STALL
+        // while the ARM7 runs the ARM9 is stopped outright; on the ARM9's time its DMA
+        // channels pause
+        if sys.guest.conductor.cur_cpu == ARM7 {
+            halt(mut sys, ARM9, 2u32)
+        } else {
+            for channel in 0u32..4u32 { dma_stall(mut sys, mut ar, channel) }
+        }
+    }
+    untap(mut sys)
+}
+
+pub fn gxfifo_unstall(mut sys: Sys) {
+    let _: u32 = tap(mut sys, K_GX_UNSTALL, TAG_SCHED, 0u32, 0u32, 0u32, 0u32, 0u32)
+    sys.guest.conductor.cpu_stop &= ~STOP_GX_STALL
+    untap(mut sys)
+}
+
+/// `EnterSleepMode`: HALTCNT of the ARM7.
+pub fn enter_sleep(mut sys: Sys) {
+    let _: u32 = tap(mut sys, K_SLEEP, TAG_SCHED, 0u32, 0u32, 0u32, 0u32, 0u32)
+    if (sys.guest.conductor.cpu_stop & STOP_SLEEP) == 0u32 {
+        sys.guest.conductor.cpu_stop |= STOP_SLEEP
+        halt(mut sys, ARM7, 2u32)
+    }
+    untap(mut sys)
+}

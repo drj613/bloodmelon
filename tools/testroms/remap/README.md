@@ -6,7 +6,8 @@ ordinary software rarely changes a mapping under running code, so it replays wit
 on such a core. These DS programs do it on purpose.
 
 `remap.py` builds each program for both CPUs with clang and ld.lld, records it on
-[refcore](../../refcore/README.md) with the oracle log, replays the log on the core under
+[refcore](../../refcore/README.md) with a
+[boundary stream](../../refcore/STREAM.md), replays the stream on the core under
 test and compares every hash and register column.
 
 ## Run
@@ -18,7 +19,7 @@ You need clang, ld.lld, Python 3, a refcore built with `-DREFCORE_HOOKS=ON`, and
     ./remap.py --ref REFCORE --core NDS --all     # every case and 40 generated programs
 
 The exit status is 0 when every program agrees, or differs exactly as `known.tsv` says.
-`--work DIR` keeps the ROMs, logs and reference output. No BIOS or game files are needed.
+`--work DIR` keeps the ROMs, streams and reference output. No BIOS or game files are needed.
 
 ## Programs
 
@@ -44,7 +45,7 @@ The exit status is 0 when every program agrees, or differs exactly as `known.tsv
 and move the memory map, and report every value. `gen-7` is the program of seed 7.
 
 `common.h` has the start-up code, the exception handlers and the macros. A program reports a
-value by storing it to the palette (ARM9) or to unmapped VRAM (ARM7), which the oracle log
+value by storing it to the palette (ARM9) or to unmapped VRAM (ARM7), which the stream
 carries and the replay compares.
 
 ## What catches a missed invalidation
@@ -91,8 +92,7 @@ the replay prints.
 
 ## Limits
 
-- The oracle log has no record of a DMA write to an I/O register, so no program does one.
-- VRAM, OAM, palette, I/O, cartridge and Wi-Fi RAM reads are answered by the log. A wrong
-  VRAM bank mapping does not show here.
+- VRAM, OAM, palette, cartridge and Wi-Fi RAM reads, and the registers of devices the core
+  does not have, are answered by the stream. A wrong VRAM bank mapping does not show here.
 - Not covered: DSi hardware, high exception vectors, BIOS protection, an interrupt during a
   remap, and the main RAM timing bits of `EXMEMCNT`.

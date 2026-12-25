@@ -1,39 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// `replay` and `bench`: a savestate, a log of the reference running on from it, and the
-/// BIOS images it used (bios9.bin, bios7.bin).
+/// `replay`, `bench` and `follow`: a savestate, a boundary stream of the reference running
+/// on from it, and the BIOS images it used (bios9.bin, bios7.bin).
 namespace nds;
 
 pub struct Options {
     state: str,
-    log: str,
-    frames: u64,
+    stream: str,
+    frames: u64 = 0,
     bios: str,
-    check: bool = true,
     trace: bool = true,
     hooks: str = "",
     print_hits: bool = false,
     churn: u64 = 0,
     rederive: u64 = 0,
+    pause: u64 = 0,
 }
 
 /// `args` from the command on. Nothing, with a message printed, when they do not parse.
 pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
-    let Option.Some(frames) = number(args[3u64].clone()) else { return Option.None }
-    let o: Options = Options { state: args[1u64].clone(), log: args[2u64].clone(), frames: frames, bios: args[4u64].clone() }
-    let i: u64 = 5u64
+    let follows: bool = args[0u64].clone() == "follow"
+    let frames: u64 = 0u64
+    if !follows {
+        let Option.Some(n) = number(args[3u64].clone()) else { return Option.None }
+        frames = n
+    }
+    let bios: u64 = if follows { 3u64 } else { 4u64 }
+    let o: Options = Options { state: args[1u64].clone(), stream: args[2u64].clone(), frames: frames, bios: args[bios].clone() }
+    let i: u64 = bios + 1u64
     while i < args.len() {
         let a: str = args[i].clone()
-        if a == "--no-check" { o.check = false }
-        else if a == "--no-trace" { o.trace = false }
+        if a == "--no-trace" { o.trace = false }
         else if a == "--print-hits" { o.print_hits = true }
-        else if (a == "--hooks" || a == "--churn" || a == "--rederive") && i + 1u64 < args.len() {
+        else if (a == "--hooks" || a == "--churn" || a == "--rederive" || a == "--pause") && i + 1u64 < args.len() {
             i += 1u64
             if a == "--hooks" {
                 o.hooks = args[i].clone()
             } else {
                 let Option.Some(v) = number(args[i].clone()) else { return Option.None }
-                if a == "--churn" { o.churn = v } else { o.rederive = v }
+                if a == "--churn" { o.churn = v }
+                else if a == "--pause" { o.pause = v }
+                else { o.rederive = v }
             }
         } else {
             std.sys.Stdio.eprintln("nds: unknown option or missing value: $a")
@@ -107,35 +114,22 @@ fn load_hooks(path: str, mut sys: Sys) -> bool needs { std.sys.Fs, std.sys.Stdio
     true
 }
 
-/// Fills the console from the files and leaves the log at its first record. False, with a
-/// message printed, when a file is not what it should be.
-fn setup(o: Options, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return false }
-    if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return false }
-    let Option.Some(state) = read_state(o.state.clone())? else { return false }
+/// Fills the console from the files and opens the stream. Nothing, with a message printed,
+/// when a file is not what it should be.
+fn setup(o: Options, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<Feed> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return Option.None }
+    if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return Option.None }
+    let Option.Some(state) = read_state(o.state.clone())? else { return Option.None }
     match load_state(state.view_of(), mut c9, mut c7, mut sys, mut ar) {
         Option.Some(e) => {
             std.sys.Stdio.eprintln("nds: ${o.state}: ${load_error_text(e)}")
-            return false
+            return Option.None
         },
         Option.None => {},
     }
-    let raw: Vec<u8> = std.sys.Fs.read(o.log.clone())?
-    if !log_open(mut sys.host.log, move raw) {
-        std.sys.Stdio.eprintln("nds: ${o.log} is not a log of tools/refcore")
-        return false
-    }
-    sys.host.trace[0u64].index = log_trace_index(sys.host.log, ARM9)
-    sys.host.trace[1u64].index = log_trace_index(sys.host.log, ARM7)
-    sys.host.log.check = o.check
     sys.host.rederive_every = o.rederive
-    if o.hooks != "" && !(load_hooks(o.hooks.clone(), mut sys)?) { return false }
-    true
-}
-
-fn report_failure(log: IoLog, frame: u64) needs { std.sys.Stdio } {
-    let at: u64 = (log.pos - LOG_HEADER) / REC
-    std.sys.Stdio.eprintln("nds: diverged at record $at (frame $frame): ${fail_name(log.fail)}: log ${log.fail_expected}, core ${log.fail_got}")
+    if o.hooks != "" && !(load_hooks(o.hooks.clone(), mut sys)?) { return Option.None }
+    open_stream(o.stream.clone(), mut sys)?
 }
 
 fn push_hex(mut out: std.bytes.Bytes, v: u64, digits: u32, letter: u8) {
@@ -191,33 +185,36 @@ fn push_trace(mut out: std.bytes.Bytes, t: TraceHash) {
     push_digest(mut out, trace_hash(t))
 }
 
-const HEADER: str = "# oracle-replay v1\nframe\tarm9_r15\tarm9_cpsr\tarm9_regs\tarm9_bank\tarm7_r15\tarm7_cpsr\tarm7_regs\tarm7_bank\tmainram\tswram\twram7\titcm\tdtcm\tarm9_insns_n\tarm9_insns\tarm7_insns_n\tarm7_insns\n"
+const HEADER: str = "# oracle-replay v1\nframe\tlines\tarm9_ts\tarm7_ts\tsys_ts\tarm9_r15\tarm9_cpsr\tarm9_regs\tarm9_bank\tarm7_r15\tarm7_cpsr\tarm7_regs\tarm7_bank\tmainram\tswram\twram7\titcm\tdtcm\tarm9_insns_n\tarm9_insns\tarm7_insns_n\tarm7_insns\n"
 
-/// Replays and prints the same lines as `refcore replay`.
+fn actions_of(o: Options) -> StopActions {
+    let actions: StopActions = StopActions { print: o.print_hits, pause: o.pause }
+    if o.churn != 0u64 { actions.churn = [o.churn, o.churn + 1u64] }
+    actions
+}
+
+/// Runs the frames and prints a line for each, with the columns of `refcore run --hash`.
 pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
     let sys: Sys = Sys.new()
-    if !(setup(o, mut c9, mut c7, mut sys, mut ar)?) { return 1u8 }
+    let Option.Some(feed) = setup(o, mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
     sys.host.tracing = o.trace
-    let actions: StopActions = StopActions { print: o.print_hits }
-    if o.churn != 0u64 { actions.churn = [o.churn, o.churn + 1u64] }
+    let actions: StopActions = actions_of(o)
 
-    let first: u64 = log_first_frame(sys.host.log)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str(HEADER)
     let done: u64 = 0u64
     let status: u8 = 0u8
-    while done < o.frames && log_has(sys.host.log) {
-        let frame: u64 = first + done
+    while done < o.frames && stream_has(sys) {
+        let frame: u64 = feed.first_frame + done
         trace_reset(mut sys.host.trace[0u64])
         trace_reset(mut sys.host.trace[1u64])
-        if !run_frame(mut actions, mut c9, mut c7, mut sys, mut ar, frame) {
-            report_failure(sys.host.log, frame)
+        if !(run_frame(mut actions, mut feed, mut c9, mut c7, mut sys, mut ar, frame)?) {
             status = 4u8
             break
         }
-        out.push_str("$frame")
+        out.push_str("$frame\t${sys.guest.lcd.total_scanlines}\t${sys.guest.lines[0u64].ts}\t${sys.guest.lines[1u64].ts}\t${sys.guest.events.now}")
         push_cpu(mut out, c9)
         push_cpu(mut out, c7)
         push_ram(mut out, ar)
@@ -227,11 +224,24 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
         done += 1u64
     }
     std.sys.Stdio.write_out(out.view_of())?
+    if o.pause != 0u64 { std.sys.Stdio.eprintln("nds: resumed after ${actions.paused} random stops") }
     if status == 0u8 && done < o.frames {
-        std.sys.Stdio.eprintln("nds: ${o.log} holds $done frames, ${o.frames} asked for")
+        std.sys.Stdio.eprintln("nds: ${o.stream} holds $done frames, ${o.frames} asked for")
         status = 3u8
     }
     status
+}
+
+/// Follows every call of a stream that no main loop made (`refcore quirks`).
+pub fn follow_stream(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    let sys: Sys = Sys.new()
+    let Option.Some(feed) = setup(o, mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
+    let ok: bool = follow_all(mut feed, mut sys, mut ar)?
+    if !ok { return 4u8 }
+    std.sys.Stdio.write_out("records=${sys.host.stream.taken}\n")?
+    0u8
 }
 
 /// Runs the frames without the trace, between hardware counter reads, and prints one line
@@ -240,9 +250,8 @@ pub fn bench(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
     let sys: Sys = Sys.new()
-    if !(setup(o, mut c9, mut c7, mut sys, mut ar)?) { return 1u8 }
+    let Option.Some(feed) = setup(o, mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
     let actions: StopActions = StopActions {}
-    let first: u64 = log_first_frame(sys.host.log)
 
     let instr: i64 = open_counter(EV_INSTRUCTIONS)
     let cycles: i64 = open_counter(EV_CYCLES)
@@ -251,11 +260,8 @@ pub fn bench(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     let c0: u64 = counter(cycles)
     let b0: u64 = counter(misses)
     let done: u64 = 0u64
-    while done < o.frames && log_has(sys.host.log) {
-        if !run_frame(mut actions, mut c9, mut c7, mut sys, mut ar, first + done) {
-            report_failure(sys.host.log, first + done)
-            return 4u8
-        }
+    while done < o.frames && stream_has(sys) {
+        if !(run_frame(mut actions, mut feed, mut c9, mut c7, mut sys, mut ar, feed.first_frame + done)?) { return 4u8 }
         done += 1u64
     }
     let i1: u64 = counter(instr)

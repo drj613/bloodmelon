@@ -21,8 +21,7 @@ pub struct Lines {
     target: u64 = 0,
     halted: u32 = 0,
     irq: u32 = 0,
-    wake: bool = false,       // a halted CPU is woken at the start of this turn
-    ime: bool = false,
+    pc: u32 = 0,              // R15, at the last bus access or turn end
 }
 
 /// The shared WRAM as one CPU sees it.
@@ -68,6 +67,12 @@ pub struct Guest {
     // UpdatePURegion paints one region over what is there, so the protection maps depend on
     // the order of past register writes
     runs: Runs = Runs {},
+    conductor: Conductor = Conductor {},
+    events: Events = Events {},
+    irq: Irq = Irq {},
+    timers: Timers = Timers {},
+    memctl: MemCtl = MemCtl {},
+    lcd: Lcd = Lcd {},
 }
 
 pub struct Derived {
@@ -89,13 +94,19 @@ pub struct Host {
     tracing: bool = false,                // hash a record of every instruction
     trace: [TraceHash; 2] = [TraceHash {}; 2],
     hooks: [Hooks; 2] = [Hooks {}; 2],
-    /// Stands in for the devices (io_log.blood).
-    log: IoLog,
-    rederive_every: u64 = 0,              // nonzero: rebuild after about one turn in this many
+    /// `run` returns when the system time reaches it.
+    until: u64 = 0xFFFF_FFFF_FFFF_FFFF,
+    pause: bool = false,                  // `run` returns at its next chance
+    pause_in: u64 = 0,                    // nonzero: ... after this many steps and instructions
+    pause_hit: bool = false,              // `pause_in` ran out inside a turn
+    open_bus: bool = false,               // the CPU tests: no registers at all
+    /// Stands in for the devices that are not written (stream.blood).
+    stream: Stream,
+    rederive_every: u64 = 0,              // nonzero: rebuild after about one slice in this many
     rederive_rng: u64 = 1,
 }
 
 /// The console before anything is loaded into it.
 pub fn Sys.new() -> Sys {
-    Sys { guest: Guest {}, derived: Derived {}, host: Host { log: IoLog.new() } }
+    Sys { guest: Guest {}, derived: Derived {}, host: Host { stream: Stream.new() } }
 }

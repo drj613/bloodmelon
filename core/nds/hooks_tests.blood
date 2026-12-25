@@ -39,6 +39,8 @@ fn state() -> Vec<u8> {
     put32(mut d, arm9 + 164u64, ADD_R0)
     let _: u64 = add_section(mut d, 0x3531_5043u32, 0xC040u64)
     let _: u64 = add_section(mut d, 0x374D_5241u32, 172u64)
+    let _: u64 = add_section(mut d, 0x4755_5047u32, 572u64)
+    let _: u64 = add_section(mut d, 0x4132_5047u32, 4u64)
     d
 }
 

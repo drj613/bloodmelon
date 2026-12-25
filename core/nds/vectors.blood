@@ -273,7 +273,6 @@ fn run_one(d: Vec<u8>, at: u64, profile_at: u64, mut c9: Cpu, mut c7: Cpu, mut s
     }
     for i in 0u64..npost { restore_word(mut ar, word(d, at + 548u64 + i * 8u64)) }
     for i in 0u64..npre { restore_word(mut ar, word(d, at + 484u64 + i * 8u64)) }
-    sys.host.log.fail = 0u32
     res
 }
 
@@ -317,7 +316,7 @@ pub fn run_vectors(path: str, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.S
     let sys: Sys = Sys.new()
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
-    sys.host.log.open_bus = true
+    sys.host.open_bus = true
     fill_memories(mut ar)
     init_timings(mut sys, mut ar)
     set_gba_timings(mut sys, mut ar)

@@ -34,9 +34,10 @@ ARM9_BASE, ARM7_BASE = 0x02000000, 0x02380000
 PORT = {0: 0x05000000, 1: 0x06000000}
 DONE = {0: 0x600D0009, 1: 0x600D0007}
 CPU = {0: "ARM9", 1: "ARM7"}
-WRITE = 4
-RECORD = struct.Struct("<BBBBIQQ")
-HEADER_BYTES = 40
+# The records of a boundary stream (tools/refcore/STREAM.md).
+WRITE = 5
+RECORD = struct.Struct("<BBBBB3xQQIIII")
+HEADER_BYTES = 24
 
 
 class Failure(Exception):
@@ -104,18 +105,18 @@ def table(text):
     return lines[0], [dict(zip(lines[0], l)) for l in lines[1:]]
 
 
-def writes(log):
-    data = log.read_bytes()
-    for at in range(HEADER_BYTES, len(data), RECORD.size):
-        kind, cpu, _, _, addr, _, value = RECORD.unpack_from(data, at)
+def writes(stream):
+    data = stream.read_bytes()
+    for at in range(HEADER_BYTES + struct.unpack_from("<I", data, 12)[0], len(data), RECORD.size):
+        kind, _, _, _, _, _, _, addr, _, cpu, value = RECORD.unpack_from(data, at)
         if kind == WRITE:
             yield cpu, addr, value
 
 
-def check_program(log):
+def check_program(stream):
     """The program ran to its end on the reference and found what it expects."""
     done, wrong = set(), {0: [], 1: []}
-    for cpu, addr, value in writes(log):
+    for cpu, addr, value in writes(stream):
         if addr == PORT[cpu] + 0x200:
             wrong[cpu].append(value)
         elif addr == PORT[cpu] + 0x3FC and value == DONE[cpu]:
@@ -129,22 +130,22 @@ def check_program(log):
 
 
 def record(name, ref, out):
-    """Builds the program and runs it on the reference: start state, log, per-frame hashes."""
+    """Builds the program and runs it on the reference: start state, stream, per-frame hashes."""
     out.mkdir(parents=True, exist_ok=True)
     rom = build(name, out)
     checked([ref, "run", "--rom", str(rom), "--frames", str(FRAMES), "--hash", "all,insns",
-             "--out", str(out / "ref.tsv"), "--oracle", str(out / "log"),
-             "--oracle-start", str(out / "start.state")])
-    check_program(out / "log")
+             "--out", str(out / "ref.tsv"), "--stream", str(out / "stream.bin"),
+             "--stream-start", str(out / "start.state")])
+    check_program(out / "stream.bin")
 
 
 def replay(core, out, bios):
     """None when the core agrees with the reference, else the first difference."""
-    r = sh([core, "replay", str(out / "start.state"), str(out / "log"), str(FRAMES), str(bios)],
+    r = sh([core, "replay", str(out / "start.state"), str(out / "stream.bin"), str(FRAMES), str(bios)],
            timeout=120)
     if r.returncode:
         lines = r.stderr.strip().splitlines()
-        return lines[-1] if lines else "exit status %d" % r.returncode
+        return lines[0] if lines else "exit status %d" % r.returncode
     head, want = table((out / "ref.tsv").read_text())
     got_head, got = table(r.stdout)
     for a, b in zip(want, got):
@@ -168,8 +169,8 @@ def zero_bios(work):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ref", required=True, help="refcore built with REFCORE_HOOKS=ON")
-    p.add_argument("--core", required=True, help="the core under test: CORE replay STATE LOG FRAMES BIOSDIR")
-    p.add_argument("--work", help="keep the ROMs and logs here")
+    p.add_argument("--core", required=True, help="the core under test: CORE replay STATE STREAM FRAMES BIOSDIR")
+    p.add_argument("--work", help="keep the ROMs and streams here")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--all", action="store_true", help="every case and %d generated programs" % len(SEEDS))
     p.add_argument("names", nargs="*")
@@ -193,9 +194,10 @@ def main():
         except Failure as e:
             return name, "BROKEN", str(e)
         finally:
-            # a start state is 18 MB
+            # a start state is 18 MB, a stream may be more
             if temp:
                 (out / "start.state").unlink(missing_ok=True)
+                (out / "stream.bin").unlink(missing_ok=True)
         if name in expected:
             if found and found.startswith(expected[name]):
                 return name, "known", found

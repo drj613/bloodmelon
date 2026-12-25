@@ -85,16 +85,21 @@ fn hook_from(at: [u32], len: u32, addr: u32) -> u32 {
 /// True to stop before the next instruction, at `pc`.
 @inline(always)
 pub fn stops_before(num: u32, pc: u32, c: Cpu, mut sys: Sys) -> bool {
-    sys.host.hooks[num.to_u64()].map[hook_slot(pc)] != 0u8 && hook_check(num, pc, c, mut sys)
+    (sys.host.pause_in != 0u64 || sys.host.hooks[num.to_u64()].map[hook_slot(pc)] != 0u8) && hook_check(num, pc, c, mut sys)
 }
 
 @cold
 fn hook_check(num: u32, pc: u32, c: Cpu, mut sys: Sys) -> bool {
     let n: u64 = num.to_u64()
-    let i: u32 = hook_from(sys.host.hooks[n].at, sys.host.hooks[n].len, pc)
-    if i >= sys.host.hooks[n].len || sys.host.hooks[n].at[i.to_u64()] != pc { return false }
     let count: u64 = sys.host.insns[n]
     if sys.host.hooks[n].skip_pc == pc && sys.host.hooks[n].skip_count == count { return false }
+    let i: u32 = hook_from(sys.host.hooks[n].at, sys.host.hooks[n].len, pc)
+    let hooked: bool = i < sys.host.hooks[n].len && sys.host.hooks[n].at[i.to_u64()] == pc
+    if sys.host.pause_in != 0u64 {
+        sys.host.pause_in -= 1u64
+        sys.host.pause_hit = sys.host.pause_in == 0u64 && !hooked
+    }
+    if !hooked && !sys.host.pause_hit { return false }
     sys.host.hooks[n].skip_pc = pc
     sys.host.hooks[n].skip_count = count
     sys.host.hooks[n].stop_pc = pc
