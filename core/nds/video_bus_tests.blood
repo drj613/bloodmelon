@@ -201,7 +201,7 @@ fn bg0hofs_scrolls_the_3d_picture(mut ar: Arena) {
     let sys: Sys = Sys.new()
     w9(mut sys, mut ar, 32u32, 0x0400_0010u32, 5u32)
     assert sys.guest.gx.render_xpos == 0u16
-    sys.guest.io9.powcnt1 = 0x0004u32
+    w9(mut sys, mut ar, 16u32, 0x0400_0304u32, 0x0004u32)
     for (width, addr, val, want) in [(32u32, 0x0400_0010u32, 0x0003_FF34u32, 0x134u16),
                                      (8u32, 0x0400_0010u32, 0x56u32, 0x156u16),
                                      (8u32, 0x0400_0011u32, 0xFEu32, 0x056u16),

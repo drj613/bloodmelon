@@ -1,6 +1,6 @@
 /// `help`: every operation, the request fields and the expression language. The examples are
-/// whole command lines; they name `state.mln`, `game.nds`, `stream.bin` and a directory
-/// `bios` in the current directory.
+/// whole command lines; they name `state.mln`, `game.nds` and a directory `bios` in the
+/// current directory.
 namespace bloodmelon;
 
 fn operation(mut w: std.json.Writer, name: str, usage: str, about: str, example: str) {
@@ -16,8 +16,8 @@ fn operations(mut w: std.json.Writer) {
     w.key("operations")
     w.begin_object()
     operation(mut w, "run", "bloodmelon run [--stream FILE] REQUEST",
-        "Loads a savestate, runs frames and answers what was asked. REQUEST is JSON, @FILE, or - for stdin. Frame 0 is the first frame after the load; a value of frame f is memory as it is after that frame. --stream names a recording of the same savestate by tools/refcore, which answers for the devices this build does not have. It is for testing.",
-        "bloodmelon run --stream stream.bin '{\"state\":\"state.mln\",\"rom\":\"game.nds\",\"bios\":\"bios\",\"frames\":30,\"trace\":{\"first\":\"0x02000000@u32\"},\"walks\":{\"table\":{\"array\":\"0x02000000\",\"stride\":16,\"count\":4,\"fields\":{\"x\":\"0@u32\"}}},\"breaks\":[{\"name\":\"irq\",\"pc\":\"0xFFFF0018\",\"capture\":{\"back\":\"lr\",\"top\":\"[sp]\"}}],\"watches\":[{\"name\":\"start\",\"addr\":\"0x02000000\",\"len\":4}],\"keep\":\"a.json\"}'")
+        "Loads a savestate, runs frames and answers what was asked. REQUEST is JSON, @FILE, or - for stdin. Frame 0 is the first frame after the load; a value of frame f is memory as it is after that frame. --stream names a recording of the same savestate by tools/refcore. A game that uses display capture needs it, for the captured pixels.",
+        "bloodmelon run '{\"state\":\"state.mln\",\"rom\":\"game.nds\",\"bios\":\"bios\",\"frames\":30,\"trace\":{\"first\":\"0x02000000@u32\"},\"walks\":{\"table\":{\"array\":\"0x02000000\",\"stride\":16,\"count\":4,\"fields\":{\"x\":\"0@u32\"}}},\"breaks\":[{\"name\":\"irq\",\"pc\":\"0xFFFF0018\",\"capture\":{\"back\":\"lr\",\"top\":\"[sp]\"}}],\"watches\":[{\"name\":\"start\",\"addr\":\"0x02000000\",\"len\":4}],\"keep\":\"a.json\"}'")
     operation(mut w, "query", "bloodmelon query REQUEST",
         "Picks rows from a run kept with \"keep\", without running. source is rows (a row each frame: clock, lag and the traces), hits:NAME, writes:NAME or walk:NAME (a row each entry each frame). fields are column names; walk[2].x reads an entry from rows, and walk.end, walk.count and walk.why say how the walk went; name&0xFF masks and name>>8 shifts. where is a list of [column, ==|!=|<|>|<=|>=|&|!&, value]; a value that starts with 0x is a number and other quoted text is text. frames is [first, last]. changes keeps rows that differ from the one before in more than frame and clocks; streaks lists runs of consecutive frames; group_by counts rows by value. limit (default 40) and offset page the rows. dropped says that the run counted rows it did not store, so the table is short.",
         "bloodmelon query '{\"run\":\"a.json\",\"fields\":[\"first\",\"table[1].x\"],\"changes\":true}'")

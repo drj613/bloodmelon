@@ -75,7 +75,7 @@ pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, va
 
 /// The written parts, and those among the rest, or none, with a register or a memory the
 /// core holds.
-const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_OUTPUT)
+const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_OUTPUT) | (1u32 << TAG_RASTER)
 
 /// Whether the core answers an access at the aligned `addr`: a written part's register,
 /// or one of its own among those `address_tag` gives to an unwritten part or to none.
@@ -89,45 +89,20 @@ pub fn core_register(tag: u32, num: u32, width: u32, addr: u32) -> bool {
     match tag {
         TAG_OTHER => true,                                  // unknown addresses and RCNT
         TAG_OUTPUT => num == ARM9,                          // MASTER_BRIGHT
+        TAG_RASTER => num == ARM9,                          // held before the rasteriser is
         _ => false,
     }
 }
 
-/// A read off the I/O registers. A debug string reads the ARM9's RAM and BIOS; a BIOS and
-/// an address that belongs to nothing read 0; any other part but slot 2 is not written.
+/// A read off the I/O registers and video memory. A debug string reads the ARM9's RAM and
+/// BIOS; a BIOS and an address that belongs to nothing read 0.
 @cold
-fn off_page_read(mut sys: Sys, ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+fn off_page_read(sys: Sys, ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
     let tag: u32 = address_tag(num, addr)
-    if tag == TAG_RAM && num == ARM9 {
-        let v: u32 = 0u32
-        let _: bool = ram_read9(sys, ar, addr, width >> 3u32, mut v)
-        return v
-    }
     if tag == TAG_GBA { return cart_gba_read(sys, num, width, addr) }
-    if tag == TAG_RAM || tag == TAG_OTHER { return 0u32 }
-    unwritten(mut sys, tag)
-    0u32
-}
-
-/// A BIOS, slot 2 and an address that belongs to nothing take no write.
-@cold
-fn off_page_write(mut sys: Sys, num: u32, width: u32, addr: u32) {
-    let tag: u32 = address_tag(num, addr)
-    if tag == TAG_RAM || tag == TAG_OTHER || tag == TAG_GBA { return }
-    unwritten(mut sys, tag)
-}
-
-/// A register of a part that is not written, asked for by the I/O registers with no stream
-/// to answer it: the run stops. The access itself is for the checker of tools/io-vectors.
-@cold
-pub fn other_read(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32) -> u32 {
-    unwritten(mut sys, tag)
-    0u32
-}
-
-@cold
-pub fn other_write(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32, val: u32) {
-    unwritten(mut sys, tag)
+    let v: u32 = 0u32
+    if tag == TAG_RAM && num == ARM9 { let _: bool = ram_read9(sys, ar, addr, width >> 3u32, mut v) }
+    v
 }
 
 /// The read of a register the core answers, or with the stream off of any address. The
@@ -138,7 +113,7 @@ pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -
     if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
         if video_space(at) { return video_read(sys, ar, num, width, at) }
         if (at >> 24u32) == 4u32 { return wifi_read(mut sys, mut ar, width, at) }
-        return off_page_read(mut sys, ar, num, width, at)
+        return off_page_read(sys, ar, num, width, at)
     }
     if num == ARM9 {
         match width {
@@ -160,7 +135,7 @@ pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, 
     if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
         if video_space(at) { video_write(mut sys, mut ar, num, width, at, val) }
         else if (at >> 24u32) == 4u32 { wifi_write(mut sys, mut ar, width, at, val) }
-        else { off_page_write(mut sys, num, width, at) }
+        // a BIOS, slot 2 and an address that belongs to nothing take no write
         return
     }
     if num == ARM9 {

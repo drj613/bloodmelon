@@ -5,8 +5,7 @@
 /// A write takes the low bits of `val`. The reference decodes each width on its own, so
 /// a register may answer at one width and not at another.
 ///
-/// Registers with a unit of their own go to that unit's functions, and those of a part that
-/// is not written to `other_read` and `other_write` with that part's tag.
+/// Registers with a unit of their own go to that unit's functions.
 namespace nds;
 
 @derive(Copy)
@@ -52,22 +51,30 @@ fn in_math(addr: u32) -> bool { addr >= 0x0400_0280u32 && addr < 0x0400_02C0u32 
 
 /// The 2D and 3D engines' ranges, and the addresses of nothing.
 @inline(always)
-fn rest9_read(mut sys: Sys, width: u32, addr: u32) -> u32 {
+fn rest9_read(mut sys: Sys, mut ar: Arena, width: u32, addr: u32) -> u32 {
     if in_gpu2d_a(addr) || in_gpu2d_b(addr) {
         engine_read(sys, width, addr)
     } else if in_gpu3d(addr) {
-        other_read(mut sys, TAG_GX, ARM9, width, addr)
+        match width {
+            8u32 => gx_read8(mut sys, mut ar, addr),
+            16u32 => gx_read16(mut sys, mut ar, addr),
+            _ => gx_read32(mut sys, mut ar, addr),
+        }
     } else {
         unknown_io(mut sys, ARM9, false, width, addr, 0u32)
     }
 }
 
 @inline(always)
-fn rest9_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+fn rest9_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
     if in_gpu2d_a(addr) || in_gpu2d_b(addr) {
         engine_write(mut sys, width, addr, val)
     } else if in_gpu3d(addr) {
-        other_write(mut sys, TAG_GX, ARM9, width, addr, val)
+        match width {
+            8u32 => gx_write8(mut sys, mut ar, addr, val),
+            16u32 => gx_write16(mut sys, mut ar, addr, val),
+            _ => gx_write32(mut sys, mut ar, addr, val),
+        }
     } else {
         let _ = unknown_io(mut sys, ARM9, true, width, addr, val)
     }
@@ -111,7 +118,7 @@ pub fn io9_read8(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
             } else if addr >= 0x04FF_FA00u32 && addr < 0x04FF_FA10u32 {
                 emulator_id(addr - 0x04FF_FA00u32)
             } else {
-                rest9_read(mut sys, 8u32, addr)
+                rest9_read(mut sys, mut ar, 8u32, addr)
             }
         },
     }
@@ -121,7 +128,7 @@ pub fn io9_read16(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
     match addr {
         0x0400_0004u32 | 0x0400_0006u32 | 0x0400_0064u32 | 0x0400_0066u32 => lcd_read(sys, ARM9, 16u32, addr),
         0x0400_006Cu32 | 0x0400_106Cu32 => brightness_read(sys, 16u32, addr),
-        0x0400_0060u32 => other_read(mut sys, TAG_GX, ARM9, 16u32, addr),
+        0x0400_0060u32 => gx_read16(mut sys, mut ar, addr),
         0x0400_00B8u32 | 0x0400_00BAu32 | 0x0400_00C4u32 | 0x0400_00C6u32 | 0x0400_00D0u32 |
         0x0400_00D2u32 | 0x0400_00DCu32 | 0x0400_00DEu32 => dma_read_register(sys, ARM9, 16u32, addr),
         0x0400_00E0u32 | 0x0400_00E2u32 | 0x0400_00E4u32 | 0x0400_00E6u32 | 0x0400_00E8u32 |
@@ -149,7 +156,7 @@ pub fn io9_read16(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
             if in_math(addr) && (addr == 0x0400_0280u32 || (addr >= 0x0400_0290u32 && addr != 0x0400_02B2u32)) {
                 (math_word(sys, addr) >> ((addr & 2u32) * 8u32)) & 0xFFFFu32
             } else {
-                rest9_read(mut sys, 16u32, addr)
+                rest9_read(mut sys, mut ar, 16u32, addr)
             }
         },
     }
@@ -159,7 +166,7 @@ pub fn io9_read32(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
     match addr {
         0x0400_0004u32 | 0x0400_0064u32 => lcd_read(sys, ARM9, 32u32, addr),
         0x0400_006Cu32 | 0x0400_106Cu32 => brightness_read(sys, 32u32, addr),
-        0x0400_0060u32 => other_read(mut sys, TAG_GX, ARM9, 32u32, addr),
+        0x0400_0060u32 => gx_read32(mut sys, mut ar, addr),
         0x0400_00B0u32 | 0x0400_00B4u32 | 0x0400_00B8u32 | 0x0400_00BCu32 | 0x0400_00C0u32 |
         0x0400_00C4u32 | 0x0400_00C8u32 | 0x0400_00CCu32 | 0x0400_00D0u32 | 0x0400_00D4u32 |
         0x0400_00D8u32 | 0x0400_00DCu32 => dma_read_register(sys, ARM9, 32u32, addr),
@@ -194,7 +201,7 @@ pub fn io9_read32(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
         // NO$GBA's clock cycle counter
         0x04FF_FA20u32 => sys_clock_cycles(sys).to_u32(),
         0x04FF_FA24u32 => (sys_clock_cycles(sys) >> 32u32).to_u32(),
-        _ => rest9_read(mut sys, 32u32, addr),
+        _ => rest9_read(mut sys, mut ar, 32u32, addr),
     }
 }
 
@@ -205,7 +212,7 @@ pub fn io9_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
         0x0400_0064u32 | 0x0400_0065u32 | 0x0400_0066u32 | 0x0400_0067u32 |
         0x0400_0068u32 | 0x0400_0069u32 | 0x0400_006Au32 | 0x0400_006Bu32 => lcd_write(mut sys, ARM9, 8u32, addr, v),
         0x0400_006Cu32 | 0x0400_006Du32 | 0x0400_106Cu32 | 0x0400_106Du32 => brightness_write(mut sys, 8u32, addr, v),
-        0x0400_0060u32 | 0x0400_0061u32 => other_write(mut sys, TAG_GX, ARM9, 8u32, addr, v),
+        0x0400_0060u32 | 0x0400_0061u32 => gx_write8(mut sys, mut ar, addr, v),
         0x0400_0132u32 => sys.guest.keys.control[ARM9.to_u64()] = (sys.guest.keys.control[ARM9.to_u64()] & 0xFF00u32) | v,
         0x0400_0133u32 => sys.guest.keys.control[ARM9.to_u64()] = (sys.guest.keys.control[ARM9.to_u64()] & 0x00FFu32) | (v << 8u32),
         0x0400_0181u32 => ipc_write_sync(mut sys, mut ar, ARM9, v << 8u32),
@@ -221,7 +228,7 @@ pub fn io9_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
         0x0400_0248u32 | 0x0400_0249u32 => vram_cnt_write(mut sys, addr - 0x0400_0241u32, v),
         0x0400_0300u32 => write_postflg9(mut sys, v),
         0x04FF_FA1Cu32 => {},       // NO$GBA "char out": only the reference's log sees it
-        _ => rest9_write(mut sys, 8u32, addr, v),
+        _ => rest9_write(mut sys, mut ar, 8u32, addr, v),
     }
 }
 
@@ -231,7 +238,7 @@ pub fn io9_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
         0x0400_0004u32 | 0x0400_0006u32 | 0x0400_0064u32 | 0x0400_0066u32 | 0x0400_0068u32 |
         0x0400_006Au32 => lcd_write(mut sys, ARM9, 16u32, addr, v),
         0x0400_006Cu32 | 0x0400_106Cu32 => brightness_write(mut sys, 16u32, addr, v),
-        0x0400_0060u32 => other_write(mut sys, TAG_GX, ARM9, 16u32, addr, v),
+        0x0400_0060u32 => gx_write16(mut sys, mut ar, addr, v),
         0x0400_00B8u32 | 0x0400_00BAu32 | 0x0400_00C4u32 | 0x0400_00C6u32 | 0x0400_00D0u32 |
         0x0400_00D2u32 | 0x0400_00DCu32 | 0x0400_00DEu32 => dma_write_register(mut sys, mut ar, ARM9, 16u32, addr, v),
         0x0400_00E0u32 | 0x0400_00E2u32 | 0x0400_00E4u32 | 0x0400_00E6u32 | 0x0400_00E8u32 |
@@ -269,7 +276,7 @@ pub fn io9_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
         0x0400_02B0u32 => sqrt_write_control(mut sys, v),
         0x0400_0300u32 => write_postflg9(mut sys, v),
         0x0400_0304u32 => write_powcnt1(mut sys, mut ar, v),
-        _ => rest9_write(mut sys, 16u32, addr, v),
+        _ => rest9_write(mut sys, mut ar, 16u32, addr, v),
     }
 }
 
@@ -277,7 +284,7 @@ pub fn io9_write32(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
     match addr {
         0x0400_0004u32 | 0x0400_0064u32 | 0x0400_0068u32 => lcd_write(mut sys, ARM9, 32u32, addr, val),
         0x0400_006Cu32 | 0x0400_106Cu32 => brightness_write(mut sys, 32u32, addr, val),
-        0x0400_0060u32 => other_write(mut sys, TAG_GX, ARM9, 32u32, addr, val),
+        0x0400_0060u32 => gx_write32(mut sys, mut ar, addr, val),
         0x0400_00B0u32 | 0x0400_00B4u32 | 0x0400_00B8u32 | 0x0400_00BCu32 | 0x0400_00C0u32 |
         0x0400_00C4u32 | 0x0400_00C8u32 | 0x0400_00CCu32 | 0x0400_00D0u32 | 0x0400_00D4u32 |
         0x0400_00D8u32 | 0x0400_00DCu32 => dma_write_register(mut sys, mut ar, ARM9, 32u32, addr, val),
@@ -317,7 +324,7 @@ pub fn io9_write32(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
         0x04FF_FA10u32 => print_raw(mut sys, mut ar, val),
         0x04FF_FA14u32 | 0x04FF_FA18u32 => print_formatted(mut sys, mut ar, val),
         0x04FF_FA1Cu32 => {},
-        _ => rest9_write(mut sys, 32u32, addr, val),
+        _ => rest9_write(mut sys, mut ar, 32u32, addr, val),
     }
 }
 

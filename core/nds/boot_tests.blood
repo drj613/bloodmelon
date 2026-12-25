@@ -99,19 +99,9 @@ fn state_hash(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> u64 {
     xxh64(file.view_of())
 }
 
-/// Runs to the end of a frame without a stream. Until the geometry engine is part of the
-/// run, the run stops at each of its calls; these programs give it no command.
+/// Runs to the end of a frame without a stream.
 fn finish_frame(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
-    loop {
-        match run(mut c9, mut c7, mut sys, mut ar) {
-            Stopped.Frame => return,
-            Stopped.Error { why } => {
-                assert why == ERROR_UNWRITTEN + TAG_GX || why == ERROR_UNWRITTEN + TAG_GEOMETRY
-                sys.guest.conductor.error = 0u32
-            },
-            _ => assert false,
-        }
-    }
+    assert run(mut c9, mut c7, mut sys, mut ar) is Stopped.Frame
 }
 
 /// The state after boot, then the instructions of two frames: how many each CPU ran, and

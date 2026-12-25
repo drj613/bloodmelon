@@ -174,26 +174,32 @@ fn error_of(stopped: Stopped) -> u32 {
     }
 }
 
-/// With the stream off, a turn that waits for the geometry FIFO stops the run and names the
-/// 3D engine.
+/// With the stream off, a pass that captures a line stops the run and names the part that
+/// would compose it.
 /// The error is part of the guest's state: whoever restores that state gets it again.
 fn unwritten_part_stops(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = Sys.new()
-    sys.guest.conductor.cpu_stop = STOP_GX_STALL
+    sys.guest.conductor.phase = PHASE_PASS
+    sys.guest.conductor.pass_mask = 1u32 << EVENT_LCD
+    sys.guest.events.list[EVENT_LCD.to_u64()].func = LCD_START_HBLANK
+    sys.guest.lcd.capture_enable = true
+    vram_cnt_write(mut sys, 0u32, 0x80u32)               // to bank A, on the LCDC bus
     // ends a run that goes on
     sys.host.pause_in = 100u64
-    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_GX
+    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_LINES2D
+    assert sys.guest.conductor.phase == PHASE_PASS
     let restored: Sys = Sys.new()
     restored.guest = sys.guest
     restored.host.pause_in = 100u64
-    assert error_of(run(mut c9, mut c7, mut restored, mut ar)) == ERROR_UNWRITTEN + TAG_GX
+    assert error_of(run(mut c9, mut c7, mut restored, mut ar)) == ERROR_UNWRITTEN + TAG_LINES2D
     assert restored.host.pause_in == 100u64         // and nothing ran
 }
 
 /// What a run says that starts at `phase` with the CPUs stopped for `stop`, and the phase it
 /// leaves.
 fn error_from(phase: u32, stop: u32, mut c9: Cpu, mut c7: Cpu, mut ar: Arena) -> (u32, u32) {
-    let sys: Sys = Sys.new()
+    // the stream holds nothing, so the first record a step makes fails
+    let sys: Sys = expecting([])
     sys.guest.conductor.phase = phase
     sys.guest.conductor.cpu_stop = stop
     let why: u32 = error_of(run(mut c9, mut c7, mut sys, mut ar))
@@ -202,8 +208,8 @@ fn error_from(phase: u32, stop: u32, mut c9: Cpu, mut c7: Cpu, mut ar: Arena) ->
 
 /// The run ends with the step that fails, and the first error is the one it reports.
 fn errors_stop_at_once(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
-    assert error_from(PHASE_SLICE, STOP_GX_STALL, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_GX, PHASE_CPU9_END)
-    assert error_from(PHASE_CPU9_END, 0u32, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_GX, PHASE_ARM7)
+    assert error_from(PHASE_SLICE, STOP_GX_STALL, mut c9, mut c7, mut ar) == (ERROR_STREAM, PHASE_CPU9_END)
+    assert error_from(PHASE_CPU9_END, 0u32, mut c9, mut c7, mut ar) == (ERROR_STREAM, PHASE_ARM7)
     // a pass step whose fire has no record in the stream
     let pass: Sys = expecting([])
     pass.guest.conductor.phase = PHASE_PASS
@@ -278,7 +284,7 @@ fn units_answer(mut ar: Arena) {
 /// names: RCNT is in no part's.
 fn record_of_a_call_to_rcnt_lands(mut ar: Arena) {
     let records: [Expect; 1] = [
-        Expect { kind: K_WRITE, from: TAG_GX, to: TAG_OTHER, depth: 1u32, a: 0x0400_0134u32, b: 16u32, c: ARM7, d: 0x8100u32 },
+        Expect { kind: K_WRITE, from: TAG_LINES2D, to: TAG_OTHER, depth: 1u32, a: 0x0400_0134u32, b: 16u32, c: ARM7, d: 0x8100u32 },
     ]
     let sys: Sys = expecting(records)
     assert follow_one(mut sys, mut ar)
@@ -456,7 +462,7 @@ fn wrong_value_names_the_read(mut ar: Arena) {
 /// The same for a device that reads other RAM than the stream's.
 fn other_ram_names_the_read(mut ar: Arena) {
     let records: [Expect; 1] = [
-        Expect { kind: K_READ, from: TAG_GX, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, d: 0x1234_5678u32 },
+        Expect { kind: K_READ, from: TAG_LINES2D, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, d: 0x1234_5678u32 },
     ]
     let sys: Sys = expecting(records)
     assert follow_one(mut sys, mut ar)

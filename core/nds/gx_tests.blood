@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// What no guest program sees of the 3D engine: its registers are write-only, and only the
+/// rasteriser reads what VBlank latches.
+namespace nds;
+
+extern service GxTest {
+    @c_symbol("core_gx_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+const POWER_BOTH: u32 = 0x000C
+const POWER_GEOMETRY: u32 = 0x0008
+const POWER_RENDERING: u32 = 0x0004
+
+/// Latches what the registers hold and returns whether that frame is the one before again.
+fn latch_identical(mut g: Gx) -> bool {
+    latch_render_registers(mut g)
+    g.render_frame_identical
+}
+
+test "a frame is identical when no register it draws with changed and nothing was swapped in" {
+    let g: Gx = Gx {}
+    assert latch_identical(mut g)
+    g.geometry.disp_cnt = 1u32
+    assert !latch_identical(mut g)
+    g.alpha_ref = 1u8
+    assert !latch_identical(mut g)
+    g.clear_attr1 = 1u32
+    assert !latch_identical(mut g)
+    g.clear_attr2 = 1u32
+    assert !latch_identical(mut g)
+    g.fog_color = 1u32
+    assert !latch_identical(mut g)
+    g.fog_offset = 1u32
+    assert !latch_identical(mut g)
+    g.edge_table[7u64] = 1u16
+    assert !latch_identical(mut g)
+    g.toon_table[31u64] = 1u16
+    assert !latch_identical(mut g)
+    g.fog_density[31u64] = 1u8
+    assert !latch_identical(mut g)
+    assert latch_identical(mut g)
+    g.geometry.flush_request = 1u32
+    assert !latch_identical(mut g)
+}
+
+// melonDS holds the stack levels as signed words and loads any value, so a level below 0 is
+// not an overflow.
+test "a push at a loaded matrix stack level below 0 raises no stack error" {
+    let g: Gx = Gx {}
+    for mode in 0u32..4u32 {
+        g.geometry.matrix_mode = mode
+        g.geometry.proj_stack_pointer = 0xFFFF_FFFFu32
+        g.geometry.pos_stack_pointer = 0xFFFF_FFFFu32
+        g.geometry.tex_stack_pointer = 0xFFFF_FFFFu32
+        g.geometry.execute(mut g.ram, 0x11u32, 0u32)
+        assert g.geometry.gx_stat == 0u32
+    }
+}
+
+fn set_power(mut sys: Sys, mut ar: Arena, power: u32) { w9(mut sys, mut ar, 16u32, 0x0400_0304u32, power) }
+
+fn takes_words(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    w9(mut sys, mut ar, 32u32, 0x0400_0060u32, 0xFFFF_CFFFu32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0338u32, 0x2222_1111u32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0340u32, 0xFFFF_FFF1u32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0350u32, 0x1234_5678u32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0354u32, 0x2345_6789u32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0358u32, 0x3456_789Au32)
+    w9(mut sys, mut ar, 32u32, 0x0400_035Cu32, 0xFFFF_FFF2u32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0364u32, 0xFFFE_8180u32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0384u32, 0x4444_3333u32)
+    w9(mut sys, mut ar, 32u32, 0x0400_0610u32, 0xFFFF_8001u32)
+    let g: Gx = sys.guest.gx
+    assert g.geometry.disp_cnt == 0x4FFFu32 && g.alpha_ref == 0x11u8
+    assert g.edge_table[4u64] == 0x1111u16 && g.edge_table[5u64] == 0x2222u16
+    assert g.clear_attr1 == 0x1234_5678u32 && g.clear_attr2 == 0x2345_6789u32
+    assert g.fog_color == 0x3456_789Au32 && g.fog_offset == 0x7FF2u32
+    assert g.fog_density[4u64] == 0u8 && g.fog_density[5u64] == 1u8
+    assert g.fog_density[6u64] == 0x7Eu8 && g.fog_density[7u64] == 0x7Fu8
+    assert g.toon_table[2u64] == 0x3333u16 && g.toon_table[3u64] == 0x4444u16
+    assert g.geometry.zero_dot_limit == 0x3FFu32
+}
+
+fn takes_halfwords(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    for r in [0x0400_0350u32, 0x0400_0354u32, 0x0400_0358u32] {
+        w9(mut sys, mut ar, 32u32, r, 0xAAAA_BBBBu32)
+        w9(mut sys, mut ar, 16u32, r, 0x1111u32)
+    }
+    let g: Gx = sys.guest.gx
+    assert g.clear_attr1 == 0xAAAA_1111u32 && g.clear_attr2 == 0xAAAA_1111u32 && g.fog_color == 0xAAAA_1111u32
+    for r in [0x0400_0352u32, 0x0400_0356u32, 0x0400_035Au32] { w9(mut sys, mut ar, 16u32, r, 0x2222u32) }
+    w9(mut sys, mut ar, 16u32, 0x0400_0060u32, 0xCFFBu32)
+    w9(mut sys, mut ar, 16u32, 0x0400_033Eu32, 0x3333u32)
+    w9(mut sys, mut ar, 16u32, 0x0400_0340u32, 0xFFF2u32)
+    w9(mut sys, mut ar, 16u32, 0x0400_035Cu32, 0xFFF3u32)
+    w9(mut sys, mut ar, 16u32, 0x0400_037Eu32, 0x8584u32)
+    w9(mut sys, mut ar, 16u32, 0x0400_03BEu32, 0x5555u32)
+    w9(mut sys, mut ar, 16u32, 0x0400_0610u32, 0x8002u32)
+    g = sys.guest.gx
+    assert g.clear_attr1 == 0x2222_1111u32 && g.clear_attr2 == 0x2222_1111u32 && g.fog_color == 0x2222_1111u32
+    assert g.geometry.disp_cnt == 0x4FFBu32 && g.alpha_ref_val == 0x12u8 && g.alpha_ref == 0u8
+    assert g.edge_table[7u64] == 0x3333u16 && g.toon_table[31u64] == 0x5555u16
+    assert g.fog_offset == 0x7FF3u32 && g.fog_density[30u64] == 4u8 && g.fog_density[31u64] == 5u8
+    assert g.geometry.zero_dot_limit == 0x5FFu32
+    // turning the alpha test on takes the reference value written before
+    w9(mut sys, mut ar, 16u32, 0x0400_0060u32, 4u32)
+    assert sys.guest.gx.alpha_ref == 0x12u8
+}
+
+fn takes_bytes(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    w9(mut sys, mut ar, 16u32, 0x0400_0060u32, 4u32)
+    for r in [0x0400_0330u32, 0x0400_0380u32] {
+        w9(mut sys, mut ar, 16u32, r, 0xAABBu32)
+        w9(mut sys, mut ar, 8u32, r, 0x11u32)
+    }
+    assert sys.guest.gx.edge_table[0u64] == 0xAA11u16 && sys.guest.gx.toon_table[0u64] == 0xAA11u16
+    for r in [0x0400_0331u32, 0x0400_0381u32] { w9(mut sys, mut ar, 8u32, r, 0x22u32) }
+    w9(mut sys, mut ar, 8u32, 0x0400_0340u32, 0xF3u32)
+    w9(mut sys, mut ar, 8u32, 0x0400_037Fu32, 0x86u32)
+    // these take no byte
+    for r in [0x0400_0060u32, 0x0400_0350u32, 0x0400_0354u32, 0x0400_0358u32, 0x0400_035Cu32] {
+        w9(mut sys, mut ar, 8u32, r, 0x77u32)
+    }
+    let g: Gx = sys.guest.gx
+    assert g.edge_table[0u64] == 0x2211u16 && g.toon_table[0u64] == 0x2211u16
+    assert g.alpha_ref == 0x13u8 && g.fog_density[31u64] == 6u8
+    assert g.geometry.disp_cnt == 4u32 && g.clear_attr1 == 0u32 && g.clear_attr2 == 0u32
+    assert g.fog_color == 0u32 && g.fog_offset == 0u32
+}
+
+/// The registers below 0x04000400 follow the rendering power, those above the geometry
+/// engine's, and `DISP3DCNT` neither.
+fn power_gates_writes(mut ar: Arena) {
+    for power in [0u32, POWER_GEOMETRY, POWER_RENDERING] {
+        let sys: Sys = Sys.new()
+        set_power(mut sys, mut ar, power)
+        w9(mut sys, mut ar, 32u32, 0x0400_0060u32, 1u32)
+        w9(mut sys, mut ar, 32u32, 0x0400_0350u32, 1u32)
+        w9(mut sys, mut ar, 16u32, 0x0400_0380u32, 1u32)
+        w9(mut sys, mut ar, 8u32, 0x0400_0360u32, 1u32)
+        w9(mut sys, mut ar, 32u32, 0x0400_0610u32, 1u32)
+        let g: Gx = sys.guest.gx
+        assert g.geometry.disp_cnt == 1u32
+        let rendering: u32 = if power == POWER_RENDERING { 1u32 } else { 0u32 }
+        assert g.clear_attr1 == rendering && g.toon_table[0u64].to_u32() == rendering
+        assert g.fog_density[0u64].to_u32() == rendering
+        assert (g.geometry.zero_dot_limit == 0x3FFu32) == (power == POWER_GEOMETRY)
+    }
+}
+
+/// Every width of a `GXSTAT` write that clears the stack error empties two stacks and keeps
+/// the position stack's level.
+fn error_clears_two_stacks(mut ar: Arena) {
+    for width in [8u32, 16u32, 32u32] {
+        let sys: Sys = Sys.new()
+        set_power(mut sys, mut ar, POWER_BOTH)
+        sys.guest.gx.geometry.gx_stat = 0x8000u32
+        sys.guest.gx.geometry.proj_stack_pointer = 1u32
+        sys.guest.gx.geometry.pos_stack_pointer = 1u32
+        sys.guest.gx.geometry.tex_stack_pointer = 1u32
+        if width == 8u32 { w9(mut sys, mut ar, 8u32, 0x0400_0601u32, 0x80u32) }
+        else { w9(mut sys, mut ar, width, 0x0400_0600u32, 0x8000u32) }
+        let g: geometry.Geometry = sys.guest.gx.geometry
+        assert g.gx_stat == 0u32 && g.proj_stack_pointer == 0u32 && g.tex_stack_pointer == 0u32
+        assert g.pos_stack_pointer == 1u32
+    }
+}
+
+fn counts_read_back(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    sys.guest.gx.geometry.num_polygons = 0x123u32
+    sys.guest.gx.geometry.num_vertices = 0x456u32
+    assert r9(mut sys, mut ar, 16u32, 0x0400_0604u32) == 0x123u32
+    assert r9(mut sys, mut ar, 16u32, 0x0400_0606u32) == 0x456u32
+    assert r9(mut sys, mut ar, 32u32, 0x0400_0604u32) == 0x0456_0123u32
+}
+
+/// VBlank compares and latches before the swap it ends, and only while rendering is on. A
+/// power off empties what was latched.
+fn vblank_latches(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    gx_vblank(mut sys)
+    gx_vblank(mut sys)
+    assert sys.guest.gx.render_frame_identical
+    sys.guest.gx.geometry.flush_request = 1u32
+    gx_vblank(mut sys)
+    assert !sys.guest.gx.render_frame_identical && sys.guest.gx.geometry.flush_request == 0u32
+
+    sys.guest.gx.clear_attr1 = 5u32
+    gx_vblank(mut sys)
+    assert sys.guest.gx.render.clear_attr1 == 5u32
+    set_power(mut sys, mut ar, POWER_GEOMETRY)
+    assert sys.guest.gx.render.clear_attr1 == 0x3F00_0000u32
+    gx_vblank(mut sys)
+    assert sys.guest.gx.render.clear_attr1 == 0x3F00_0000u32
+}
+
+/// A `VCOUNT` write that changes the next line abandons the picture, until the frame ends.
+fn vcount_abandons_the_picture(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    sys.guest.lcd.next_vcount = 100u32
+    w9(mut sys, mut ar, 16u32, 0x0400_0006u32, 100u32)
+    assert !sys.guest.gx.abort_frame
+    w9(mut sys, mut ar, 16u32, 0x0400_0006u32, 101u32)
+    assert sys.guest.gx.abort_frame
+    w9(mut sys, mut ar, 16u32, 0x0400_0006u32, 101u32)
+    assert sys.guest.gx.abort_frame
+    lcd_event(mut sys, mut ar, EVENT_LCD, LCD_FINISH_FRAME, 263u32)
+    assert !sys.guest.gx.abort_frame
+}
+
+/// A stalled ARM9 waits for the command that runs, and never backwards.
+fn cycles_left(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    sys.guest.gx.geometry.cycle_count = 7i32
+    assert gx_cycles(mut sys) == 7u32
+    sys.guest.gx.geometry.cycle_count = -7i32
+    assert gx_cycles(mut sys) == 0u32
+}
+
+/// Sleep mode passes the engine by: what is queued has no time to catch up on.
+fn sleep_takes_the_clock_along(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    set_power(mut sys, mut ar, POWER_BOTH)
+    sys.guest.conductor.frame_target = 1000u64
+    enter_sleep(mut sys)
+    let _: bool = sleep_step(mut sys, mut ar)
+    assert sys.guest.gx.timestamp == sys.guest.lines[1u64].ts && sys.guest.gx.timestamp != 0u64
+}
+
+/// Whether the frame repeats the last one is not in a savestate: a save forgets it as a load
+/// does.
+fn states_forget_the_last_frame(mut ar: Arena) {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    let sys: Sys = Sys.new()
+    sys.guest.gx.render_frame_identical = true
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    assert !sys.guest.gx.render_frame_identical
+    sys.guest.gx.render_frame_identical = true
+    assert load_state(move file, mut c9, mut c7, mut sys, mut ar) is Option.None
+    assert !sys.guest.gx.render_frame_identical
+}
+
+@c_fn("core_gx_test")
+fn gx_test(mut ar: Arena) -> u32 {
+    takes_words(mut ar)
+    takes_halfwords(mut ar)
+    takes_bytes(mut ar)
+    power_gates_writes(mut ar)
+    error_clears_two_stacks(mut ar)
+    counts_read_back(mut ar)
+    vblank_latches(mut ar)
+    vcount_abandons_the_picture(mut ar)
+    cycles_left(mut ar)
+    sleep_takes_the_clock_along(mut ar)
+    states_forget_the_last_frame(mut ar)
+    1u32
+}
+
+test "the 3D engine's registers, latches and power" {
+    provide { std.os.Libc } {
+        provide { std.Unsafe } {
+            provide { std.sys.Host, Os, GxTest, Call } { with_arena(GxTest.enter()) }
+        }
+    }
+}

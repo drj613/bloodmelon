@@ -65,7 +65,7 @@ pub fn restart_3d(mut sys: Sys) {
 pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {
     if recording(sys) { record_lcd_power(mut sys, val) }
     power_video(mut sys.guest.video, val)
-    gx_enable(mut sys, mut ar, (val >> 3u32) & 1u32, (val >> 2u32) & 1u32)
+    gx_enable(mut sys, (val >> 3u32) & 1u32, (val >> 2u32) & 1u32)
     if recording(sys) { close_call(mut sys) }
 }
 
@@ -79,6 +79,8 @@ pub fn lcd_event(mut sys: Sys, mut ar: Arena, id: u32, func: u32, param: u32) {
         start_scanline(mut sys, mut ar, param)
     } else if func == LCD_FINISH_FRAME {
         sys.guest.lcd.total_scanlines = param & 0xFFFFu32
+        // where the renderer restarts an abandoned frame
+        sys.guest.gx.abort_frame = false
     }
 }
 
@@ -109,7 +111,7 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
         stop_dmas(mut sys, ARM9, 4u32)
         check_dmas(mut sys, ARM9, 1u32)
         check_dmas(mut sys, ARM7, 0x11u32)
-        gx_vblank(mut sys, mut ar)
+        gx_vblank(mut sys)
         if sys.guest.lcd.capture_enable {
             sys.guest.lcd.capture_cnt &= 0x7FFF_FFFFu32
             sys.guest.lcd.capture_enable = false
@@ -195,7 +197,10 @@ fn set_stat(mut sys: Sys, num: u32, val: u32, mask: u32) {
 }
 
 fn set_vcount(mut sys: Sys, val: u32, mask: u32) {
-    sys.guest.lcd.next_vcount = (sys.guest.lcd.next_vcount & (~mask & 0xFFFFu32)) | (val & mask & 0x1FFu32)
+    let next: u32 = (sys.guest.lcd.next_vcount & (~mask & 0xFFFFu32)) | (val & mask & 0x1FFu32)
+    // a change makes the renderer give up the frame it is drawing
+    if next != sys.guest.lcd.next_vcount { sys.guest.gx.abort_frame = true }
+    sys.guest.lcd.next_vcount = next
     sys.guest.lcd.vcount_written = true
 }
 

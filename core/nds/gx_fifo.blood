@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: CmdFIFOWrite, CmdFIFORead, WriteToGXFIFO, CheckFIFOIRQ,
+// CheckFIFODMA; FIFO.h). Copyright 2016-2026 melonDS team.
+
+/// The way into the geometry engine: the 256-entry command FIFO, the 4-entry pipe behind it
+/// that the engine reads, the 64-entry queue in front of it that holds what a stalled
+/// writer still had to say, and the FIFO's interrupt and DMA request.
+namespace nds;
+
+const IRQ_GXFIFO: u32 = 21
+const GXSTAT_BUSY: u32 = 1u32 << 27u32
+const GXSTAT_STACK_BUSY: u32 = 1u32 << 14u32
+const GXSTAT_TEST_BUSY: u32 = 1u32
+
+/// The write of an entry to a ring that may be full, which drops it.
+fn ring_write(mut entries: [u64], mut num_occupied: u32, mut write_pos: u32, entry: u64) {
+    let size: u32 = entries.len().to_u32()
+    if num_occupied >= size { return }
+    entries[write_pos.to_u64()] = entry
+    write_pos = if write_pos + 1u32 >= size { 0u32 } else { write_pos + 1u32 }
+    num_occupied += 1u32
+}
+
+/// The oldest entry of a ring. An empty one gives the entry before its read position
+/// again and stays as it is.
+fn ring_read(entries: [u64], mut num_occupied: u32, mut read_pos: u32) -> u64 {
+    let size: u32 = entries.len().to_u32()
+    if num_occupied == 0u32 { return entries[(if read_pos == 0u32 { size } else { read_pos } - 1u32).to_u64()] }
+    let entry: u64 = entries[read_pos.to_u64()]
+    read_pos = if read_pos + 1u32 >= size { 0u32 } else { read_pos + 1u32 }
+    num_occupied -= 1u32
+    entry
+}
+
+/// One entry from a command port: into the pipe while the FIFO is empty and the pipe has
+/// room, else into the FIFO. A full FIFO sends it to the stall queue and stops the writer,
+/// with `GXSTAT` and the counts of queued commands untouched until it leaves that queue.
+pub fn gx_fifo_write(mut sys: Sys, command: u32, param: u32) {
+    // the three unused bytes of an entry are zero
+    let entry: u64 = param.to_u64() | ((command & 0xFFu32).to_u64() << 32u32)
+    if sys.guest.gx.fifo.num_occupied == 0u32 && sys.guest.gx.pipe.num_occupied < 4u32 {
+        ring_write(mut sys.guest.gx.pipe.entries, mut sys.guest.gx.pipe.num_occupied, mut sys.guest.gx.pipe.write_pos, entry)
+    } else if sys.guest.gx.fifo.num_occupied >= 256u32 {
+        ring_write(mut sys.guest.gx.stall_queue.entries, mut sys.guest.gx.stall_queue.num_occupied,
+            mut sys.guest.gx.stall_queue.write_pos, entry)
+        gxfifo_stall(mut sys)
+        return
+    } else {
+        ring_write(mut sys.guest.gx.fifo.entries, mut sys.guest.gx.fifo.num_occupied, mut sys.guest.gx.fifo.write_pos, entry)
+    }
+
+    sys.guest.gx.geometry.gx_stat |= GXSTAT_BUSY
+    match command & 0xFFu32 {
+        0x11u32 | 0x12u32 => {
+            sys.guest.gx.geometry.gx_stat |= GXSTAT_STACK_BUSY
+            sys.guest.gx.geometry.num_push_pop = sys.guest.gx.geometry.num_push_pop.wrapping_add(1u32)
+        },
+        0x70u32 | 0x71u32 | 0x72u32 => {
+            sys.guest.gx.geometry.gx_stat |= GXSTAT_TEST_BUSY
+            sys.guest.gx.geometry.num_test = sys.guest.gx.geometry.num_test.wrapping_add(1u32)
+        },
+        _ => {},
+    }
+}
+
+fn pipe_refill(mut sys: Sys) {
+    if sys.guest.gx.fifo.num_occupied == 0u32 { return }
+    let entry: u64 = ring_read(sys.guest.gx.fifo.entries, mut sys.guest.gx.fifo.num_occupied, mut sys.guest.gx.fifo.read_pos)
+    ring_write(mut sys.guest.gx.pipe.entries, mut sys.guest.gx.pipe.num_occupied, mut sys.guest.gx.pipe.write_pos, entry)
+}
+
+/// The engine takes the next entry from the pipe. A pipe half empty takes two from the
+/// FIFO, the stall queue empties into the room that makes, and the FIFO asks for DMA and
+/// its interrupt.
+pub fn gx_fifo_read(mut sys: Sys, mut ar: Arena) -> u64 {
+    let entry: u64 = ring_read(sys.guest.gx.pipe.entries, mut sys.guest.gx.pipe.num_occupied, mut sys.guest.gx.pipe.read_pos)
+    if sys.guest.gx.pipe.num_occupied <= 2u32 {
+        pipe_refill(mut sys)
+        pipe_refill(mut sys)
+        if sys.guest.gx.stall_queue.num_occupied != 0u32 {
+            while sys.guest.gx.stall_queue.num_occupied != 0u32 && sys.guest.gx.fifo.num_occupied < 256u32 {
+                let waiting: u64 = ring_read(sys.guest.gx.stall_queue.entries,
+                    mut sys.guest.gx.stall_queue.num_occupied, mut sys.guest.gx.stall_queue.read_pos)
+                gx_fifo_write(mut sys, (waiting >> 32u32).to_u32(), waiting.to_u32())
+            }
+            if sys.guest.gx.stall_queue.num_occupied == 0u32 { gxfifo_unstall(mut sys) }
+        }
+        gx_check_dma(mut sys)
+        gx_check_irq(mut sys, mut ar)
+    }
+    entry
+}
+
+/// The port that takes packed commands: a word of up to four command numbers, then their
+/// parameters. A command without parameters is queued by the write that reaches it, and a
+/// word of zeros queues one NOP.
+pub fn gx_fifo_port(mut sys: Sys, val: u32) {
+    if sys.guest.gx.num_commands == 0u32 {
+        sys.guest.gx.num_commands = 4u32
+        sys.guest.gx.cur_command = val
+        sys.guest.gx.param_count = 0u32
+        sys.guest.gx.total_params = geometry.param_count(val & 0xFFu32)
+        if sys.guest.gx.total_params > 0u32 { return }
+    } else {
+        sys.guest.gx.param_count = sys.guest.gx.param_count.wrapping_add(1u32)
+    }
+
+    while true {
+        if (sys.guest.gx.cur_command & 0xFFu32) != 0u32
+            || (sys.guest.gx.num_commands == 4u32 && sys.guest.gx.cur_command == 0u32) {
+            gx_fifo_write(mut sys, sys.guest.gx.cur_command, val)
+        }
+        if sys.guest.gx.param_count >= sys.guest.gx.total_params {
+            sys.guest.gx.cur_command >>= 8u32
+            sys.guest.gx.num_commands -= 1u32
+            if sys.guest.gx.num_commands == 0u32 { break }
+            sys.guest.gx.param_count = 0u32
+            sys.guest.gx.total_params = geometry.param_count(sys.guest.gx.cur_command & 0xFFu32)
+        }
+        if sys.guest.gx.param_count < sys.guest.gx.total_params { break }
+    }
+}
+
+/// `CheckFIFOIRQ`: the interrupt is a level. `GXSTAT` bits 30 and 31 ask for it while the
+/// FIFO is less than half full (1) or empty (2).
+pub fn gx_check_irq(mut sys: Sys, mut ar: Arena) {
+    if recording(sys) { record_gx_check_irq(mut sys) }
+    let level: u32 = sys.guest.gx.fifo.num_occupied
+    let asked: bool = match sys.guest.gx.geometry.gx_stat >> 30u32 {
+        1u32 => level < 128u32,
+        2u32 => level == 0u32,
+        _ => false,
+    }
+    if asked { set_irq(mut sys, mut ar, ARM9, IRQ_GXFIFO) } else { clear_irq(mut sys, ARM9, IRQ_GXFIFO) }
+    if recording(sys) { close_call(mut sys) }
+}
+
+/// `CheckFIFODMA`: the FIFO's DMA channels start while it is less than half full.
+pub fn gx_check_dma(mut sys: Sys) {
+    if recording(sys) { record_gx_check_dma(mut sys) }
+    if sys.guest.gx.fifo.num_occupied < 128u32 { check_dmas(mut sys, ARM9, 7u32) }
+    if recording(sys) { close_call(mut sys) }
+}

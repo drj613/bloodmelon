@@ -152,7 +152,7 @@ fn write_cnt(mut sys: Sys, mut ar: Arena, n: u64, val: u32) {
     } else if mode == 0x05u32 || mode == 0x12u32 {
         cart_check_dma(mut sys, cpu)
     } else if mode == 0x07u32 {
-        gx_check_dma(mut sys, mut ar)
+        gx_check_dma(mut sys)
     }
 }
 
@@ -332,7 +332,7 @@ fn finish(cpu: u32, mut sys: Sys, mut ar: Arena, n: u64) {
         if sys.guest.dma.channel[n].iter_count == 0u32 {
             sys.guest.dma.channel[n].running = 0u32
             resume_cpu(mut sys, cpu, 1u32 << num)
-            if cpu == ARM9 && sys.guest.dma.channel[n].start_mode == 0x07u32 { gx_check_dma(mut sys, mut ar) }
+            if cpu == ARM9 && sys.guest.dma.channel[n].start_mode == 0x07u32 { gx_check_dma(mut sys) }
         }
         return
     }

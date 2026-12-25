@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (GPU3D.h, GPU3D.cpp). Copyright 2016-2026 melonDS team.
 
-/// The 3D engine: the command FIFOs, the registers the geometry engine does not hold,
-/// polygon and vertex RAM and the list of polygons to draw.
+/// The state of the 3D engine and how a savestate holds it: the command FIFOs, the
+/// registers the geometry engine does not hold, polygon and vertex RAM and the list of
+/// polygons to draw.
 namespace nds;
 
 // A FIFO entry is a parameter word, a command byte and three bytes the reference writes
@@ -59,6 +60,9 @@ pub struct Gx {
     render_xpos: u16 = 0,
     timestamp: u64 = 0,
     abort_frame: bool = false,
+    /// The frame latched at the last VBlank draws what the one before drew. Not in a
+    /// savestate: false after a load and after a save.
+    render_frame_identical: bool = false,
     geometry_enabled: bool = false,
     rendering_enabled: bool = false,
     /// Vertex and polygon RAM, and the list of polygons to draw.
@@ -207,7 +211,7 @@ fn walk_gp3d(mut c: Codec, mut g: Gx) {
     c.u32_max("CmdPIPE ReadPos", mut g.pipe.read_pos, 3u32)
     c.u32_max("CmdPIPE WritePos", mut g.pipe.write_pos, 3u32)
     c.u64s(mut g.pipe.entries)
-    c.u32(mut g.num_commands)
+    c.u32_max("NumCommands", mut g.num_commands, 4u32)
     c.u32(mut g.cur_command)
     c.u32(mut g.param_count)
     c.u32(mut g.total_params)
@@ -301,6 +305,7 @@ fn walk_gp3d(mut c: Codec, mut g: Gx) {
     c.b32(mut g.geometry.use_shininess_table)
     c.u8s(mut g.geometry.shininess_table)
     c.b32(mut g.abort_frame)
+    if c.mode != .Check { g.render_frame_identical = false }
     c.b32(mut g.geometry_enabled)
     c.b32(mut g.rendering_enabled)
     let mode: u32 = c.word_at(c.pos)

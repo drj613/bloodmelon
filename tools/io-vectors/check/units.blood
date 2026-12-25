@@ -344,21 +344,23 @@ pub fn irq_read(sys: Sys, cpu: u32, width: u32, addr: u32) -> u32 {
 pub fn irq_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, val: u32) {
     handed_write(mut sys, U_IRQ, cpu, width, addr, val)
 }
-/// The unit of a register that the I/O registers hand on under a part's tag.
-fn unit_of(tag: u32) -> u32 {
-    match tag {
-        TAG_GX => U_GPU3D,
-        TAG_GPU2D => U_GPU2D,
-        _ => 0u32,
-    }
+pub fn gx_read8(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    handed(mut sys, U_GPU3D, ARM9, 8u32, addr)
 }
-
-pub fn other_read(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32) -> u32 {
-    handed(mut sys, unit_of(tag), num, width, addr)
+pub fn gx_read16(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    handed(mut sys, U_GPU3D, ARM9, 16u32, addr)
 }
-
-pub fn other_write(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32, val: u32) {
-    handed_write(mut sys, unit_of(tag), num, width, addr, val)
+pub fn gx_read32(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    handed(mut sys, U_GPU3D, ARM9, 32u32, addr)
+}
+pub fn gx_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    handed_write(mut sys, U_GPU3D, ARM9, 8u32, addr, val)
+}
+pub fn gx_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    handed_write(mut sys, U_GPU3D, ARM9, 16u32, addr, val)
+}
+pub fn gx_write32(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    handed_write(mut sys, U_GPU3D, ARM9, 32u32, addr, val)
 }
 
 /// The ARM9 hands on VRAMCNT bank by bank. WRAMCNT is the byte after bank G's.

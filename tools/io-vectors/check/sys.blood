@@ -10,10 +10,6 @@ pub const EVENT_DIV: u32 = 10
 pub const EVENT_SQRT: u32 = 11
 pub const ERROR_GBA_MODE: u32 = 2
 
-// the tags of the parts the I/O registers hand on to
-pub const TAG_GX: u32 = 7
-pub const TAG_GPU2D: u32 = 13
-
 pub struct Sys {
     guest: Guest,
     derived: Derived,

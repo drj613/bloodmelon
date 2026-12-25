@@ -5,8 +5,7 @@
 /// A write takes the low bits of `val`. The reference decodes each width on its own, so
 /// a register may answer at one width and not at another.
 ///
-/// Registers with a unit of their own go to that unit's functions, and those of a part that
-/// is not written to `other_read` and `other_write` with that part's tag.
+/// Registers with a unit of their own go to that unit's functions.
 namespace nds;
 
 @derive(Copy)

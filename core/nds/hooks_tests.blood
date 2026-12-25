@@ -7,7 +7,7 @@ namespace nds;
 const HOOKED: u32 = 0x0200_0000
 const CODE7: u32 = 0x0238_0000      // the ARM7's
 const ADD_R0: u32 = 0xE280_0001     // add r0, r0, #1
-const LDR_R2: u32 = 0xE591_2000     // ldr r2, [r1]
+const STR_R2: u32 = 0xE581_2000     // str r2, [r1]
 
 extern service TestEntry {
     @c_symbol("core_hooks_test") fn enter() -> std.ffi.CFn<u64>;
@@ -60,14 +60,17 @@ fn arm7_wakes_without_ime(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut a
     !run_cpu(mut c7, mut sys, mut ar) && c7.r[15u64] > CODE7 + 4u32
 }
 
-/// A read of a part that is not written ends the turn: the next instruction does not run.
+/// A write that stops the run ends the turn: the next instruction does not run. This one asks
+/// for the cartridge of a state whose ROM was not given.
 fn error_ends_the_turn(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     load_and_grant(d, mut c9, mut c7, mut sys, mut ar)
     remove_hook(mut sys.host.hooks[0u64], HOOKED)
-    c9.next0 = LDR_R2
-    c9.r[1u64] = 0x0400_0060u32
+    c9.next0 = STR_R2
+    c9.r[1u64] = 0x0400_01A4u32
+    c9.r[2u64] = 0x2000_0000u32
+    sys.guest.cart.cart_type = CART_RETAIL
     let stopped: bool = run_cpu(mut c9, mut sys, mut ar)
-    let named: bool = sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_GX
+    let named: bool = sys.guest.conductor.error == ERROR_NO_CART
     assert add_hook(mut sys.host.hooks[0u64], HOOKED)
     !stopped && named && c9.r[0u64] == 0u32
 }

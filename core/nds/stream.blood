@@ -116,15 +116,14 @@ pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_
     | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
     | (1u32 << TAG_IPC) | (1u32 << TAG_MATH) | (1u32 << TAG_KEYS) | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
     | (1u32 << TAG_VRAM) | (1u32 << TAG_SPI) | (1u32 << TAG_RTC) | (1u32 << TAG_WIFI) | (1u32 << TAG_GPU2D)
+    | (1u32 << TAG_GX) | (1u32 << TAG_GEOMETRY)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
 /// Bits of `wild`: an argument that is the device's own state or its answer, taken from
 /// the stream.
-const WILD_A: u32 = 1
-const WILD_B: u32 = 2
-const WILD_C: u32 = 4
-const WILD_D: u32 = 8
+const WILD_C: u32 = 1
+const WILD_D: u32 = 2
 
 pub const RECORD: u64 = 40
 /// The host refills when fewer records than this are buffered. Between two places where
@@ -284,8 +283,6 @@ fn pass_pictures(mut sys: Sys) {
 /// The fields of a call that are its answer take the record's values.
 @inline(always)
 fn answer(mut call: Rec, want: Rec, wild: u32) {
-    if (wild & WILD_A) != 0u32 { call.a = want.a }
-    if (wild & WILD_B) != 0u32 { call.b = want.b }
     if (wild & WILD_C) != 0u32 { call.c = want.c }
     if (wild & WILD_D) != 0u32 { call.d = want.d }
 }
@@ -483,6 +480,106 @@ pub fn record_gx_stall(mut sys: Sys) { enter_call(mut sys, K_GX_STALL, TAG_SCHED
 @inline(never)
 pub fn record_gx_unstall(mut sys: Sys) { enter_call(mut sys, K_GX_UNSTALL, TAG_SCHED, 0u32, 0u32) }
 
+/// Holds the engine's time from before the catch-up; `close_call` ends it.
+@inline(never)
+pub fn record_gx_run(mut sys: Sys) {
+    let time: u64 = sys.guest.gx.timestamp
+    enter_call(mut sys, K_GX_RUN, TAG_GX, time.to_u32(), (time >> 32u64).to_u32())
+}
+
+@inline(never)
+pub fn record_gx_cycles(mut sys: Sys, cycles: u32) { note(mut sys, K_GX_CYCLES, TAG_GX, 0u32, 0u32, 0u32, cycles) }
+
+@inline(never)
+pub fn record_gx_check_irq(mut sys: Sys) { enter_call(mut sys, K_GX_CHECK_IRQ, TAG_GX, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_gx_check_dma(mut sys: Sys) { enter_call(mut sys, K_GX_CHECK_DMA, TAG_GX, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_gx_vblank(mut sys: Sys) { enter_call(mut sys, K_GX_VBLANK, TAG_GEOMETRY, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_gx_enable(mut sys: Sys, geometry: u32, rendering: u32) { enter_call(mut sys, K_GX_ENABLE, TAG_GX, geometry, rendering) }
+
+/// One command of the geometry engine, after it has run: the cycles it added, and the
+/// polygon it submitted if polygon RAM holds more than `polygons`.
+@inline(never)
+pub fn record_gx_command(mut sys: Sys, command: u32, param: u32, cycles: i32, polygons: u32) {
+    let bits: u32 = (sys.guest.gx.geometry.gx_stat & 0x8002u32)
+        | ((sys.guest.gx.geometry.pos_stack_pointer & 0x1Fu32) << 8u32)
+        | ((sys.guest.gx.geometry.proj_stack_pointer & 1u32) << 13u32)
+    let _: u32 = open_call(mut sys, K_GX_COMMAND, TAG_GEOMETRY, command, param, bits, cycles.to_u32(), 0u32)
+    if sys.guest.gx.geometry.num_polygons > polygons {
+        let bank: u32 = if sys.guest.gx.geometry.cur_ram_bank != 0u32 { 1u32 } else { 0u32 }
+        let at: u32 = bank * 2048u32 + sys.guest.gx.geometry.num_polygons - 1u32
+        note(mut sys, K_SUBMIT_POLYGON, TAG_GEOMETRY, at, sys.guest.gx.ram.polygons[at.to_u64()].num_vertices, 0u32,
+            polygon_hash(sys.guest.gx.ram, at.to_u64()))
+    }
+    close_call(mut sys)
+}
+
+fn flag(set: bool) -> u32 { if set { 1u32 } else { 0u32 } }
+
+/// The hash of polygon `at`: its fields and those of its vertices, without the positions
+/// only the OpenGL renderer of the reference reads.
+fn polygon_hash(ram: render3d.PolygonRam, at: u64) -> u32 {
+    let count: u64 = ram.polygons[at].num_vertices.to_u64()
+    let bytes: [u8; 712] = [0u8; 712]          // 18 words, then 16 a vertex for 10
+    let n: u64 = 0u64
+    let head: [u32; 18] = [
+        ram.polygons[at].num_vertices, ram.polygons[at].attr, ram.polygons[at].tex_param,
+        ram.polygons[at].tex_palette, flag(ram.polygons[at].degenerate), flag(ram.polygons[at].facing_view),
+        flag(ram.polygons[at].translucent), flag(ram.polygons[at].is_shadow_mask),
+        flag(ram.polygons[at].is_shadow), flag(ram.polygons[at].w_buffer), ram.polygons[at].kind,
+        ram.polygons[at].v_top, ram.polygons[at].v_bottom, ram.polygons[at].y_top.to_u32(),
+        ram.polygons[at].y_bottom.to_u32(), ram.polygons[at].x_top.to_u32(), ram.polygons[at].x_bottom.to_u32(),
+        ram.polygons[at].sort_key,
+    ]
+    for word in head {
+        std.bytes.store_u32_le_slice(mut bytes, n, word)
+        n += 4u64
+    }
+    for i in 0u64..count {
+        let v: u64 = ram.polygons[at].vertices[i].to_u64()
+        let words: [u32; 16] = [
+            ram.polygons[at].final_z[i].to_u32(), ram.polygons[at].final_w[i].to_u32(),
+            ram.vertices[v].position[0u64].to_u32(), ram.vertices[v].position[1u64].to_u32(),
+            ram.vertices[v].position[2u64].to_u32(), ram.vertices[v].position[3u64].to_u32(),
+            ram.vertices[v].color[0u64].to_u32(), ram.vertices[v].color[1u64].to_u32(),
+            ram.vertices[v].color[2u64].to_u32(),
+            ram.vertices[v].tex_coords[0u64].to_u16().to_u32() | (ram.vertices[v].tex_coords[1u64].to_u16().to_u32() << 16u32),
+            flag(ram.vertices[v].clipped),
+            ram.vertices[v].final_position[0u64].to_u32(), ram.vertices[v].final_position[1u64].to_u32(),
+            ram.vertices[v].final_color[0u64].to_u32(), ram.vertices[v].final_color[1u64].to_u32(),
+            ram.vertices[v].final_color[2u64].to_u32(),
+        ]
+        for word in words {
+            std.bytes.store_u32_le_slice(mut bytes, n, word)
+            n += 4u64
+        }
+    }
+    xxh64(bytes[0u64..n]).to_u32()
+}
+
+/// The engine ran out its pipelines in `cycles`, and `busy` says whether it still works.
+@inline(never)
+pub fn record_gx_finish_work(mut sys: Sys, cycles: i32, busy: bool) {
+    note(mut sys, K_GX_FINISH_WORK, TAG_GEOMETRY, cycles.to_u32(), 0u32, 0u32, flag(busy))
+}
+
+/// The list rendering holds after a VBlank, with the counts the swap cleared.
+@inline(never)
+pub fn record_gx_render_list(mut sys: Sys, opaque: u32, vertices: u32) {
+    let count: u32 = sys.guest.gx.ram.render_count
+    let bytes: [u8; 4096] = [0u8; 4096]
+    let n: u64 = count.to_u64()
+    for i in 0u64..n {
+        std.bytes.store_u16_le_slice(mut bytes, i * 2u64, sys.guest.gx.ram.render_list[i])
+    }
+    note(mut sys, K_RENDER_LIST, TAG_GEOMETRY, count, opaque, vertices, xxh64(bytes[0u64..n * 2u64]).to_u32())
+}
+
 @inline(never)
 pub fn record_sleep(mut sys: Sys) { enter_call(mut sys, K_SLEEP, TAG_SCHED, 0u32, 0u32) }
 
@@ -612,20 +709,6 @@ fn check_result(mut sys: Sys, at: u64, to: u32, a: u32, b: u32, c: u32, want: u3
     sys.host.stream.got = made(sys, K_READ, to, a, b, c, got)
     sys.host.stream.depth += 1u64
     fail_record(mut sys, STREAM_RESULT, at)
-}
-
-/// A call into a device that is not written: its record, then what happened inside it.
-/// The answer is the record's.
-@cold
-fn answered(mut sys: Sys, mut ar: Arena, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
-    if !recording(sys) {
-        unwritten(mut sys, to)
-        return 0u32
-    }
-    let v: u32 = open_call(mut sys, kind, to, a, b, c, d, wild)
-    follow(mut sys, mut ar, sys.host.stream.depth)
-    close_call(mut sys)
-    v
 }
 
 /// Takes the records from here on that are at `depth` or deeper.
@@ -773,6 +856,12 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_HALT => halt(mut sys, r.a, r.b),
         K_GX_STALL => gxfifo_stall(mut sys),
         K_GX_UNSTALL => gxfifo_unstall(mut sys),
+        K_GX_RUN => gx_run(mut sys, mut ar),
+        K_GX_CYCLES => { let _ = gx_cycles(mut sys) },
+        K_GX_CHECK_IRQ => gx_check_irq(mut sys, mut ar),
+        K_GX_CHECK_DMA => gx_check_dma(mut sys),
+        K_GX_VBLANK => gx_vblank(mut sys),
+        K_GX_ENABLE => gx_enable(mut sys, r.a, r.b),
         K_SLEEP => enter_sleep(mut sys),
         K_TIMERS => run_timers(mut sys, mut ar, r.a),
         K_DMA_CHECK => check_dmas(mut sys, r.a, r.b),
@@ -871,41 +960,6 @@ fn ram_peek(sys: Sys, ar: Arena, num: u32, addr: u32, size: u32) -> Option<u32> 
     Option.Some(v)
 }
 
-// The unwritten parts the main loop and the written parts call.
-
-/// `GPU3D::CheckFIFODMA`: starts the geometry FIFO's channels when its FIFO has room.
-pub fn gx_check_dma(mut sys: Sys, mut ar: Arena) {
-    let _: u32 = answered(mut sys, mut ar, K_GX_CHECK_DMA, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
-}
-
-/// `GPU3D::Run`; the record holds the engine's own time.
-pub fn gx_run(mut sys: Sys, mut ar: Arena) {
-    if !recording(sys) {
-        unwritten(mut sys, TAG_GX)
-        return
-    }
-    let _: u32 = open_call(mut sys, K_GX_RUN, TAG_GX, 0u32, 0u32, 0u32, 0u32, WILD_A | WILD_B)
-    follow(mut sys, mut ar, sys.host.stream.depth)
-    close_call(mut sys)
-}
-
-/// `GPU3D::CyclesToRunFor`: how far a stalled ARM9 may advance.
-pub fn gx_cycles(mut sys: Sys, mut ar: Arena) -> u32 {
-    answered(mut sys, mut ar, K_GX_CYCLES, TAG_GX, 0u32, 0u32, 0u32, 0u32, WILD_D)
-}
-
-pub fn gx_check_irq(mut sys: Sys, mut ar: Arena) {
-    let _: u32 = answered(mut sys, mut ar, K_GX_CHECK_IRQ, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
-}
-
-pub fn gx_enable(mut sys: Sys, mut ar: Arena, geometry: u32, rendering: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_GX_ENABLE, TAG_GX, geometry, rendering, 0u32, 0u32, 0u32)
-}
-
-pub fn gx_vblank(mut sys: Sys, mut ar: Arena) {
-    let _: u32 = answered(mut sys, mut ar, K_GX_VBLANK, TAG_GEOMETRY, 0u32, 0u32, 0u32, 0u32, 0u32)
-}
-
 // Reporting.
 
 fn name_of(names: str, n: u32) -> str {
@@ -972,5 +1026,7 @@ test "a picture record is passed over when its part is not in the core or its fr
     assert !passed_over(texture, raster, true)
     assert !passed_over(Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_BOBJ }, WRITTEN, true)
     // a command's cycles are the command FIFO's input
-    assert !passed_over(Rec { kind: K_GX_COMMAND, to: TAG_GEOMETRY }, WRITTEN | (1u32 << TAG_GX), true)
+    let command: Rec = Rec { kind: K_GX_COMMAND, to: TAG_GEOMETRY }
+    assert !passed_over(command, 1u32 << TAG_GX, true)
+    assert passed_over(command, 0u32, true)
 }

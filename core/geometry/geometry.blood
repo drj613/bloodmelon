@@ -52,6 +52,7 @@ pub struct Geometry {
     pub pos_stack: [[i32; 16]; 32] = [[0i32; 16]; 32],
     pub vec_stack: [[i32; 16]; 32] = [[0i32; 16]; 32],
     pub tex_stack: [i32; 16] = [0i32; 16],
+    /// Stack levels. A push reads them as signed: a savestate can hold any value.
     pub proj_stack_pointer: u32 = 0,
     pub pos_stack_pointer: u32 = 0,
     pub tex_stack_pointer: u32 = 0,

@@ -86,15 +86,15 @@ fn Geometry.push_matrix(mut g: Geometry) {
     g.delayed4()
     g.num_push_pop -= 1
     if g.matrix_mode == 0 {
-        if g.proj_stack_pointer > 0 { g.gx_stat |= 1u32 << 15 }
+        if g.proj_stack_pointer.to_i32() > 0 { g.gx_stat |= 1u32 << 15 }
         g.proj_stack = g.proj_matrix
         g.proj_stack_pointer = (g.proj_stack_pointer + 1) & 1
     } else if g.matrix_mode == 3 {
-        if g.tex_stack_pointer > 0 { g.gx_stat |= 1u32 << 15 }
+        if g.tex_stack_pointer.to_i32() > 0 { g.gx_stat |= 1u32 << 15 }
         g.tex_stack = g.tex_matrix
         g.tex_stack_pointer = (g.tex_stack_pointer + 1) & 1
     } else {
-        if g.pos_stack_pointer > 30 { g.gx_stat |= 1u32 << 15 }
+        if g.pos_stack_pointer.to_i32() > 30 { g.gx_stat |= 1u32 << 15 }
         let at: u64 = (g.pos_stack_pointer & 0x1F).to_u64()
         g.pos_stack[at] = g.pos_matrix
         g.vec_stack[at] = g.vec_matrix

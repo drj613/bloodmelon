@@ -476,6 +476,31 @@ fn assert_polygon_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
     sys.guest.gx.geometry = geometry.Geometry {}
 }
 
+/// The queue's counts and positions index its three rings, and the count of packed
+/// commands bounds the loop that unpacks them.
+fn assert_queue_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    sys.guest.gx.fifo.num_occupied = 257u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": CmdFIFO NumOccupied = 257 is out of range (limit 256)")
+    sys.guest.gx.fifo.num_occupied = 0u32
+    sys.guest.gx.fifo.read_pos = 256u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": CmdFIFO ReadPos = 256 is out of range (limit 255)")
+    sys.guest.gx.fifo.read_pos = 0u32
+    sys.guest.gx.pipe.write_pos = 4u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": CmdPIPE WritePos = 4 is out of range (limit 3)")
+    sys.guest.gx.pipe.write_pos = 0u32
+    sys.guest.gx.stall_queue.num_occupied = 65u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": CmdStallQueue NumOccupied = 65 is out of range (limit 64)")
+    sys.guest.gx.stall_queue.num_occupied = 0u32
+    sys.guest.gx.num_commands = 5u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": NumCommands = 5 is out of range (limit 4)")
+    sys.guest.gx.num_commands = 0u32
+}
+
 /// Video memory state that no sequence of VRAMCNT writes leaves.
 fn assert_vram_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     sys.guest.vram.cnt[4u64] = 0x08u8
@@ -509,6 +534,7 @@ fn refusals_entry(mut ar: Arena) -> u32 {
     assert_range_refusals(mut c9, mut c7, mut sys, mut ar)
     assert_sound_refusals(mut c9, mut c7, mut sys, mut ar)
     assert_polygon_refusals(mut c9, mut c7, mut sys, mut ar)
+    assert_queue_refusals(mut c9, mut c7, mut sys, mut ar)
     assert_vram_refusals(mut c9, mut c7, mut sys, mut ar)
     let good: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
     set_marks(mut c9, mut c7, mut sys, mut ar)

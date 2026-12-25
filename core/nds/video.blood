@@ -45,10 +45,10 @@ pub fn engine_read(sys: Sys, width: u32, addr: u32) -> u32 {
 pub fn engine_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
     // engine A's BG0HOFS is also the 3D picture's, with the engine off too
     if width == 8u32 {
-        if addr == 0x0400_0010u32 { set_render_xpos(mut sys, val & 0xFFu32, 0x00FFu32) }
-        else if addr == 0x0400_0011u32 { set_render_xpos(mut sys, (val & 0xFFu32) << 8u32, 0xFF00u32) }
+        if addr == 0x0400_0010u32 { gx_set_render_xpos(mut sys, val & 0xFFu32, 0x00FFu32) }
+        else if addr == 0x0400_0011u32 { gx_set_render_xpos(mut sys, (val & 0xFFu32) << 8u32, 0xFF00u32) }
     } else if addr == 0x0400_0010u32 {
-        set_render_xpos(mut sys, val & 0xFFFFu32, 0xFFFFu32)
+        gx_set_render_xpos(mut sys, val & 0xFFFFu32, 0xFFFFu32)
     }
     let n: u64 = engine_of(addr)
     match width {
@@ -56,14 +56,6 @@ pub fn engine_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
         16u32 => render2d.write16(mut sys.guest.video.engine[n], addr, val.to_u16()),
         _ => render2d.write32(mut sys.guest.video.engine[n], addr, val),
     }
-}
-
-/// `GPU3D::SetRenderXPos`. The 3D engine takes it while rendering is powered.
-fn set_render_xpos(mut sys: Sys, val: u32, mask: u32) {
-    if recording(sys) { record_render_xpos(mut sys, val, mask) }
-    if (sys.guest.io9.powcnt1 & 0x0004u32) == 0u32 { return }
-    let kept: u32 = sys.guest.gx.render_xpos.to_u32() & ~mask
-    sys.guest.gx.render_xpos = (kept | (val & mask & 0x01FFu32)).to_u16()
 }
 
 /// MASTER_BRIGHT of the two screens (0x0400006C and 0x0400106C), which are the GPU's.

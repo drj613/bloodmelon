@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: Run, CyclesToRunFor, ExecuteCommand, VBlank,
+// SetEnabled, SetRenderXPos). Copyright 2016-2026 melonDS team.
+
+/// The 3D engine in the console's time: it runs commands as the ARM9's clock passes, and
+/// VBlank and the power switches reach it here.
+namespace nds;
+
+/// `GPU3D::Run`: the engine catches up with the ARM9. It is frozen while it is off and
+/// after `SWAP_BUFFERS` until VBlank, and idle with nothing to read and nothing running.
+pub fn gx_run(mut sys: Sys, mut ar: Arena) {
+    if recording(sys) { record_gx_run(mut sys) }
+    let time: u64 = sys.guest.lines[0u64].ts >> 1u32
+    let busy: bool = (sys.guest.gx.geometry.gx_stat & GXSTAT_BUSY) != 0u32
+    if !sys.guest.gx.geometry_enabled || sys.guest.gx.geometry.flush_request != 0u32
+        || (sys.guest.gx.pipe.num_occupied == 0u32 && !busy) {
+        sys.guest.gx.timestamp = time
+    } else {
+        advance_engine(mut sys, mut ar, time)
+    }
+    if recording(sys) { close_call(mut sys) }
+}
+
+fn advance_engine(mut sys: Sys, mut ar: Arena, time: u64) {
+    let passed: i32 = time.wrapping_sub(sys.guest.gx.timestamp).to_u32().to_i32()
+    sys.guest.gx.geometry.cycle_count = sys.guest.gx.geometry.cycle_count.wrapping_sub(passed)
+    sys.guest.gx.timestamp = time
+
+    while sys.guest.gx.geometry.cycle_count <= 0i32 && sys.guest.gx.pipe.num_occupied != 0u32 {
+        drop_busy_bits(mut sys)
+        execute_command(mut sys, mut ar)
+    }
+
+    if sys.guest.gx.geometry.cycle_count <= 0i32 && sys.guest.gx.pipe.num_occupied == 0u32 {
+        if (sys.guest.gx.geometry.gx_stat & GXSTAT_BUSY) != 0u32 {
+            finish_work(mut sys, 0i32.wrapping_sub(sys.guest.gx.geometry.cycle_count))
+        } else {
+            sys.guest.gx.geometry.cycle_count = 0i32
+        }
+        drop_busy_bits(mut sys)
+    }
+}
+
+/// The busy bits of the matrix stack and of the tests drop once no such command is queued.
+fn drop_busy_bits(mut sys: Sys) {
+    if sys.guest.gx.geometry.num_push_pop == 0u32 { sys.guest.gx.geometry.gx_stat &= ~GXSTAT_STACK_BUSY }
+    if sys.guest.gx.geometry.num_test == 0u32 { sys.guest.gx.geometry.gx_stat &= ~GXSTAT_TEST_BUSY }
+}
+
+/// The next command of the FIFO goes to the geometry engine. Every command starts here.
+fn execute_command(mut sys: Sys, mut ar: Arena) {
+    let entry: u64 = gx_fifo_read(mut sys, mut ar)
+    let command: u32 = (entry >> 32u32).to_u32() & 0xFFu32
+    let param: u32 = entry.to_u32()
+    let before: i32 = sys.guest.gx.geometry.cycle_count
+    let polygons: u32 = sys.guest.gx.geometry.num_polygons
+    sys.guest.gx.geometry.execute(mut sys.guest.gx.ram, command, param)
+    if recording(sys) {
+        record_gx_command(mut sys, command, param, sys.guest.gx.geometry.cycle_count.wrapping_sub(before), polygons)
+    }
+}
+
+/// The FIFO is dry: `cycles` pass in the engine's pipelines.
+fn finish_work(mut sys: Sys, cycles: i32) {
+    sys.guest.gx.geometry.finish_work(cycles)
+    if recording(sys) {
+        record_gx_finish_work(mut sys, cycles, (sys.guest.gx.geometry.gx_stat & GXSTAT_BUSY) != 0u32)
+    }
+}
+
+/// `CyclesToRunFor`: how far a stalled ARM9 may advance.
+pub fn gx_cycles(mut sys: Sys) -> u32 {
+    let left: i32 = sys.guest.gx.geometry.cycle_count
+    let cycles: u32 = if left < 0i32 { 0u32 } else { left.to_u32() }
+    if recording(sys) { record_gx_cycles(mut sys, cycles) }
+    cycles
+}
+
+/// VBlank: the frame about to be drawn takes its registers and its polygons, and a
+/// `SWAP_BUFFERS` ends. Nothing happens while the geometry engine is off.
+pub fn gx_vblank(mut sys: Sys) {
+    if recording(sys) { record_gx_vblank(mut sys) }
+    if sys.guest.gx.geometry_enabled {
+        if sys.guest.gx.rendering_enabled { latch_render_registers(mut sys.guest.gx) }
+        let opaque: u32 = sys.guest.gx.geometry.num_opaque_polygons
+        let vertices: u32 = sys.guest.gx.geometry.num_vertices
+        sys.guest.gx.geometry.vblank(mut sys.guest.gx.ram, sys.guest.gx.rendering_enabled)
+        if recording(sys) { record_gx_render_list(mut sys, opaque, vertices) }
+    }
+    if recording(sys) { close_call(mut sys) }
+}
+
+/// Whether the registers to latch are those the last frame was drawn with. The fog shift is
+/// part of `disp_cnt`.
+fn same_as_latched(g: Gx) -> bool {
+    if g.render.disp_cnt != g.geometry.disp_cnt || g.render.alpha_ref != g.alpha_ref.to_u32()
+        || g.render.clear_attr1 != g.clear_attr1 || g.render.clear_attr2 != g.clear_attr2
+        || g.render.fog_color != g.fog_color || g.render.fog_offset != g.fog_offset.wrapping_mul(0x200u32) {
+        return false
+    }
+    for i in 0u64..8u64 {
+        if g.render.edge_table[i] != g.edge_table[i] { return false }
+    }
+    for i in 0u64..32u64 {
+        if g.render.fog_density[i + 1u64] != g.fog_density[i] || g.render.toon_table[i] != g.toon_table[i] { return false }
+    }
+    true
+}
+
+fn latch_render_registers(mut g: Gx) {
+    g.render_frame_identical = g.geometry.flush_request == 0u32 && same_as_latched(g)
+    g.render.disp_cnt = g.geometry.disp_cnt
+    g.render.alpha_ref = g.alpha_ref.to_u32()
+    g.render.edge_table = g.edge_table
+    g.render.toon_table = g.toon_table
+    g.render.fog_color = g.fog_color
+    g.render.fog_offset = g.fog_offset.wrapping_mul(0x200u32)
+    g.render.fog_shift = (g.geometry.disp_cnt >> 8u32) & 0xFu32
+    g.render.fog_density[0u64] = g.fog_density[0u64]
+    for i in 0u64..32u64 { g.render.fog_density[i + 1u64] = g.fog_density[i] }
+    g.render.fog_density[33u64] = g.fog_density[31u64]
+    g.render.clear_attr1 = g.clear_attr1
+    g.render.clear_attr2 = g.clear_attr2
+}
+
+/// `SetEnabled`: the POWCNT1 bits of the two halves.
+pub fn gx_enable(mut sys: Sys, geometry: u32, rendering: u32) {
+    if recording(sys) { record_gx_enable(mut sys, geometry, rendering) }
+    sys.guest.gx.geometry_enabled = geometry != 0u32
+    sys.guest.gx.rendering_enabled = rendering != 0u32
+    if rendering == 0u32 { reset_rendering_state(mut sys.guest.gx) }
+    if recording(sys) { close_call(mut sys) }
+}
+
+/// `SetRenderXPos`: `BG0HOFS` of engine A scrolls the 3D picture, while rendering is powered.
+pub fn gx_set_render_xpos(mut sys: Sys, val: u32, mask: u32) {
+    if recording(sys) { record_render_xpos(mut sys, val, mask) }
+    if !sys.guest.gx.rendering_enabled { return }
+    sys.guest.gx.render_xpos = ((sys.guest.gx.render_xpos.to_u32() & ~mask) | (val & mask & 0x1FFu32)).to_u16()
+}

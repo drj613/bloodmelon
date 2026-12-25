@@ -16,7 +16,7 @@ blood build --release --lto thin -o bloodmelon .
 ```
 
 ```sh
-bloodmelon run --stream stream.bin '{"state":"state.mln","rom":"game.nds","bios":"bios",
+bloodmelon run '{"state":"state.mln","rom":"game.nds","bios":"bios",
     "frames":30,"trace":{"first":"[0x02000000]+4@u32"},
     "breaks":[{"name":"irq","pc":"0xFFFF0018","capture":{"back":"lr"}}],"keep":"a.json"}'
 bloodmelon query '{"run":"a.json","fields":["first"],"changes":true}'
@@ -36,9 +36,10 @@ writes past `max_hits` are counted. A run keeps at most 64 MiB of results and st
 
 Known limits:
 
-- The devices that are not written need `--stream`, a recording by tools/refcore of the same
-  savestate. It is for testing: the request's inputs must be the recording's, and a poke
-  that changes what the program does parts from it.
+- A game that uses display capture needs `--stream`, a recording by tools/refcore of the same
+  savestate, for the captured pixels. The request's inputs must be the recording's, and a poke
+  that changes what the program does parts from it. Without one, the run ends with an error
+  at the first captured line.
 - While a CPU has a break, its loop looks up every instruction. On one game scene a frame
   takes 3% more host instructions with a break on the ARM9 and 0.2% more with one on the
   ARM7, and each hit about 700 to 900 more.
@@ -57,18 +58,19 @@ video memory (VRAM banks A to I with `VRAMCNT`, the palettes and OAM), CP15 with
 protection unit, the access timing tables, the main loop with its event list, interrupts,
 halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the keys and
 the pen, the system control registers, the timing of the LCD, the registers and counters of
-the 2D engines and the display FIFO, the sound unit with its mixer,
-the cartridge slot with a retail cartridge and its save memory or with a homebrew cartridge,
-slot 2 with nothing in it, the SPI bus with power management, the firmware flash, the touch
-screen controller and the microphone, the real-time clock, and the Wi-Fi unit with its
-built-in access point. The behaviour is that of melonDS 94f9bf5, its bugs included.
+the 2D engines and the display FIFO, the 3D engine's command FIFOs, geometry engine and
+registers, the sound unit with its mixer, the cartridge slot with a retail cartridge and its
+save memory or with a homebrew cartridge, slot 2 with nothing in it, the SPI bus with power
+management, the firmware flash, the touch screen controller and the microphone, the real-time
+clock, and the Wi-Fi unit with its built-in access point. The behaviour is that of melonDS
+94f9bf5, its bugs included.
 
-The 3D engine is not in the loop yet, and nothing is drawn. A run reads the
+Nothing is drawn yet. A run can read the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
 [tools/refcore](../tools/refcore/README.md): every call between the CPUs, the loop and the
-devices. The core runs its own loop. Each call it makes must be the next record of the
-stream, and a call into a missing engine is answered with what the reference did during it.
-Without a stream such a call stops the run with an error that names the engine.
+devices. The core runs its own loop, and each call it makes must be the next record of the
+stream. Without a stream a run stops at the first line that display capture would write to
+VRAM, with an error that names the 2D engines: the captured pixels come from the stream.
 
 ### Build
 
@@ -86,7 +88,7 @@ each handler and CPU). Everything else is written by hand.
 
 `checked.blood` holds `CHECKED`. With `false` the core records no calls and reads no stream.
 `./unchecked.sh OUT` builds it that way from a copy of `core/`. That build stops at the
-first call into a missing engine, so it is for reading the generated code, not for games.
+first captured line.
 
 ```sh
 ./gen.py path/to/melonDS/src/ARM_InstrTable.h           # write them
@@ -269,6 +271,7 @@ write.
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/mainloop` | [Programs for the main loop](../tools/testroms/mainloop/README.md) match |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/vram` | [Programs for video memory](../tools/testroms/vram/README.md) match |
 | `../../tools/testroms/gpu2d/check.py --ref REFCORE --core ./nds` | [Programs for the 2D engines' state](../tools/testroms/gpu2d/README.md) match, call for call and section for section |
+| `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/geometry` | [Programs for the 3D engine](../tools/testroms/geometry/README.md) match |
 | `./smc.py REF ./nds --random 400 [--hooks]` | Self-modifying programs match, with and without hooks |
 | `nds tlbtest SEED OPS` | The translation cache, one-step block transfers and fast jumps agree with the slow paths |
 | `nds putest SEED N` | The protection maps and page times after each change, one hash a line |
@@ -282,10 +285,9 @@ write.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- 3D is not in the loop: a run stops at its first call into it without a stream. Its state
-  loads and saves.
 - Nothing is drawn. The 2D engines keep their registers, counters, window states and views of
-  VRAM, but compose no line, draw no sprite and output no screen.
+  VRAM, but compose no line, draw no sprite and output no screen. The 3D engine builds the
+  list of polygons for each frame, and the rasteriser never reads it.
 - No host here links two consoles over Wi-Fi or carries the network behind the access point.
 - Display capture writes VRAM from inside the 2D engine. With a stream the captured lines
   come from its `Capture` records; without one the first captured line stops the run.

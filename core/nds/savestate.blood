@@ -50,8 +50,8 @@ pub fn load_state(move data: Vec<u8>, mut c9: Cpu, mut c7: Cpu, mut sys: Sys,
     Option.None
 }
 
-/// The state as melonDS writes it. Takes `mut` because one walk serves both ways; nothing
-/// changes.
+/// The state as melonDS writes it. Takes `mut` because one walk serves both ways. As in
+/// melonDS, a save changes one thing: `render_frame_identical` becomes false.
 pub fn save_state(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Vec<u8> {
     let empty: Vec<u8> = Vec.new()
     let size: u64 = 0x127_0000u64 + sys.guest.cart.sram_length.to_u64()

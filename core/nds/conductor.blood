@@ -188,7 +188,7 @@ fn begin_slice(mut sys: Sys, mut ar: Arena) {
 @cold
 fn gx_turn(mut sys: Sys, mut ar: Arena, target: u64) {
     if recording(sys) { record_turn(mut sys, ARM9, 2u32) }
-    let cycles: u64 = gx_cycles(mut sys, mut ar).to_i32().to_i64().to_u64()
+    let cycles: u64 = gx_cycles(mut sys).to_i32().to_i64().to_u64()
     let to: u64 = sys.guest.lines[0u64].ts.wrapping_add(cycles << 1u64)
     sys.guest.lines[0u64].ts = if to < target { to } else { target }
     if recording(sys) { record_turn_end(mut sys, ARM9, 2u32) }
@@ -284,6 +284,7 @@ fn sleep_step(mut sys: Sys, mut ar: Arena) -> bool {
     sys.guest.lines[1u64].ts = time
     sys.guest.timers.ts[0u64] = time
     sys.guest.timers.ts[1u64] = time
+    sys.guest.gx.timestamp = time
     run_system_sleep(mut sys, mut ar, time)
     (sys.guest.conductor.cpu_stop & STOP_SLEEP) == 0u32
 }

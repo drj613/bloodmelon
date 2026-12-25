@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.cpp: Read8, Read16, Read32, Write8, Write16, Write32).
+// Copyright 2016-2026 melonDS team.
+
+/// The registers of the 3D engine: `DISP3DCNT` and the ARM9's 0x04000320 to 0x040006A3.
+/// `addr` is aligned to the width, and a register may answer at one width and not at
+/// another. The rasteriser's registers, below 0x04000400, take writes while rendering is
+/// powered; the rest while the geometry engine is.
+namespace nds;
+
+/// `RDLINES_COUNT`, at 0x04000320: the reference answers 46 whatever it has drawn.
+const RDLINES_COUNT: u32 = 46
+
+pub fn gx_read8(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    if addr < 0x0400_0600u32 || addr > 0x0400_0603u32 { return 0u32 }
+    gx_run(mut sys, mut ar)
+    let level: u32 = sys.guest.gx.fifo.num_occupied
+    let stat: u32 = sys.guest.gx.geometry.gx_stat
+    match addr {
+        0x0400_0600u32 => stat & 0xFFu32,
+        0x0400_0601u32 => ((stat >> 8u32) & 0xFFu32) | (sys.guest.gx.geometry.pos_stack_pointer & 0x1Fu32)
+            | ((sys.guest.gx.geometry.proj_stack_pointer & 1u32) << 5u32),
+        0x0400_0602u32 => level & 0xFFu32,
+        _ => ((stat >> 24u32) & 0xFFu32) | (level >> 8u32) | (if level < 128u32 { 2u32 } else { 0u32 })
+            | (if level == 0u32 { 4u32 } else { 0u32 }),
+    }
+}
+
+/// `GXSTAT` with the matrix stack levels, without the FIFO's fields.
+fn stat_with_stacks(sys: Sys) -> u32 {
+    sys.guest.gx.geometry.gx_stat | ((sys.guest.gx.geometry.pos_stack_pointer & 0x1Fu32) << 8u32)
+        | ((sys.guest.gx.geometry.proj_stack_pointer & 1u32) << 13u32)
+}
+
+pub fn gx_read16(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    match addr {
+        0x0400_0060u32 => sys.guest.gx.geometry.disp_cnt & 0xFFFFu32,
+        0x0400_0320u32 => RDLINES_COUNT,
+        0x0400_0600u32 => {
+            gx_run(mut sys, mut ar)
+            stat_with_stacks(sys) & 0xFFFFu32
+        },
+        0x0400_0602u32 => {
+            gx_run(mut sys, mut ar)
+            let level: u32 = sys.guest.gx.fifo.num_occupied
+            ((sys.guest.gx.geometry.gx_stat >> 16u32) | level | (if level < 128u32 { 1u32 << 9u32 } else { 0u32 })
+                | (if level == 0u32 { 1u32 << 10u32 } else { 0u32 })) & 0xFFFFu32
+        },
+        0x0400_0604u32 => sys.guest.gx.geometry.num_polygons & 0xFFFFu32,
+        0x0400_0606u32 => sys.guest.gx.geometry.num_vertices & 0xFFFFu32,
+        0x0400_0630u32 | 0x0400_0632u32 | 0x0400_0634u32 =>
+            sys.guest.gx.geometry.vec_test_result[((addr >> 1u32) & 3u32).to_u64()].to_u16().to_u32(),
+        _ => 0u32,
+    }
+}
+
+pub fn gx_read32(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    match addr {
+        0x0400_0060u32 => sys.guest.gx.geometry.disp_cnt,
+        0x0400_0320u32 => RDLINES_COUNT,
+        0x0400_0600u32 => {
+            gx_run(mut sys, mut ar)
+            let level: u32 = sys.guest.gx.fifo.num_occupied
+            stat_with_stacks(sys) | (level << 16u32) | (if level < 128u32 { 1u32 << 25u32 } else { 0u32 })
+                | (if level == 0u32 { 1u32 << 26u32 } else { 0u32 })
+        },
+        0x0400_0604u32 => sys.guest.gx.geometry.num_polygons | (sys.guest.gx.geometry.num_vertices << 16u32),
+        0x0400_0620u32 | 0x0400_0624u32 | 0x0400_0628u32 | 0x0400_062Cu32 =>
+            sys.guest.gx.geometry.pos_test_result[((addr >> 2u32) & 3u32).to_u64()].to_u32(),
+        _ => if addr >= 0x0400_0640u32 && addr < 0x0400_0680u32 {
+            sys.guest.gx.geometry.update_clip_matrix()
+            sys.guest.gx.geometry.clip_matrix[((addr & 0x3Cu32) >> 2u32).to_u64()].to_u32()
+        } else if addr >= 0x0400_0680u32 && addr < 0x0400_06A4u32 {
+            // nine words: the first three of each of the first three rows
+            let word: u32 = (addr - 0x0400_0680u32) >> 2u32
+            sys.guest.gx.geometry.vec_matrix[(word / 3u32 * 4u32 + word % 3u32).to_u64()].to_u32()
+        } else {
+            0u32
+        },
+    }
+}
+
+fn gx_powered(sys: Sys, addr: u32) -> bool {
+    if addr >= 0x0400_0320u32 && addr < 0x0400_0400u32 { return sys.guest.gx.rendering_enabled }
+    if addr >= 0x0400_0400u32 && addr < 0x0400_0700u32 { return sys.guest.gx.geometry_enabled }
+    true
+}
+
+fn write_disp3dcnt(mut g: Gx, val: u32) {
+    g.geometry.disp_cnt = (val & 0x4FFFu32) | (g.geometry.disp_cnt & 0x3000u32)
+    // bits 12 and 13 are flags, cleared by writing 1
+    g.geometry.disp_cnt &= ~(val & 0x3000u32)
+    apply_alpha_test(mut g)
+}
+
+fn apply_alpha_test(mut g: Gx) {
+    g.alpha_ref = if (g.geometry.disp_cnt & 4u32) != 0u32 { g.alpha_ref_val } else { 0u8 }
+}
+
+/// `GXSTAT` bit 15 written as 1 clears the matrix stack error and two of the stacks.
+fn clear_stack_error(mut g: Gx) {
+    g.geometry.gx_stat &= ~0x8000u32
+    g.geometry.proj_stack_pointer = 0u32
+    g.geometry.tex_stack_pointer = 0u32
+}
+
+/// `GXSTAT` bits 30 and 31, the FIFO interrupt's mode, from the same bits of `val`.
+fn write_irq_mode(mut sys: Sys, mut ar: Arena, val: u32) {
+    sys.guest.gx.geometry.gx_stat = (sys.guest.gx.geometry.gx_stat & 0x3FFF_FFFFu32) | (val & 0xC000_0000u32)
+    gx_check_irq(mut sys, mut ar)
+}
+
+/// The low and high halves of `val`.
+fn write_pair(mut table: [u16], at: u32, val: u32) {
+    let i: u64 = at.to_u64()
+    table[i] = val.to_u16()
+    table[i + 1u64] = (val >> 16u32).to_u16()
+}
+
+fn set_byte(mut table: [u16], at: u32, val: u32) {
+    let shift: u16 = ((at & 1u32) * 8u32).to_u16()
+    let i: u64 = (at >> 1u32).to_u64()
+    table[i] = (table[i] & ~(0xFFu16 << shift)) | (val.to_u8().to_u16() << shift)
+}
+
+/// `count` fog densities, a byte of `val` each.
+fn write_densities(mut g: Gx, at: u32, val: u32, count: u32) {
+    for i in 0u32..count {
+        g.fog_density[(at + i).to_u64()] = ((val >> (8u32 * i)) & 0x7Fu32).to_u8()
+    }
+}
+
+pub fn gx_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if !gx_powered(sys, addr) { return }
+    match addr {
+        0x0400_0340u32 => {
+            sys.guest.gx.alpha_ref_val = (val & 0x1Fu32).to_u8()
+            apply_alpha_test(mut sys.guest.gx)
+        },
+        0x0400_0601u32 => if (val & 0x80u32) != 0u32 { clear_stack_error(mut sys.guest.gx) },
+        0x0400_0603u32 => write_irq_mode(mut sys, mut ar, val << 24u32),
+        _ => if addr >= 0x0400_0330u32 && addr < 0x0400_0340u32 {
+            set_byte(mut sys.guest.gx.edge_table, addr - 0x0400_0330u32, val)
+        } else if addr >= 0x0400_0360u32 && addr < 0x0400_0380u32 {
+            write_densities(mut sys.guest.gx, addr - 0x0400_0360u32, val, 1u32)
+        } else if addr >= 0x0400_0380u32 && addr < 0x0400_03C0u32 {
+            set_byte(mut sys.guest.gx.toon_table, addr - 0x0400_0380u32, val)
+        },
+    }
+}
+
+pub fn gx_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if !gx_powered(sys, addr) { return }
+    let v: u32 = val & 0xFFFFu32
+    match addr {
+        0x0400_0060u32 => write_disp3dcnt(mut sys.guest.gx, v),
+        0x0400_0340u32 => {
+            sys.guest.gx.alpha_ref_val = (v & 0x1Fu32).to_u8()
+            apply_alpha_test(mut sys.guest.gx)
+        },
+        0x0400_0350u32 => sys.guest.gx.clear_attr1 = (sys.guest.gx.clear_attr1 & 0xFFFF_0000u32) | v,
+        0x0400_0352u32 => sys.guest.gx.clear_attr1 = (sys.guest.gx.clear_attr1 & 0xFFFFu32) | (v << 16u32),
+        0x0400_0354u32 => sys.guest.gx.clear_attr2 = (sys.guest.gx.clear_attr2 & 0xFFFF_0000u32) | v,
+        0x0400_0356u32 => sys.guest.gx.clear_attr2 = (sys.guest.gx.clear_attr2 & 0xFFFFu32) | (v << 16u32),
+        0x0400_0358u32 => sys.guest.gx.fog_color = (sys.guest.gx.fog_color & 0xFFFF_0000u32) | v,
+        0x0400_035Au32 => sys.guest.gx.fog_color = (sys.guest.gx.fog_color & 0xFFFFu32) | (v << 16u32),
+        0x0400_035Cu32 => sys.guest.gx.fog_offset = v & 0x7FFFu32,
+        0x0400_0600u32 => if (v & 0x8000u32) != 0u32 { clear_stack_error(mut sys.guest.gx) },
+        0x0400_0602u32 => write_irq_mode(mut sys, mut ar, v << 16u32),
+        0x0400_0610u32 => sys.guest.gx.geometry.zero_dot_limit = (v & 0x7FFFu32) * 0x200u32 + 0x1FFu32,
+        _ => if addr >= 0x0400_0330u32 && addr < 0x0400_0340u32 {
+            sys.guest.gx.edge_table[((addr - 0x0400_0330u32) >> 1u32).to_u64()] = v.to_u16()
+        } else if addr >= 0x0400_0360u32 && addr < 0x0400_0380u32 {
+            write_densities(mut sys.guest.gx, addr - 0x0400_0360u32, v, 2u32)
+        } else if addr >= 0x0400_0380u32 && addr < 0x0400_03C0u32 {
+            sys.guest.gx.toon_table[((addr - 0x0400_0380u32) >> 1u32).to_u64()] = v.to_u16()
+        },
+    }
+}
+
+/// The command ports take 32-bit writes only.
+pub fn gx_write32(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if !gx_powered(sys, addr) { return }
+    match addr {
+        0x0400_0060u32 => write_disp3dcnt(mut sys.guest.gx, val),
+        0x0400_0340u32 => {
+            sys.guest.gx.alpha_ref_val = (val & 0x1Fu32).to_u8()
+            apply_alpha_test(mut sys.guest.gx)
+        },
+        0x0400_0350u32 => sys.guest.gx.clear_attr1 = val,
+        0x0400_0354u32 => sys.guest.gx.clear_attr2 = val,
+        0x0400_0358u32 => sys.guest.gx.fog_color = val,
+        0x0400_035Cu32 => sys.guest.gx.fog_offset = val & 0x7FFFu32,
+        0x0400_0600u32 => {
+            if (val & 0x8000u32) != 0u32 { clear_stack_error(mut sys.guest.gx) }
+            write_irq_mode(mut sys, mut ar, val)
+        },
+        0x0400_0610u32 => sys.guest.gx.geometry.zero_dot_limit = (val & 0x7FFFu32) * 0x200u32 + 0x1FFu32,
+        _ => if addr >= 0x0400_0400u32 && addr < 0x0400_0440u32 {
+            gx_fifo_port(mut sys, val)
+        } else if addr >= 0x0400_0440u32 && addr < 0x0400_05CCu32 {
+            gx_fifo_write(mut sys, (addr & 0x1FCu32) >> 2u32, val)
+        } else if addr >= 0x0400_0330u32 && addr < 0x0400_0340u32 {
+            write_pair(mut sys.guest.gx.edge_table, (addr - 0x0400_0330u32) >> 1u32, val)
+        } else if addr >= 0x0400_0360u32 && addr < 0x0400_0380u32 {
+            write_densities(mut sys.guest.gx, addr - 0x0400_0360u32, val, 4u32)
+        } else if addr >= 0x0400_0380u32 && addr < 0x0400_03C0u32 {
+            write_pair(mut sys.guest.gx.toon_table, (addr - 0x0400_0380u32) >> 1u32, val)
+        },
+    }
+}
