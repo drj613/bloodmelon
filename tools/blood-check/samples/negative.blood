@@ -1,9 +1,8 @@
 /// Close relatives of the positive forms whose writes all land, or that copy on purpose.
 /// `blood-check` must report nothing.
 struct S { n: u64, v: Vec<u64> }
-struct H { s: S, o: Option<S> }
+struct H { s: S }
 
-fn fill(mut into: Vec<u64>) { into.push(1) }
 fn bump(mut s: S) { s.n += 1 }
 fn mks() -> S { S { n: 0, v: [] } }
 
@@ -21,15 +20,10 @@ fn scalar_copy(h: H) -> u64 {
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let left: bool = true
-    let a: Vec<u64> = []
-    let b: Vec<u64> = []
     let rows: Vec<S> = [mks()]
-    let h: H = H { s: mks(), o: .Some(mks()) }
+    let h: H = H { s: mks() }
 
-    fill(mut { a })
-    fill(mut (b))
     bump(mut rows[0])
-    fill(mut ((a)))
     bump(mut h.s)
     if left {
         rows[0].v.push(1)
@@ -57,10 +51,10 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     p.n += 1
     ps[0] = p
 
-    let note: str = "mut if left { } let x = v[0]"      // strings and comments: mut if x
+    let note: str = "let x = v[0]; x.n = 1"             // strings and comments: x.n = 1
     let k = rows[0]                                     // blood-check: ok
     k.n = 100
 
     let count: u64 = scalar_copy(h)
-    std.sys.Stdio.write_out("${a.len()} ${b.len()} ${rows[0].n} ${h.s.n} ${made.n} $seen $count ${note.is_empty()} ${ps[0].n} ${cloned.n} ${fresh.len()} $looped $at\n")?
+    std.sys.Stdio.write_out("${rows[0].n} ${h.s.n} ${made.n} $seen $count ${note.is_empty()} ${ps[0].n} ${cloned.n} ${fresh.len()} $looped $at\n")?
 }

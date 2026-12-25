@@ -13,27 +13,15 @@ fn rules(body: str) -> str {
     std.text.join([x.rule.clone() for x in found], " ")
 }
 
-test "mut before a join is reported" {
-    assert rules("g(mut if c { a } else { b })") == "mut-join"
-    assert rules("g(mut match c { true => a, false => b })") == "mut-join"
-    assert rules("g(mut (if c { s } else { t }).v)") == "mut-join"
-    assert rules("g(mut o ?? a)") == "mut-join"
-    assert rules("g(mut o?)") == "mut-join"
-    assert rules("g(mut try { a } catch { E { .. } => b })") == "mut-join"
-    assert rules("o?.push(1)") == "mut-join"
-    assert rules("h.o?.items.push(1)") == "mut-join"
-    assert rules("let n = o?.len()\nget()?.push(1)") == ""
-}
-
-test "mut before a place is not" {
-    assert rules("g(mut a)\ng(mut a.b[0])\ng(mut { a })\ng(mut (a))") == ""
-    assert rules("g(mut a.b[if c { 0 } else { 1 }])") == ""
+fn strict(body: str) -> str {
+    let found: Vec<blood_check.check.Finding> = blood_check.check.check("fn f() {\n$body\n}\n", true, only("hit"))
+    std.text.join([x.rule.clone() for x in found], " ")
 }
 
 test "mut on a call result is reported only when strict" {
     assert rules("g(mut a.clone())") == ""
-    let found: Vec<blood_check.check.Finding> = blood_check.check.check("g(mut a.clone())", true, Set.new<str>())
-    assert found.len() == 1u64
+    assert strict("g(mut a.clone())\ng(mut make())") == "mut-temp mut-temp"
+    assert strict("g(mut a)\ng(mut a.b[0])") == ""
 }
 
 test "a written copy is reported" {
@@ -41,10 +29,6 @@ test "a written copy is reported" {
     assert rules("let c = o ?? a\nc.push(1)") == "join-copy"
     assert rules("let p = v[i]\np.hp = 2") == "let-copy"
     assert rules("let .Some(p) = self.slot else { return }\np.n += 1") == "let-copy"
-    assert rules("if h.o is .Some(w) { w.n += 1 }") == "is-bind"
-    assert rules("let o = mk()\nif o is .Some(w) { w.n += 1 }\nuse_it(o)") == "is-bind"
-    assert rules("let o = mk()\nloop {\n if o is .Some(w) { w.n += 1 }\n }") == "is-bind"
-    assert rules("while h.o is .Some(w) && w.n < 3 {\n w.n += 1\n }") == "is-bind"
 }
 
 test "a copy that is read, stored back or a number is not reported" {
@@ -53,27 +37,16 @@ test "a copy that is read, stored back or a number is not reported" {
     assert rules("let n = if l { x } else { 4 }\ng(mut n)") == ""
     assert rules("let n: u32 = h[0]\ng(mut n)") == ""
     assert rules("let m = move v[i]\nm.hp = 2") == ""
-    assert rules("if move h.o is .Some(w) { w.n += 1 }") == ""
-    assert rules("if op is .None {\n x.n += 1\n }") == ""
-    assert rules("if make() is .Some(w) { w.n += 1 }") == ""
-    assert rules("let o = mk()\nif o is .Some(w) { w.n += 1 }") == ""
 }
 
 test "strings, comments and the marker are skipped" {
-    assert rules(r#"let s = "g(mut if c {}) ${d["mut if"]}""#) == ""
-    assert rules("// g(mut if c { a } else { b })") == ""
-    assert rules("g(mut if c { a } else { b }) // blood-check: ok") == ""
-    assert rules(r##"let s = r#"mut if"#
+    assert rules(r#"let s = "let p = v[i]; p.n = 1 ${d["let q = v[i]; q.n = 1"]}""#) == ""
+    assert rules("// let p = v[i]; p.n = 1") == ""
+    assert rules("let p = v[i] // blood-check: ok\np.n = 1") == ""
+    assert rules(r##"let s = r#"a " quote"#
 let t = "é — ü"
-g(mut if c { a } else { b })"##) == "mut-join"
-}
-
-test "double parentheses and a call before the fallback" {
-    assert rules("g(mut ((if c { a } else { b })))") == "mut-join"
-    assert rules("g(mut ((o ?? a)))") == "mut-join"
-    assert rules("g(mut pick(h) ?? a)") == "mut-join"
-    assert rules("g(mut rows.get(5) ?? a)") == "mut-join"
-    assert rules("g(mut ((a)))") == ""
+let p = v[i]
+p.n = 1"##) == "let-copy"
 }
 
 test "a copy from any joining construct is reported when written" {
@@ -96,7 +69,6 @@ test "methods with a mut receiver count as writes" {
     assert muts.len() == 2u64 && muts.contains("hit") && muts.contains("go")
     assert others.len() == 1u64 && others.contains("peek")
     assert rules("let c = v[i]\nc.hit()") == "let-copy"
-    assert rules("h.o?.hit()") == "mut-join"
     assert rules("let c = v[i]\nc.peek()") == ""
 }
 
@@ -116,5 +88,5 @@ test "a block's own local is moved out, not copied" {
 }
 
 test "a mutable view is not a temporary" {
-    assert blood_check.check.check("g(mut a.b.view_of_mut())", true, Set.new<str>()).len() == 0u64
+    assert strict("g(mut a.b.view_of_mut())") == ""
 }

@@ -9,7 +9,7 @@ The compiler accepts all of these without a message.
 
 | Trap | What happens | Do this |
 |---|---|---|
-| `let x = if c { a } else { b }`, then write `x` | `x` is a copy, although `let x = a` would move. #2791 | Write through `a` or `b` |
+| `let x = if c { v[i] } else { v[j] }`, `let x = o?` or `let x = o ?? a` with a parameter `a`, then write `x` | `x` is a deep copy. Joining two locals moves them instead. #2791 | Write in each branch |
 | `let p = v[i]` or `let p = s.field`, then write `p` | `p` is a deep copy. #649 | `v[i].n = 1`, or pass `mut v[i]` |
 | `x += f(mut x)` | What `f` wrote to `x` is lost. #1215 | Call first, then add |
 | `f(v, g(mut v))` | `f` sees `v` after `g` changed it. #917 | Bind `g`'s result first |

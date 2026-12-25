@@ -2,11 +2,8 @@
 /// looks like it changes. The rules work on tokens, without types, so a finding is
 /// a place to look at. `// blood-check: ok` on the line silences it.
 ///
-///   mut-join  `mut` before if/match/loop/try/??/?, or `o?.push(..)`, changes a
-///             temporary (issue 1982)
-///   join-copy `let x = if/match/??` copies a place, then `x` is written (issue 2791)
+///   join-copy `let x = if/match/??/?` copies a place, then `x` is written (issue 2791)
 ///   let-copy  `let x = a.b` or `v[i]` copies, then `x` is written (issue 649)
-///   is-bind   write through an `is` binding (issue 940, refused from 0.0.21 on)
 ///   mut-temp  `mut` before a call result; only with --strict
 namespace blood_check.check;
 
@@ -71,10 +68,6 @@ fn is_one_of(s: str, set: [str]) -> bool {
         if x == s { return true }
     }
     false
-}
-
-fn is_join_word(s: str) -> bool {
-    s == "if" || s == "match" || s == "loop" || s == "try"
 }
 
 fn read_file(src: str) -> File {
@@ -181,15 +174,6 @@ fn report(f: File, mut out: Vec<Finding>, i: u64, rule: str, message: str) {
     out.push(Finding { line: t.line, col: t.col, rule: rule.clone(), message: message.clone() })
 }
 
-/// Whether any token strictly between `a` and `b` starts a join.
-fn holds_join(f: File, a: u64, b: u64) -> bool {
-    for k in a + 1u64..b {
-        let t: str = text(f, k)
-        if is_join_word(t) || t == "??" { return true }
-    }
-    false
-}
-
 /// Whether the call chain starting at `k` ends in `.view_of_mut()`, which lends the storage
 /// itself, so writes through it stay.
 fn ends_in_view(f: File, k: u64) -> bool {
@@ -197,43 +181,19 @@ fn ends_in_view(f: File, k: u64) -> bool {
     text(f, end - 1u64) == ")" && f.mate[end - 1u64] != NONE && text(f, f.mate[end - 1u64] - 1u64) == "view_of_mut"
 }
 
-fn check_mut(f: File, mut out: Vec<Finding>, i: u64, strict: bool) {
+fn check_mut(f: File, mut out: Vec<Finding>, i: u64) {
     let n: u64 = i + 1u64
-    let t: str = text(f, n)
-    let lost: str = "changes a temporary copy; name the place in each branch instead"
-    if is_join_word(t) {
-        report(f, mut out, i, "mut-join", "`mut $t ...` $lost")
-    } else if t == "{" {
-        if f.mate[n] != NONE && holds_join(f, n, f.mate[n]) {
-            report(f, mut out, i, "mut-join", "`mut { ... }` around a branch $lost")
-        }
-    } else if t == "(" {
-        // Peel `((...))`.
-        let k: u64 = n
-        let branch: bool = false
-        while text(f, k) == "(" && f.mate[k] != NONE {
-            if holds_coalesce(f, k) { branch = true }
-            k += 1u64
-        }
-        if branch || is_join_word(text(f, k)) || text(f, k) == "{" {
-            report(f, mut out, i, "mut-join", "`mut (...)` around a branch $lost")
-        }
-    } else if word(f, n) {
-        let p: Place = place(f, n)
-        let next: str = text(f, p.end)
-        if next == "??" || next == "?" {
-            report(f, mut out, i, "mut-join", "`mut x $next` $lost")
-        } else if text(f, chain_end(f, p.end)) == "??" {
-            report(f, mut out, i, "mut-join", "`mut f() ?? x` $lost")
-        } else if strict && !first(f, p.end) && (next == "(" || next == ".") && !ends_in_view(f, p.end) {
-            report(f, mut out, i, "mut-temp", "`mut` before a call result: writes are dropped")
-        }
+    if !word(f, n) { return }
+    let p: Place = place(f, n)
+    let next: str = text(f, p.end)
+    if !first(f, p.end) && (next == "(" || next == ".") && !ends_in_view(f, p.end) {
+        report(f, mut out, i, "mut-temp", "`mut` before a call result: writes are dropped")
     }
 }
 
-/// Whether `name` is written through somewhere in `from..to`. `whole` also counts compound
-/// assignment to the bare name. `lends` says that passing the bare name as `mut` counts.
-priv fn written(f: File, name: str, from: u64, to: u64, whole: bool, lends: bool) -> u64 {
+/// The first token in `from..to` that writes through `name`; `NONE` if none does. `lends`
+/// says that passing the bare name as `mut` counts.
+priv fn written(f: File, name: str, from: u64, to: u64, lends: bool) -> u64 {
     for k in from..to {
         if !word(f, k) || text(f, k) != name || text(f, k - 1u64) == "." { continue }
         let before: str = text(f, k - 1u64)
@@ -242,7 +202,7 @@ priv fn written(f: File, name: str, from: u64, to: u64, whole: bool, lends: bool
         let starts: bool = first(f, k) || before == "{" || before == ";" || before == "=>"
         if before == "mut" && (lends || p.projected) {
             return k
-        } else if starts && is_one_of(after, ASSIGN) && (p.projected || (whole && after != "=")) {
+        } else if starts && is_one_of(after, ASSIGN) && p.projected {
             return k
         } else if after == "." && is_mutating_call(f, k, p.end + 1u64) {
             return k
@@ -494,138 +454,10 @@ fn check_let(f: File, mut out: Vec<Finding>, i: u64) {
             k += 1u64
         }
     }
-    let hit: u64 = written(f, name, after, stop, false, lends)
+    let hit: u64 = written(f, name, after, stop, lends)
     if hit == NONE || used_whole(f, name, after, stop) { return }
     let line: u64 = f.toks[hit].line
     report(f, mut out, i, rule, "`$name` is a copy, and line $line writes to it; write through the source place")
-}
-
-/// The `if` or `while` whose condition holds the `is` at `i`; `NONE` outside a condition.
-fn condition_of(f: File, i: u64) -> u64 {
-    let k: u64 = i
-    while k > 0u64 {
-        k -= 1u64
-        let t: str = text(f, k)
-        if t == "if" || t == "while" { return k }
-        if (t == ")" || t == "]") && f.mate[k] != NONE {
-            k = f.mate[k]
-        } else if t == "{" || t == "}" || t == ";" || t == "=" || t == "=>" || t == "assert" {
-            break
-        }
-    }
-    NONE
-}
-
-/// Whether the tested value is a local that nothing reads after this `if`. The compiler then
-/// moves it into the binding, so a write there is not lost. Only a `let` in the same block
-/// counts: a parameter has a caller, and an outer local can come round again in a loop.
-fn moved_in(f: File, keyword: u64, scrutinee: u64, pattern_end: u64, body: u64) -> bool {
-    if text(f, keyword) != "if" || scrutinee != keyword + 1u64 { return false }
-    let name: str = text(f, scrutinee)
-    let declared: u64 = NONE
-    for k in 0..keyword {
-        if text(f, k) == "let" && text(f, k + 1u64) == name && f.around[k] == f.around[keyword] {
-            declared = k
-        }
-    }
-    if declared == NONE { return false }
-    let close: u64 = f.mate[body]
-    for k in pattern_end..close {
-        if word(f, k) && text(f, k) == name && text(f, k - 1u64) != "." { return false }
-    }
-    // Skip the `else` arms: they run only when nothing was bound.
-    let after: u64 = close + 1u64
-    while text(f, after) == "else" {
-        while after < f.toks.len() && text(f, after) != "{" {
-            after += 1u64
-        }
-        if after >= f.toks.len() || f.mate[after] == NONE { return false }
-        after = f.mate[after] + 1u64
-    }
-    for k in after..scope_end(f, declared) {
-        if word(f, k) && text(f, k) == name && text(f, k - 1u64) != "." { return false }
-    }
-    true
-}
-
-/// `o?.push(x)`: the method changes a copy of the payload. A call before the `?` yields a
-/// temporary anyway.
-fn check_question(f: File, mut out: Vec<Finding>, i: u64) {
-    if i == 0u64 || !(word(f, i - 1u64) || text(f, i - 1u64) == "]") { return }
-    let k: u64 = i + 1u64
-    while text(f, k) == "." && word(f, k + 1u64) {
-        let name: str = text(f, k + 1u64)
-        if text(f, k + 2u64) == "(" {
-            let start: u64 = i - 1u64
-            while start >= 2u64 && text(f, start - 1u64) == "." {
-                start -= 2u64
-            }
-            if is_mutating_call(f, start, k + 1u64) {
-                report(f, mut out, i, "mut-join", "`x?.$name(...)` changes a temporary copy; match the payload out and put it back")
-            }
-            return
-        }
-        k += 2u64
-        if text(f, k) == "[" && f.mate[k] != NONE { k = f.mate[k] + 1u64 }
-    }
-}
-
-/// Binding names in `.Variant(a, b)` or `.Variant { f: a }`, and where the pattern ends.
-fn pattern(f: File, i: u64, mut names: Vec<str>) -> u64 {
-    let k: u64 = i
-    while text(f, k) == "." || (word(f, k) && text(f, k + 1u64) == ".") {
-        k += if text(f, k) == "." { 2u64 } else { 1u64 }
-    }
-    let t: str = text(f, k)
-    if (t != "(" && t != "{") || f.mate[k] == NONE { return k }
-    let close: u64 = f.mate[k]
-    // A brace pattern is followed by the body or more condition; otherwise this brace is the
-    // body itself, after a unit variant such as `x is .None {`.
-    let next_after: str = text(f, close + 1u64)
-    if t == "{" && next_after != "{" && next_after != "&&" && next_after != "||" && next_after != ")" {
-        return k
-    }
-    for m in k + 1u64..close {
-        let w: str = text(f, m)
-        let next: str = text(f, m + 1u64)
-        if word(f, m) && w != "_" && w.byte(0u64) >= 'a' && (next == "," || next == ")" || next == "}") {
-            names.push(w.clone())
-        }
-    }
-    close + 1u64
-}
-
-fn check_is(f: File, mut out: Vec<Finding>, i: u64) {
-    // Only a stored value loses the write; a call result is a temporary anyway.
-    if i == 0u64 || !(word(f, i - 1u64) || text(f, i - 1u64) == "]") { return }
-    let keyword: u64 = condition_of(f, i)
-    if keyword == NONE { return }
-    // `move x is` hands the payload over, so the binding owns it.
-    let root: u64 = i - 1u64
-    while root >= 2u64 && text(f, root - 1u64) == "." {
-        root -= 2u64
-    }
-    if root >= 1u64 && text(f, root - 1u64) == "move" { return }
-    let names: Vec<str> = []
-    let end: u64 = pattern(f, i + 1u64, mut names)
-    if names.len() == 0u64 { return }
-    let body: u64 = end
-    while body < f.toks.len() && text(f, body) != "{" {
-        let t: str = text(f, body)
-        if t == "}" || t == ";" || t == "=>" { return }
-        if (text(f, body) == "(" || text(f, body) == "[") && f.mate[body] != NONE {
-            body = f.mate[body]
-        }
-        body += 1u64
-    }
-    if body >= f.toks.len() || f.mate[body] == NONE { return }
-    if moved_in(f, keyword, i - 1u64, end, body) { return }
-    for name in names {
-        let hit: u64 = written(f, name, end, f.mate[body], true, true)
-        if hit != NONE && !used_whole(f, name, hit + 1u64, f.mate[body]) {
-            report(f, mut out, hit, "is-bind", "write through `is` binding `$name` is lost before 0.0.21")
-        }
-    }
 }
 
 /// Sorts the names in `fn Type.name(...)` by receiver: `mut` ones write through it.
@@ -663,18 +495,12 @@ pub fn check(src: str, strict: bool, methods: Set<str>) -> Vec<Finding> {
     }
     let out: Vec<Finding> = []
     for i in 0..f.toks.len() {
-        let t: str = text(f, i)
-        if t == "?" {
-            check_question(f, mut out, i)
-            continue
-        }
         if !word(f, i) { continue }
-        if t == "mut" {
-            check_mut(f, mut out, i, strict)
+        let t: str = text(f, i)
+        if strict && t == "mut" {
+            check_mut(f, mut out, i)
         } else if t == "let" {
             check_let(f, mut out, i)
-        } else if t == "is" {
-            check_is(f, mut out, i)
         }
     }
     out
