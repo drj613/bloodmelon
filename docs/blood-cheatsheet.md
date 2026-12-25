@@ -108,6 +108,8 @@ guest access still needs its own rule, such as `addr & 0x3F_FFFC`.
 - Structs hold fixed arrays inline (`r: [u32; 16]`, `ram: [u8; 4194304]`).
 - `mut n.arm9, mut n.bus` passes two parts of one struct by address, with no copy. Two `mut`
   arguments may not overlap.
+- `f(mut n.out, n.table)` copies `n.table` first when `f` only reads it, whatever its size
+  (#3542). A 1 MiB table is a 1 MiB `memcpy` a call. Keep the two in separate variables.
 - `Box.new(value)` builds `value` on the stack first. With the default 8 MiB stack, a 4 MiB array
   inside a larger struct crashes a `--dev` build but runs in `--release`, and an 8 MiB array also
   crashes `blood test`. A stack frame over 16 MiB is refused (`stack frame size ... exceeds
