@@ -80,7 +80,8 @@ fn or_bytes(mut to: [u8], from: [u8]) {
 /// they lie in the view. The bytes are inside one entry of the view, and no bank that
 /// can be mapped there wraps among them.
 @overflow(wrap)
-fn copy_mapped(ar: Arena, view_id: u32, banks: u32, mut flat: [u8], offset: u32, length: u32) {
+fn copy_mapped(arena: [u8], view_id: u32, banks: u32, mut flat: [u8], offset: u32,
+               length: u32) {
     let at: u64 = offset.to_u64()
     let n: u64 = length.to_u64()
     let single: bool = banks != 0u32 && (banks & (banks - 1u32)) == 0u32
@@ -97,12 +98,12 @@ fn copy_mapped(ar: Arena, view_id: u32, banks: u32, mut flat: [u8], offset: u32,
     }
     let first: u32 = left.trailing_zeros()
     let from: u64 = VRAM + bank_base(first) + (offset & bank_mask(first)).to_u64()
-    let _ = std.slice.copy_bytes(mut flat[at..at + n], ar.b[from..from + n])
+    let _ = std.slice.copy_bytes(mut flat[at..at + n], arena[from..from + n])
     left &= left - 1u32
     while left != 0u32 {
         let b: u32 = left.trailing_zeros()
         let also: u64 = VRAM + bank_base(b) + (offset & bank_mask(b)).to_u64()
-        or_bytes(mut flat[at..at + n], ar.b[also..also + n])
+        or_bytes(mut flat[at..at + n], arena[also..also + n])
         left &= left - 1u32
     }
 }
@@ -110,7 +111,7 @@ fn copy_mapped(ar: Arena, view_id: u32, banks: u32, mut flat: [u8], offset: u32,
 /// Copies the written 512-byte blocks among the `blocks` of one entry, which start at
 /// `block` of the view. True if there were any.
 @overflow(wrap)
-fn copy_written(v: Vram, ar: Arena, view_id: u32, banks: u32, mut flat: [u8], block: u32,
+fn copy_written(v: Vram, arena: [u8], view_id: u32, banks: u32, mut flat: [u8], block: u32,
                 blocks: u32) -> bool {
     // an entry is taken 32 blocks at a time, or all 16 of an 8 KiB one
     let unit: u32 = if blocks < 32u32 { blocks } else { 32u32 }
@@ -122,7 +123,7 @@ fn copy_written(v: Vram, ar: Arena, view_id: u32, banks: u32, mut flat: [u8], bl
         while left != 0u64 {
             let start: u32 = left.trailing_zeros().to_u32()
             let run: u32 = (~(left >> start)).trailing_zeros().to_u32()
-            copy_mapped(ar, view_id, banks, mut flat, (at + start) << 9u32, run << 9u32)
+            copy_mapped(arena, view_id, banks, mut flat, (at + start) << 9u32, run << 9u32)
             left &= ~(((1u64 << run) - 1u64) << start)
             found = true
         }
@@ -131,10 +132,10 @@ fn copy_written(v: Vram, ar: Arena, view_id: u32, banks: u32, mut flat: [u8], bl
     found
 }
 
-/// Brings `flat`, the view `view_id` of `vram_view_len(view_id)` bytes, up to date. True
-/// if any block of it was copied.
+/// Brings `flat`, the view `view_id` of `vram_view_len(view_id)` bytes, up to date from
+/// the banks in `arena`, which is `Arena.b`. True if any block of it was copied.
 @overflow(wrap)
-pub fn vram_refresh(mut v: Vram, ar: Arena, view_id: u32, mut flat: [u8]) -> bool {
+pub fn vram_refresh(mut v: Vram, arena: [u8], view_id: u32, mut flat: [u8]) -> bool {
     let k: u64 = view_id.to_u64()
     let this: u32 = 1u32 << view_id
     // nothing moved and none of its banks was written: the usual line
@@ -150,10 +151,10 @@ pub fn vram_refresh(mut v: Vram, ar: Arena, view_id: u32, mut flat: [u8]) -> boo
         let block: u32 = i * s.blocks
         if banks != v.seen[e - 1u64].to_u32() {
             v.seen[e - 1u64] = banks.to_u16()
-            copy_mapped(ar, view_id, banks, mut flat, block << 9u32, s.blocks << 9u32)
+            copy_mapped(arena, view_id, banks, mut flat, block << 9u32, s.blocks << 9u32)
             changed = true
         } else if (banks & written) != 0u32 {
-            if copy_written(v, ar, view_id, banks, mut flat, block, s.blocks) { changed = true }
+            if copy_written(v, arena, view_id, banks, mut flat, block, s.blocks) { changed = true }
         }
     }
     let banks: u32 = used
@@ -169,9 +170,9 @@ pub fn vram_refresh(mut v: Vram, ar: Arena, view_id: u32, mut flat: [u8]) -> boo
     changed
 }
 
-/// What a savestate load does to the views: every written block and every last look is
-/// forgotten, so the next look copies the whole view. The reference zeroes the views
-/// too, which is the caller's part.
+/// `ResetVRAMCache`, which melonDS calls on a reset and a savestate load: every written block and every last look
+/// is forgotten, so the next look copies the whole view. The reference zeroes the views
+/// too (`clear_views`).
 ///
 /// Not for `rederive` or a snapshot restore. A stale view cannot be rebuilt, so the
 /// views and this state are part of the console.

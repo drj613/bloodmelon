@@ -155,9 +155,10 @@ fn row_3d(line_3d: [u32; 256], mut row: [u32; 264]) {
     }
 }
 
-fn background<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, line: u32,
+fn background<V: Vram>(e: Engine, vram: V, palette: [u8], bg: u32, line: u32,
                        line_3d: [u32; 256], mask: [u32; 256], mut row: [u32; 264],
-                       mut stack: Stack) {
+                       mut stack: Stack)
+        requires palette.len() == 2048u64 {
     let start: u32 = 0
     match Layer.of(e, bg) {
         .Off => { return },
@@ -180,8 +181,9 @@ fn background<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, line: u
 }
 
 /// The sprites of one priority.
-fn sprite_layer<V: Vram>(e: Engine, objects: SpriteLine, vram: V, palette: [u8; 2048],
-                         priority: u32, mask: [u32; 256], mut stack: Stack) {
+fn sprite_layer<V: Vram>(e: Engine, objects: SpriteLine, vram: V, palette: [u8],
+                         priority: u32, mask: [u32; 256], mut stack: Stack)
+        requires palette.len() == 2048u64 {
     let tested: simd<u32, 8> = std.simd.u32x8.splat(PIXEL_PRIORITY | PIXEL_OPAQUE)
     let wanted: simd<u32, 8> = std.simd.u32x8.splat((priority << 16) | PIXEL_OPAQUE)
     let palette_base: u32 = e.num * 0x400 + 0x200
@@ -282,8 +284,9 @@ fn composite(e: Engine, stack: Stack, mask: [u32; 256], mut out: [u32; 256]) {
 /// `objects` is what `draw_sprites` made for this line; `line_3d` is the 3D engine's
 /// line, which engine B does not read. Advances the windows and sprite mosaic.
 pub fn draw_line<V: Vram>(mut e: Engine, mut objects: SpriteLine, vram: V,
-                          palette: [u8; 2048], vcount: u32, line_3d: [u32; 256],
-                          mut out: [u32; 256]) {
+                          palette: [u8], vcount: u32, line_3d: [u32; 256],
+                          mut out: [u32; 256])
+        requires palette.len() == 2048u64 {
     if !e.enabled {
         let blank: u32 = if e.num == 0 { 0xFF00_0000 } else { 0xFF3F_3F3F }
         for i in 0u64..256 { out[i] = blank }

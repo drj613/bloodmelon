@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// What a console that draws keeps outside its state: the 3D renderer's buffers and both
+/// screens. A console that never draws has none.
+namespace nds;
+
+@derive(Copy)
+pub struct Picture {
+    raster: render3d.Raster = render3d.Raster {},
+    /// The framebuffers, 256 x 192 each, the top screen first.
+    screens: [u32; 98304] = [0u32; 98304],
+    /// The block does not hold what drawing every frame leaves in it, because a frame was
+    /// skipped or a snapshot without a block restored. A snapshot leaves out a stale block.
+    stale: bool = false,
+}
+
+/// Assigning one element of a `Vec` to another builds a copy of the block on the stack
+/// first; through this function it does not.
+@inline(never)
+fn copy_picture(mut to: Picture, from: Picture) { to = from }
+
+/// The block as a new process has it.
+fn clear_picture(mut p: Picture) {
+    p = Picture {}
+}

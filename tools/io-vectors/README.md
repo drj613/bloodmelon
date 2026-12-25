@@ -38,7 +38,7 @@ tools/io-vectors/gate.sh .work melonDS
 | `iovec state --rom R [--save S] [--state F] OUT` | writes the state of the units in a console loaded from a savestate |
 | `run.py --work DIR --melonds REF STREAM...` | builds the checker and compares |
 | `run.py ... --state FILE STREAM` | checks a recording of `refcore run --stream`, starting from the console `iovec state` wrote |
-| `plants.py --work DIR --melonds REF FILE` | puts nineteen errors into a copy of the units, one at a time, and checks that the file catches each |
+| `plants.py --work DIR --melonds REF FILE` | puts twenty-one errors into a copy of the units, one at a time, and checks that the file catches each |
 | `iovec bench`, `run.py ... --bench` | instructions per register read, reference and units |
 | `gate.sh DIR REF` | builds both sides, compares the constructed file and runs `plants.py` |
 

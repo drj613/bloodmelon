@@ -67,6 +67,8 @@ fn power_on_for_load(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     c7 = Cpu { num: ARM7 }
     reset_guest(mut sys.guest)
     sys.host.audio.clear()
+    if sys.host.picture.len() != 0u64 { clear_picture(mut sys.host.picture[0u64]) }
+    clear_views(mut ar)
     // a run value no page has: the protection maps in the arena are written again in full
     sys.guest.runs.val[0u64] = 0xFFFF_FFFFu32
     forget_stop(mut sys.host.hooks[0u64])
@@ -79,8 +81,8 @@ fn power_on_for_load(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     set_swram(mut sys, 3u32)
 }
 
-/// Field by field, because a whole `Guest` value does not fit on the stack twice. The
-/// memory the file holds in full (RAM, VRAM, polygon and vertex RAM) is not cleared.
+/// Field by field, so that no whole `Guest` value is built on the stack. The memory the
+/// file holds in full (RAM, VRAM, polygon and vertex RAM) is not cleared.
 fn reset_guest(mut g: Guest) {
     g.lines = [Lines {}; 2]
     g.cp15 = Cp15 {}

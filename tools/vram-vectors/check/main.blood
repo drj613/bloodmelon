@@ -245,7 +245,8 @@ fn other_record(mut c: Console, mut v: Vram, mut ar: Arena, mut r: Report, file:
                 tag: u8, at: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
     if tag == 'F' {
         let area: u64 = file[at].to_u64()
-        let changed: bool = vram_refresh(mut v, ar, area.to_u32(), mut c.flats[area].view_of_mut())
+        let changed: bool =
+            vram_refresh(mut v, ar.b, area.to_u32(), mut c.flats[area].view_of_mut())
         if file[at + 1] != 2 && changed != (file[at + 1] == 1) {
             r.differs("changed flag of area", area, if changed { 1u64 } else { 0u64 },
                       file[at + 1].to_u64())?
@@ -413,7 +414,7 @@ fn count_file(mut c: Console, mut ar: Arena, mut r: Report, mut cost: Cost,
         } else if tag == 'F' {
             let area: u64 = file[at].to_u64()
             let before: std.perf.HwSample = counters.read()
-            let changed: bool = vram_refresh(mut v, ar, area.to_u32(),
+            let changed: bool = vram_refresh(mut v, ar.b, area.to_u32(),
                                              mut c.flats[area].view_of_mut())
             cost.one(if changed { VIEW_COPIED } else { VIEW_SAME }, spent(before, counters.read()))
             at += 10

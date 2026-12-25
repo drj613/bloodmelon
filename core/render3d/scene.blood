@@ -85,6 +85,7 @@ pub struct RenderRegisters {
 /// Texture and texture-palette VRAM as the rasteriser sees it: the copies taken at
 /// VCount 215.
 @derive(Copy)
+@repr(C)
 pub struct TextureMemory {
     pub texels: [u8; 524288] = [0u8; 524288],
     pub palettes: [u8; 131072] = [0u8; 131072],

@@ -3,7 +3,8 @@
 """Builds the checker of core/nds/vram*.blood in a scratch workspace and runs it.
 
 The checker is compiled as part of the core's namespace from `arena.blood`,
-`vram*.blood` and `check/main.blood`, with render2d for the capture unit.
+`vram*.blood` and `check/main.blood`, with render2d for the capture unit and render3d
+for the texture view the arena holds.
 """
 
 import argparse
@@ -23,6 +24,7 @@ def build(work: Path, edit=None) -> Path:
         "check": [CORE / "nds" / "arena.blood", *sorted((CORE / "nds").glob("vram*.blood")),
                   HERE / "check" / "main.blood", HERE / "check" / "package.blood"],
         "render2d": sorted((CORE / "render2d").glob("*.blood")),
+        "render3d": sorted((CORE / "render3d").glob("*.blood")),
     }
     for name, files in sources.items():
         target = work / name
@@ -33,7 +35,8 @@ def build(work: Path, edit=None) -> Path:
             shutil.copy(file, target / file.name)
     if edit:
         edit(work)
-    (work / "workspace.blood").write_text('Workspace { members: ["render2d", "check"] }\n')
+    members = 'Workspace { members: ["render2d", "render3d", "check"] }\n'
+    (work / "workspace.blood").write_text(members)
     out = work / "vramcheck"
     out.unlink(missing_ok=True)
     subprocess.run(["blood", "build", "--release", "--lto", "thin", "nds.main", "-o", str(out)],

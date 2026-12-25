@@ -26,7 +26,7 @@ fn core_enter(mut ar: Arena) -> u32 {
 pub fn main() -> u8 {
     provide { std.Unsafe } {
         provide { std.sys.Host, std.os.Libc, Os, Addr, Call } {
-            // `Sys` is 4 MiB and building one passes the default 8 MiB stack
+            // a dev build builds `Sys` through temporaries that pass the default 8 MiB stack
             std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
             start()
         }

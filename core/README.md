@@ -51,16 +51,20 @@ first call into a missing device, so it is for reading the generated code, not f
 |---|---|
 | `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, and the registers and buffers of every device |
 | `Sys.derived` | Translation cache, TCM placement, ARM7 code times |
-| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output, the ROM, and the save and firmware ranges to write |
+| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output, the ROM, the save and firmware ranges to write and, in a console that draws, the picture block |
 | `Cpu` (one per CPU) | Registers, banks, pipeline, fetch state and working copies of its lines |
-| `Arena` | One array with every RAM and per-page table, mapped by the host |
+| `Arena` | One array `b` with every RAM and per-page table, and beside it the flat views of VRAM that the renderers read. Mapped by the host |
 
-A snapshot is `Sys.guest`, both `Cpu`s and the arena. `rederive` rebuilds everything else.
-`take_snapshot` and `restore_snapshot` copy it. `save_state` and `load_state` write and read
-melonDS savestates. A savestate leaves out part of `Sys.guest`, such as the divider's
-operands, the audio resampler and the 3D picture being drawn.
+A snapshot is `Sys.guest`, both `Cpu`s, the regions of `b` the guest writes, the views and,
+in a console that draws, the picture block unless it is stale. `rederive` rebuilds the
+derived state. It cannot rebuild a view: what one holds depends on when it was last looked at.
+`take_snapshot` and `restore_snapshot` copy a snapshot. `save_state` and `load_state` write
+and read melonDS savestates. A savestate leaves out part of `Sys.guest`, such as the
+divider's operands and the audio resampler, and also the views and the picture, which a
+load zeroes.
 
-A `Sys` is 4 MiB. A program that builds one raises its stack limit first.
+A `Sys` is 1.5 MiB. A dev build builds one through temporaries that pass the default 8 MiB
+stack, so a program that builds one raises its stack limit first.
 
 ### Use
 

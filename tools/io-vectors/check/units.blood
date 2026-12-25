@@ -318,7 +318,7 @@ pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {
 }
 
 
-/// The package reads the interrupt, DMA, sound and display registers through a view, which
+/// The package reads the interrupt, DMA, sound, display, SPI and clock registers through a view, which
 /// cannot note the call. `replay_access` gives the value a key, so a read that does not come
 /// here, or comes with other arguments, returns something else.
 fn viewed(sys: Sys, unit: u32, cpu: u32, width: u32, addr: u32) -> u32 {
@@ -336,8 +336,6 @@ pub fn irq_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, v
 fn unit_of(tag: u32) -> u32 {
     match tag {
         TAG_GX => U_GPU3D,
-        TAG_SPI => U_SPI,
-        TAG_RTC => U_RTC,
         TAG_GPU2D => U_GPU2D,
         _ => 0u32,
     }
@@ -411,6 +409,32 @@ pub fn sound_read(sys: Sys, width: u32, addr: u32) -> u32 {
 }
 pub fn sound_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
     handed_write(mut sys, U_SOUND, ARM7, width, addr, val)
+}
+pub fn spi_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    viewed(sys, U_SPI, ARM7, width, addr)
+}
+pub fn spi_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    handed_write(mut sys, U_SPI, ARM7, width, addr, val)
+}
+pub fn rtc_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    viewed(sys, U_RTC, ARM7, width, addr)
+}
+pub fn rtc_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {
+    handed_write(mut sys, U_RTC, ARM7, width, addr, val)
+}
+/// Whether the pen is down is the touch screen's answer. A pen put down must arrive where the
+/// reference put it.
+pub fn spi_set_touch(mut sys: Sys, x: u16, y: u16) -> bool {
+    let r: Rec = rec_at(sys, sys.host.units.at)
+    let ours: u32 = x.to_u32() | (y.to_u32() << 16u32)
+    let reference: u32 = r.a | (r.b << 16u32)
+    if r.c == 0u32 || ours != reference { differ(mut sys, "pen", ours.to_u64(), reference.to_u64()) }
+    y != 0xFFFu16
+}
+pub fn spi_release_touch(mut sys: Sys) -> bool {
+    let r: Rec = rec_at(sys, sys.host.units.at)
+    if r.c != 0u32 { differ(mut sys, "pen lifted", 1u64, 0u64) }
+    false
 }
 pub fn spu_power(mut sys: Sys, val: u32) {
     let _ = expect(mut sys, "sound power", REC_SPU_POWER, val)

@@ -14,7 +14,8 @@ fn bg_palette(e: Engine) -> u32 {
 }
 
 @inline
-fn palette_color(palette: [u8; 2048], offset: u32) -> u32 {
+fn palette_color(palette: [u8], offset: u32) -> u32
+        requires palette.len() == 2048u64 {
     std.bytes.load_u16_le(palette, offset.to_u64() & 0x7FE).to_u32()
 }
 
@@ -39,9 +40,10 @@ const OPAQUE: u32 = 0x1_0000;
 /// Colours come from the standard palette, or from the extended one at `ext_base`.
 @overflow(wrap)
 @inline(always)
-fn tile_8bpp<V: Vram>(vram: V, palette: [u8; 2048], pixels: u64, flip: u64, extended: bool,
+fn tile_8bpp<V: Vram>(vram: V, palette: [u8], pixels: u64, flip: u64, extended: bool,
                       ext_base: u32, palette_base: u32, column: u64,
-                      mut row: [u32; 264]) {
+                      mut row: [u32; 264])
+        requires palette.len() == 2048u64 {
     if pixels == 0 {
         for c in 0u64..8 { row[column + c] = 0 }
         return
@@ -73,8 +75,9 @@ fn finish_tiles(flag: u32, mut row: [u32; 264]) {
 }
 
 @overflow(wrap)
-fn text_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, line: u32,
-                     mut row: [u32; 264]) -> u32 {
+fn text_row<V: Vram>(e: Engine, vram: V, palette: [u8], bg: u32, line: u32,
+                     mut row: [u32; 264]) -> u32
+        requires palette.len() == 2048u64 {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
     let mosaic_line: u32 = if (control & 0x40) != 0 { e.bg_mosaic_line } else { line }
     let x_scroll: u32 = e.bg_xpos[(bg & 3).to_u64()].to_u32()
@@ -175,7 +178,8 @@ fn affine_size(control: u32) -> (u32, u32) {
 }
 
 @overflow(wrap)
-fn affine_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, mut row: [u32; 264]) {
+fn affine_row<V: Vram>(e: Engine, vram: V, palette: [u8], bg: u32, mut row: [u32; 264])
+        requires palette.len() == 2048u64 {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
     let (mask, map_shift) = affine_size(control)
     let outside: u32 = overflow_mask(control, mask | 0x7FF)
@@ -203,9 +207,10 @@ fn affine_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, mut row
 /// A bitmap of 8-bit palette indices or 15-bit colours whose bit 15 is opacity.
 /// `row_shift` is the log of the width; the masks are in 1/256 pixels.
 @overflow(wrap)
-fn bitmap_row<V: Vram>(vram: V, palette: [u8; 2048], palette_base: u32, at_start: Affine,
+fn bitmap_row<V: Vram>(vram: V, palette: [u8], palette_base: u32, at_start: Affine,
                        base: u32, x_mask: u32, y_mask: u32, row_shift: u32, outside_x: u32,
-                       outside_y: u32, direct: bool, flag: u32, mut row: [u32; 264]) {
+                       outside_y: u32, direct: bool, flag: u32, mut row: [u32; 264])
+        requires palette.len() == 2048u64 {
     let at: Affine = at_start
     for i in 0u64..256 {
         row[i] = 0
@@ -231,8 +236,9 @@ fn bitmap_row<V: Vram>(vram: V, palette: [u8; 2048], palette_base: u32, at_start
 /// games show a scrolled tile layer. It reads a tile at a time; the eight pixels of
 /// a tile are all on the layer or all off it.
 @overflow(wrap)
-fn straight_map_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, at: Affine,
-                             mut row: [u32; 264]) -> u32 {
+fn straight_map_row<V: Vram>(e: Engine, vram: V, palette: [u8], bg: u32, at: Affine,
+                             mut row: [u32; 264]) -> u32
+        requires palette.len() == 2048u64 {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
     let (mask, map_shift) = affine_size(control)
     let outside: u32 = overflow_mask(control, mask | 0x7FF)
@@ -264,8 +270,9 @@ fn straight_map_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, a
 /// An extended layer: a bitmap, or an affine map with 16-bit entries. Returns the
 /// column of the row the screen starts at.
 @overflow(wrap)
-fn extended_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32,
-                         mut row: [u32; 264]) -> u32 {
+fn extended_row<V: Vram>(e: Engine, vram: V, palette: [u8], bg: u32,
+                         mut row: [u32; 264]) -> u32
+        requires palette.len() == 2048u64 {
     let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
     let flag: u32 = 0x0100_0000u32 << bg
     let at: Affine = Affine.of(e, bg)
@@ -321,7 +328,8 @@ fn extended_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32,
 }
 
 /// Mode 6: BG2 is one 512x1024 or 1024x512 bitmap, or a smaller one.
-fn large_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], mut row: [u32; 264]) {
+fn large_row<V: Vram>(e: Engine, vram: V, palette: [u8], mut row: [u32; 264])
+        requires palette.len() == 2048u64 {
     let control: u32 = e.bg_cnt[2].to_u32()
     let size: u32 = (control >> 14) & 3
     let (x_mask, y_mask, row_shift): (u32, u32, u32) = if size == 0 {

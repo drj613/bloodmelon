@@ -68,9 +68,9 @@ PLANTS = {
         ""),
     "a byte goes to SPI twice": (
         "io7.blood",
-        "0x0400_01C2u32 => other_write(mut sys, TAG_SPI, ARM7, 8u32, addr, v),",
-        "0x0400_01C2u32 => {\n            other_write(mut sys, TAG_SPI, ARM7, 8u32, addr, v)\n"
-        "            other_write(mut sys, TAG_SPI, ARM7, 8u32, addr, v)\n        },"),
+        "0x0400_01C2u32 => spi_write(mut sys, mut ar, 8u32, addr, v),",
+        "0x0400_01C2u32 => {\n            spi_write(mut sys, mut ar, 8u32, addr, v)\n"
+        "            spi_write(mut sys, mut ar, 8u32, addr, v)\n        },"),
     "a debug command is judged by its last byte": (
         "io9.blood",
         "let tail: bool = name[4u64] == 0x63u8 && name[5u64] == 0x6Cu8 && name[6u64] == 0x6Bu8 &&\n"
@@ -84,6 +84,14 @@ PLANTS = {
         "io7.blood",
         "{ addr >= 0x0400_0400u32 && addr < 0x0400_0520u32 }",
         "{ (addr & 0xFF00_FFFFu32) >= 0x0400_0400u32 && (addr & 0xFF00_FFFFu32) < 0x0400_0520u32 }"),
+    "the pen's bit is upside down": (
+        "keys.blood",
+        "    if down {\n",
+        "    if !down {\n"),
+    "the clock is read one byte wide": (
+        "io7.blood",
+        "0x0400_0138u32 => rtc_read(sys, 16u32, addr),",
+        "0x0400_0138u32 => rtc_read(sys, 8u32, addr),"),
     "a key change lifts the pen": (
         "keys.blood",
         "(old & 0xFFFC_FC00u32) |",

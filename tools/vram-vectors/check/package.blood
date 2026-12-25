@@ -2,5 +2,8 @@ Package {
     name: "nds"
     entry: "nds.main"
     ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect"] }
-    deps: [Dep { name: "render2d", source: .Path { path: "../render2d" } }]
+    deps: [
+        Dep { name: "render2d", source: .Path { path: "../render2d" } },
+        Dep { name: "render3d", source: .Path { path: "../render3d" } },
+    ]
 }

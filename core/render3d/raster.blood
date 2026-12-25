@@ -6,8 +6,8 @@
 ///
 /// Call `start`, then `draw_lines` with a rising `end` up to 192, and read each line once
 /// it is finished. The registers, polygon RAM and texture memory must stay the same
-/// between `start` and the last line. Keep the same `Raster` from frame to frame: the
-/// lower pixel layer and the shadow stencil carry over, as on the hardware.
+/// between `start` and the last line. Keep the same `Raster` and `CarryOver` from frame to
+/// frame: the lower pixel layer and the shadow stencil carry over, as on the hardware.
 namespace render3d;
 
 /// Pixels in a row of a buffer: the screen and a border pixel on each side.
@@ -28,17 +28,24 @@ pub struct Pixels {
     pub attr: [u32; 131072] = [0u32; 131072],
 }
 
+/// The part of a picture's state that reaches later pictures and fits in a snapshot.
+@derive(Copy)
+pub struct CarryOver {
+    pub shadows: Shadows = Shadows {},
+    /// The lower layer is not the one the last picture left.
+    pub lower_stale: bool = false,
+    /// Pictures from here on may differ from the reference's in antialiased edges under a
+    /// shadow, because the lower layer was stale. Report it: nothing here can put it right.
+    pub inexact: bool = false,
+}
+
+/// The default is all zero bytes, with no padding. Keep it so: the compiler then writes a
+/// `Raster {}` where it is wanted, and otherwise first builds all 2 MB of it on the stack.
 @derive(Copy)
 pub struct Raster {
     pub pixels: Pixels = Pixels {},
-    shadows: Shadows = Shadows {},
     walks: [Walk; 2048] = [Walk {}; 2048],
     walk_count: u64 = 0,
-    /// `skip` has left the lower layer as an older frame had it.
-    lower_stale: bool = false,
-    /// Pictures from here on may differ from the reference's in antialiased edges under a
-    /// shadow, because of an earlier `skip`. Report it: nothing here can put it right.
-    pub inexact: bool = false,
     /// Lines rasterised, and lines that also had their final pass.
     drawn: i32 = 0,
     finished: i32 = 0,
@@ -46,8 +53,8 @@ pub struct Raster {
 
 /// Clears the buffers and places the edges of every polygon.
 @overflow(wrap)
-pub fn Raster.start(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
-                    textures: TextureMemory) {
+pub fn Raster.start(mut r: Raster, mut carry: CarryOver, registers: RenderRegisters,
+                    ram: PolygonRam, textures: TextureMemory) {
     clear(mut r.pixels, registers, textures)
 
     let antialias: bool = (registers.disp_cnt & DISP_ANTIALIAS) != 0
@@ -56,7 +63,9 @@ pub fn Raster.start(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
         let index: u64 = ram.render_list[i & (RENDER_LIST - 1)].to_u64() & (POLYGON_RAM - 1)
         if ram.polygons[index].degenerate { continue }
         // without antialiasing nothing renews the lower layer before a mask reads it
-        if ram.polygons[index].is_shadow_mask && r.lower_stale && !antialias { r.inexact = true }
+        if ram.polygons[index].is_shadow_mask && carry.lower_stale && !antialias {
+            carry.inexact = true
+        }
         r.walks[count & (RENDER_LIST - 1)].setup(index, ram.polygons[index], ram.vertices)
         count += 1
     }
@@ -66,18 +75,18 @@ pub fn Raster.start(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
 }
 
 @overflow(wrap)
-fn Raster.draw_scanline(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
-                        textures: TextureMemory, y: i32) {
+fn Raster.draw_scanline(mut r: Raster, mut carry: CarryOver, registers: RenderRegisters,
+                        ram: PolygonRam, textures: TextureMemory, y: i32) {
     for i in 0u64..r.walk_count {
         let slot: u64 = i & (RENDER_LIST - 1)
         if y < r.walks[slot].top || y >= r.walks[slot].end { continue }
         let index: u64 = r.walks[slot].polygon & (POLYGON_RAM - 1)
 
         if ram.polygons[index].is_shadow_mask {
-            shadow_mask_line(mut r.walks[slot], mut r.shadows, r.pixels, ram.polygons[index],
+            shadow_mask_line(mut r.walks[slot], mut carry.shadows, r.pixels, ram.polygons[index],
                              ram.vertices, registers, y)
         } else {
-            polygon_line(mut r.walks[slot], mut r.pixels, mut r.shadows, ram.polygons[index],
+            polygon_line(mut r.walks[slot], mut r.pixels, mut carry.shadows, ram.polygons[index],
                          ram.vertices, registers, textures, y)
         }
     }
@@ -86,11 +95,11 @@ fn Raster.draw_scanline(mut r: Raster, registers: RenderRegisters, ram: PolygonR
 /// Finishes the lines up to `end` (at most 192). A line's final pass looks at the line
 /// below, so rasterising runs one line ahead.
 @overflow(wrap)
-pub fn Raster.draw_lines(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
-                         textures: TextureMemory, end: i32) {
+pub fn Raster.draw_lines(mut r: Raster, mut carry: CarryOver, registers: RenderRegisters,
+                         ram: PolygonRam, textures: TextureMemory, end: i32) {
     while r.finished < end {
         while r.drawn < 192 && r.drawn <= r.finished + 1 {
-            r.draw_scanline(registers, ram, textures, r.drawn)
+            r.draw_scanline(mut carry, registers, ram, textures, r.drawn)
             r.drawn += 1
         }
         final_pass(mut r.pixels, registers, r.finished)
@@ -106,8 +115,8 @@ pub fn Raster.draw_lines(mut r: Raster, registers: RenderRegisters, ram: Polygon
 /// through a stencil built without antialiasing and read with it on. `inexact` is set when
 /// such a stencil is built.
 @overflow(wrap)
-pub fn Raster.skip(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
-                   textures: TextureMemory) {
+pub fn Raster.skip(mut r: Raster, mut carry: CarryOver, registers: RenderRegisters,
+                   ram: PolygonRam, textures: TextureMemory) {
     let polygons_drawn: bool = false
     let mask_drawn: bool = false
     for i in 0u64..ram.render_count.to_u64() {
@@ -118,11 +127,11 @@ pub fn Raster.skip(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
     }
 
     if mask_drawn {
-        r.start(registers, ram, textures)
-        for y in 0i32..192 { r.draw_scanline(registers, ram, textures, y) }
+        r.start(mut carry, registers, ram, textures)
+        for y in 0i32..192 { r.draw_scanline(mut carry, registers, ram, textures, y) }
     } else if polygons_drawn {
-        r.shadows.prev_is_mask = false
-        r.lower_stale = true
+        carry.shadows.prev_is_mask = false
+        carry.lower_stale = true
     }
 }
 

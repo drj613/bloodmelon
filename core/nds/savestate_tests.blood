@@ -9,6 +9,7 @@ extern service SavestateTest {
     @c_symbol("core_load_derives") fn load_derives() -> std.ffi.CFn<u64>;
     @c_symbol("core_snapshot") fn snapshot() -> std.ffi.CFn<u64>;
     @c_symbol("core_second_load") fn second_load() -> std.ffi.CFn<u64>;
+    @c_symbol("core_picture_snapshot") fn picture_snapshot() -> std.ffi.CFn<u64>;
 }
 
 /// Calls `entry` with a newly mapped arena, on a stack that holds a `Sys`.
@@ -139,8 +140,11 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     sys.guest.sound.blip.integrator[1u64] = 7i32
     sys.guest.sound.blip_timer = 9u32
     sys.host.audio.write = 4u32
-    sys.guest.gx.raster.pixels.color[0u64] = 7u32
-    sys.guest.gx.textures.texels[0u64] = 7u8
+    set_views(mut ar, 7u8)
+    sys.host.picture.push(Picture {})
+    set_picture(mut sys.host.picture[0u64], 7u32)
+    sys.host.picture[0u64].stale = true
+    set_carry_over(mut sys.guest.gx.carry_over, 1u8)
     sys.guest.video.sprites[1u64].count = 7u32
     sys.guest.vram.dirty[0u64] = 1u64
     sys.guest.vram.written = 1u32
@@ -152,8 +156,10 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     assert sys.guest.math.numer == 0u64
     assert sys.guest.sound.blip.integrator[1u64] == 0i32 && sys.guest.sound.blip_timer == 0u32
     assert sys.host.audio.read == sys.host.audio.write
-    assert sys.guest.gx.raster.pixels.color[0u64] == 0u32
-    assert sys.guest.gx.textures.texels[0u64] == 0u8
+    assert_no_views(ar)
+    assert_picture(sys.host.picture[0u64], 0u32)
+    assert !sys.host.picture[0u64].stale
+    assert_carry_over(sys.guest.gx.carry_over, 0u8)
     assert sys.guest.video.sprites[1u64].count == 0u32
     // the views have seen nothing of the loaded banks
     assert sys.guest.vram.dirty[0u64] == 0u64 && sys.guest.vram.written == 0u32
@@ -592,6 +598,8 @@ fn snapshot_entry(mut ar: Arena) -> u32 {
     assert ar.b[page] == 3u8
     sys.guest.vram.dirty[35u64] = 1u64
     sys.guest.vram.seen[85u64] = 5u16
+    set_views(mut ar, 6u8)
+    set_carry_over(mut sys.guest.gx.carry_over, 1u8)
     let kept: Vec<Snapshot> = one_snapshot()
     take_snapshot(mut kept[0u64], c9, c7, sys, ar)
 
@@ -611,6 +619,8 @@ fn snapshot_entry(mut ar: Arena) -> u32 {
     assert ar.b[page] == 0u8
     sys.guest.vram = Vram {}
     rederive(mut c9, mut sys, mut ar)
+    set_views(mut ar, 100u8)
+    set_carry_over(mut sys.guest.gx.carry_over, 0u8)
 
     restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
     assert_marks(c9, c7, sys, ar)
@@ -620,6 +630,123 @@ fn snapshot_entry(mut ar: Arena) -> u32 {
     assert ar.b[page] == 3u8
     assert sys.guest.vram.dirty[35u64] == 1u64
     assert sys.guest.vram.seen[85u64] == 5u16
+    assert_views(ar, 6u8)
+    assert_carry_over(sys.guest.gx.carry_over, 1u8)
+    // none of this made a console that draws
+    assert sys.host.picture.len() == 0u64 && kept[0u64].picture.len() == 0u64
+    1u32
+}
+
+/// Marks at the ends of the views, `v` and up, so that no two views have the same.
+fn set_views(mut ar: Arena, v: u8) {
+    ar.vram_a.bg[0u64] = v + 0u8
+    ar.vram_a.bg[524287u64] = v + 1u8
+    ar.vram_a.obj[262143u64] = v + 2u8
+    ar.vram_a.bg_ext_pal[32767u64] = v + 3u8
+    ar.vram_a.obj_ext_pal[8191u64] = v + 4u8
+    ar.vram_b.bg[131071u64] = v + 5u8
+    ar.vram_b.obj[131071u64] = v + 6u8
+    ar.vram_b.bg_ext_pal[32767u64] = v + 7u8
+    ar.vram_b.obj_ext_pal[8191u64] = v + 8u8
+    ar.textures.texels[524287u64] = v + 9u8
+    ar.textures.palettes[131071u64] = v + 10u8
+}
+
+fn assert_views(ar: Arena, v: u8) {
+    assert ar.vram_a.bg[0u64] == v + 0u8
+    assert ar.vram_a.bg[524287u64] == v + 1u8
+    assert ar.vram_a.obj[262143u64] == v + 2u8
+    assert ar.vram_a.bg_ext_pal[32767u64] == v + 3u8
+    assert ar.vram_a.obj_ext_pal[8191u64] == v + 4u8
+    assert ar.vram_b.bg[131071u64] == v + 5u8
+    assert ar.vram_b.obj[131071u64] == v + 6u8
+    assert ar.vram_b.bg_ext_pal[32767u64] == v + 7u8
+    assert ar.vram_b.obj_ext_pal[8191u64] == v + 8u8
+    assert ar.textures.texels[524287u64] == v + 9u8
+    assert ar.textures.palettes[131071u64] == v + 10u8
+}
+
+fn assert_no_views(ar: Arena) {
+    assert ar.vram_a.bg[0u64] == 0u8
+    assert ar.vram_a.bg[524287u64] == 0u8
+    assert ar.vram_a.obj[262143u64] == 0u8
+    assert ar.vram_a.bg_ext_pal[32767u64] == 0u8
+    assert ar.vram_a.obj_ext_pal[8191u64] == 0u8
+    assert ar.vram_b.bg[131071u64] == 0u8
+    assert ar.vram_b.obj[131071u64] == 0u8
+    assert ar.vram_b.bg_ext_pal[32767u64] == 0u8
+    assert ar.vram_b.obj_ext_pal[8191u64] == 0u8
+    assert ar.textures.texels[524287u64] == 0u8
+    assert ar.textures.palettes[131071u64] == 0u8
+}
+
+fn set_picture(mut p: Picture, v: u32) {
+    p.raster.pixels.color[0u64] = v
+    p.raster.pixels.attr[131071u64] = v
+    p.screens[0u64] = v
+    p.screens[98303u64] = v
+}
+
+fn assert_picture(p: Picture, v: u32) {
+    assert p.raster.pixels.color[0u64] == v && p.raster.pixels.attr[131071u64] == v
+    assert p.screens[0u64] == v && p.screens[98303u64] == v
+}
+
+fn set_carry_over(mut c: render3d.CarryOver, v: u8) {
+    c.shadows.stencil[511u64] = v
+    c.shadows.prev_is_mask = v != 0u8
+    c.lower_stale = v != 0u8
+    c.inexact = v != 0u8
+}
+
+fn assert_carry_over(c: render3d.CarryOver, v: u8) {
+    assert c.shadows.stencil[511u64] == v
+    assert c.shadows.prev_is_mask == (v != 0u8)
+    assert c.lower_stale == (v != 0u8) && c.inexact == (v != 0u8)
+}
+
+/// Out of line, so that a test holds no picture block on its stack.
+@inline(never)
+fn start_drawing(mut sys: Sys) { sys.host.picture.push(Picture {}) }
+
+/// Snapshots of a console that draws and of one that does not.
+@c_fn("core_picture_snapshot")
+fn picture_snapshot_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    start_drawing(mut sys)
+    let kept: Vec<Snapshot> = one_snapshot()
+
+    // twice, because the second snapshot reuses the first one's block
+    for v in [9u32, 8u32] {
+        set_picture(mut sys.host.picture[0u64], v)
+        take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+        set_picture(mut sys.host.picture[0u64], 1u32)
+        sys.host.picture[0u64].stale = true
+        sys.guest.gx.carry_over.lower_stale = true
+        restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
+        assert_picture(sys.host.picture[0u64], v)
+        assert !sys.host.picture[0u64].stale && !sys.guest.gx.carry_over.lower_stale
+    }
+
+    // the same snapshot in a console that does not draw, and that console's in one that does
+    sys.host.picture.clear()
+    restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
+    assert sys.host.picture.len() == 0u64
+    take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+    assert kept[0u64].picture.len() == 0u64
+    start_drawing(mut sys)
+    restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
+    assert sys.host.picture[0u64].stale && sys.guest.gx.carry_over.lower_stale
+
+    // a stale block is left out
+    set_picture(mut sys.host.picture[0u64], 9u32)
+    sys.host.picture[0u64].stale = false
+    take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+    sys.host.picture[0u64].stale = true
+    take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+    assert kept[0u64].picture.len() == 0u64
     1u32
 }
 
@@ -750,5 +877,13 @@ test "a snapshot restores the CPUs, the devices, the memory and what derives fro
 test "a load into a used console matches a load into a new one" {
     provide { std.os.Libc, std.Unsafe } {
         provide { std.sys.Host, Os, SavestateTest, Call } { with_arena(SavestateTest.second_load()) }
+    }
+}
+
+test "a snapshot holds the 3D picture and the screens unless they are stale" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, SavestateTest, Call } {
+            with_arena(SavestateTest.picture_snapshot())
+        }
     }
 }

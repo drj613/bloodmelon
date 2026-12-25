@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 namespace nds;
 
-test "the arena array is ARENA_LEN bytes" {
-    assert std.mem.size_of<Arena>() == ARENA_LEN
+test "the arena array is ARENA_LEN bytes, and the views lie beside it" {
+    let views: u64 = std.mem.size_of<render2d.VramA>() + std.mem.size_of<render2d.VramB>()
+        + std.mem.size_of<render3d.TextureMemory>()
+    assert std.mem.size_of<Arena>() == ARENA_LEN + views
+    assert VIEWS_LEN == views
 }

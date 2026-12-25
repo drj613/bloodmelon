@@ -20,8 +20,10 @@ struct EdgeInterp {
     xdiff: i32 = 0,
     /// Lines from `x0` to the current one.
     x: i32 = 0,
-    linear: bool = true,
+    linear: bool = false,
     wbuffer: bool = false,
+    /// Takes the place of padding; see `Raster`.
+    pad: u16 = 0,
     xrecip_z: i32 = 0,
     w0n: i32 = 0,
     w0d: i32 = 0,

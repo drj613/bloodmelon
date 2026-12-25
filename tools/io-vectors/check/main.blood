@@ -193,12 +193,11 @@ fn replay_file(mut sys: Sys, mut ar: Arena, mut fields: Fields) {
                 no_more_calls(mut sys)
                 after(mut sys, ar, mut fields)
             },
-            // the pen is the SPI unit's: the console follows its bit
             REC_TOUCH => {
-                if r.c != 0u32 && r.b != 0xFFFu32 {
-                    sys.guest.keys.input &= ~0x0040_0000u32
+                if r.c != 0u32 {
+                    touch_screen(mut sys, r.a.to_u16(), r.b.to_u16())
                 } else {
-                    sys.guest.keys.input |= 0x0040_0000u32
+                    release_screen(mut sys)
                 }
                 after(mut sys, ar, mut fields)
             },
@@ -284,7 +283,8 @@ pub fn replay_access(mut sys: Sys, mut ar: Arena, r: Rec) {
     note_access(mut sys, cpu, write, width, addr, r.d)
     let allowed: u32 = sys.host.units.now.allowed
     let viewed: bool = !write
-        && (allowed == U_IRQ || allowed == U_LCD || allowed == U_DMA || allowed == U_SOUND || allowed == U_VRAM)
+        && (allowed == U_IRQ || allowed == U_LCD || allowed == U_DMA || allowed == U_SOUND || allowed == U_VRAM
+            || allowed == U_SPI || allowed == U_RTC)
     if viewed {
         // WRAMCNT, between the VRAMCNTs, answers with its own value
         if allowed != U_VRAM { sys.host.units.now.value = r.d ^ (0x5A5A_5A5Au32 >> (32u32 - width)) }

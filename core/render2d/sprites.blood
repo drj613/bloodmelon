@@ -19,7 +19,8 @@ const SPRITE_WIDTH: [u8; 16] = [8, 16, 8, 8, 16, 32, 8, 8, 32, 32, 16, 8, 64, 64
 const SPRITE_HEIGHT: [u8; 16] = [8, 8, 16, 8, 16, 8, 32, 8, 32, 16, 32, 8, 64, 32, 64, 8]
 
 @inline
-fn oam16(oam: [u8; 2048], offset: u32) -> u32 {
+fn oam16(oam: [u8], offset: u32) -> u32
+        requires oam.len() == 2048u64 {
     std.bytes.load_u16_le(oam, offset.to_u64() & 0x7FE).to_u32()
 }
 
@@ -174,8 +175,9 @@ fn draw_flat<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, s: Sprite) {
 /// A rotated or scaled sprite, in bounds that are twice its size if ATTR0 bit 9 is
 /// set.
 @overflow(wrap)
-fn draw_rotated<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 2048],
-                         s: Sprite, bound_width: u32, bound_height: u32) {
+fn draw_rotated<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8],
+                         s: Sprite, bound_width: u32, bound_height: u32)
+        requires oam.len() == 2048u64 {
     let attr: u32 = match pixel_attributes(e, s) {
         .Some(attr) => attr,
         .None => { return },
@@ -236,8 +238,9 @@ fn draw_rotated<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 
 /// Renders the sprites that `line` will show, one scanline before it is drawn. A
 /// disabled engine leaves the last line's sprites in place.
 @overflow(wrap)
-pub fn draw_sprites<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 2048],
-                             line: u32) {
+pub fn draw_sprites<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8],
+                             line: u32)
+        requires oam.len() == 2048u64 {
     if !e.enabled { return }
     objects.pixels = [0u32; 256]
     objects.window = [0u8; 256]

@@ -5,6 +5,8 @@
 /// mapped to it (melonDS `VRAMFlat_*`). The renderer only borrows them.
 namespace render2d;
 
+@derive(Copy)
+@repr(C)
 pub struct VramA {
     pub bg: [u8; 524288] = [0u8; 524288],
     pub obj: [u8; 262144] = [0u8; 262144],
@@ -12,6 +14,8 @@ pub struct VramA {
     pub obj_ext_pal: [u8; 8192] = [0u8; 8192],
 }
 
+@derive(Copy)
+@repr(C)
 pub struct VramB {
     pub bg: [u8; 131072] = [0u8; 131072],
     pub obj: [u8; 131072] = [0u8; 131072],

@@ -2,7 +2,7 @@
 // Ported from melonDS (GPU3D.h, GPU3D.cpp). Copyright 2016-2026 melonDS team.
 
 /// The 3D engine: the command FIFOs, the registers the geometry engine does not hold,
-/// polygon and vertex RAM and the picture being drawn from them.
+/// polygon and vertex RAM and the list of polygons to draw.
 namespace nds;
 
 // A FIFO entry is a parameter word, a command byte and three bytes the reference writes
@@ -66,17 +66,16 @@ pub struct Gx {
         polygons: [render3d.Polygon { vertices: [0xFFFFu16; 10] }; 4096],
         render_list: [0xFFFFu16; 2048],
     },
-    /// Texture and palette VRAM as copied for the frame being drawn. Not in a savestate.
-    textures: render3d.TextureMemory = render3d.TextureMemory {},
-    /// The picture being drawn. Not in a savestate.
-    raster: render3d.Raster = render3d.Raster {},
+    /// What the rasteriser hands from one picture to the next. Not in a savestate. The
+    /// pictures themselves are in `Host.picture`.
+    carry_over: render3d.CarryOver = render3d.CarryOver {},
 }
 
-/// Resets what a savestate does not hold of the 3D engine.
+/// Resets what a savestate does not hold of the 3D engine. melonDS never clears the shadow
+/// stencil; it is zero here, as in a process whose memory is new.
 fn reset_gx_for_load(mut g: Gx) {
     g.geometry = geometry.Geometry {}
-    g.textures = render3d.TextureMemory {}
-    g.raster = render3d.Raster {}
+    g.carry_over = render3d.CarryOver {}
 }
 
 /// melonDS `ResetRenderingState`.

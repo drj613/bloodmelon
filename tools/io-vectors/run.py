@@ -20,6 +20,7 @@ NDS = HERE.parent.parent / "core" / "nds"
 
 UNIT_FILES = ("ipc.blood", "mathunit.blood", "keys.blood", "io9.blood", "io7.blood",
               "arena.blood", "timing.blood")
+LEAVES = ("geometry", "render2d", "render3d")      # what the core's manifest names
 
 # cpu, width, address: registers a game polls, as `iovec bench` lists them
 BENCHED = (
@@ -135,12 +136,16 @@ def build(work: Path, edit=None, bench: bool = False) -> Path:
         files += [file for file in check.glob("*.blood") if file.name != "bench.blood"]
     for file in files:
         shutil.copy(file, package / file.name)
-    # the core's manifest without its dependencies, which no unit imports
-    manifest = (NDS / "package.blood").read_text()
-    (package / "package.blood").write_text(re.sub(r"\n    deps: \[.*?\n    \]", "", manifest, flags=re.S))
+    shutil.copy(NDS / "package.blood", package)
+    for leaf in LEAVES:
+        (work / leaf).mkdir(exist_ok=True)
+        for file in (NDS.parent / leaf).glob("*.blood"):
+            if file.is_file():
+                shutil.copy(file, work / leaf)
     if edit:
         edit(package)
-    (work / "workspace.blood").write_text('Workspace { members: ["nds"] }\n')
+    members = ", ".join(f'"{name}"' for name in ("nds", *LEAVES))
+    (work / "workspace.blood").write_text(f"Workspace {{ members: [{members}] }}\n")
     out = work / ("iobench" if bench else "iocheck")
     # instructions are counted as the core is built; the checker builds in half the time
     # without LTO, once for each planted error

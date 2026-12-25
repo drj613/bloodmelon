@@ -43,12 +43,14 @@ fn expand(mut line: [u32; 256]) {
 
 /// The 15-bit colour of halfword `index` of LCDC bank `bank`.
 @inline
-fn lcdc16(lcdc: [u8; 524288], bank: u32, index: u32) -> u16 {
+fn lcdc16(lcdc: [u8], bank: u32, index: u32) -> u16
+        requires lcdc.len() == 524288u64 {
     std.bytes.load_u16_le(lcdc, ((bank.to_u64() << 17) + (index.to_u64() << 1)) & 0x7_FFFE)
 }
 
 fn screen_a(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
-            fifo: [u16; 256], lcdc: [u8; 524288], mut out: [u32; 256]) {
+            fifo: [u16; 256], lcdc: [u8], mut out: [u32; 256])
+        requires lcdc.len() == 524288u64 {
     let mode: u32 = (disp_cnt >> 16) & 3
     if mode == 0 {
         // screen off; master brightness does not apply
@@ -88,7 +90,8 @@ fn screen_b(disp_cnt: u32, control: OutputControl, line: [u32; 256], mut out: [u
 /// The block comes from the address before it wraps within the bank, so it can lie
 /// past the bank that was written.
 fn capture(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
-           line_3d: [u32; 256], fifo: [u16; 256], mut lcdc: [u8; 524288]) -> Option<u32> {
+           line_3d: [u32; 256], fifo: [u16; 256], mut lcdc: [u8]) -> Option<u32>
+        requires lcdc.len() == 524288u64 {
     let cnt: u32 = control.capture_cnt
     let size: u32 = (cnt >> 20) & 3
     let width: u32 = if size == 0 { 128 } else { 256 }
@@ -155,15 +158,15 @@ fn capture(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
 }
 
 /// One scanline of both screens. `line_a` and `line_b` are what `draw_line` made;
-/// `lcdc` holds VRAM banks A to D. Capture runs after the screens are read and
-/// returns the block it wrote, as `capture` describes. Which screen is on top is
-/// the caller's business.
+/// `lcdc` holds VRAM banks A to D, 524288 bytes. Capture runs after the screens are
+/// read and returns the block it wrote, as `capture` describes. Which screen is on top
+/// is the caller's business.
 ///
 /// A `vcount` of 192 or more, which software can force during the visible lines,
 /// gives white screens and no capture.
 pub fn output_line(a: Engine, b: Engine, control: OutputControl, vcount: u32,
                    line_a: [u32; 256], line_b: [u32; 256], line_3d: [u32; 256],
-                   fifo: [u16; 256], mut lcdc: [u8; 524288], mut out_a: [u32; 256],
+                   fifo: [u16; 256], mut lcdc: [u8], mut out_a: [u32; 256],
                    mut out_b: [u32; 256]) -> Option<u32> {
     let written: Option<u32> = .None
     if vcount < 192 {

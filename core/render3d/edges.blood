@@ -12,10 +12,12 @@ struct Slope {
     increment: i32 = 0,
     negative: bool = false,
     x_major: bool = false,
+    /// Takes the place of padding; see `Raster`.
+    pad: u16 = 0,
     x0: i32 = 0,
     xmin: i32 = 0,
     xmax: i32 = 0,
-    xlen: i32 = 1,
+    xlen: i32 = 0,
     ylen: i32 = 0,
     dx: i32 = 0,
     y: i32 = 0,
@@ -102,7 +104,7 @@ fn Slope.setup(mut s: Slope, right: bool, x0: i32, x1: i32, y0: i32, y1: i32, w0
 
 /// The vertical edges a zero-height polygon gets.
 fn Slope.setup_dummy(mut s: Slope, x0: i32, wbuffer: bool) -> i32 {
-    s = Slope { x0, xmin: x0, xmax: x0, interp: EdgeInterp.new(0, 0, 0, 0, wbuffer) }
+    s = Slope { x0, xmin: x0, xmax: x0, xlen: 1, interp: EdgeInterp.new(0, 0, 0, 0, wbuffer) }
     x0
 }
 

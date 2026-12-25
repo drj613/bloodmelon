@@ -56,9 +56,10 @@ fn compare_plane(mut r: Report, what: str, file: Vec<u8>, at: u64, ours: [u32; 1
 /// Draws the frame in ranges of lines, the size depending on the frame number, and
 /// compares each line as soon as it is finished.
 @overflow(wrap)
-fn draw_and_compare_lines(c: Frame, mut raster: render3d.Raster, mut r: Report, file: Vec<u8>)
+fn draw_and_compare_lines(c: Frame, mut raster: render3d.Raster, mut carry: render3d.CarryOver,
+                          mut r: Report, file: Vec<u8>)
         needs { std.sys.Stdio } fails { std.sys.IoError } {
-    raster.start(c.scene.registers, c.ram[0], c.textures[0])
+    raster.start(mut carry, c.scene.registers, c.ram[0], c.textures[0])
     let step: i32 = match r.frame % 3 { 0 => 192i32, 1 => 1i32, _ => 37i32 }
     let lines_at: u64 = c.scene.picture + 6 * PIXELS * 4
     let line: [u32; 256] = [0u32; 256]
@@ -66,7 +67,7 @@ fn draw_and_compare_lines(c: Frame, mut raster: render3d.Raster, mut r: Report, 
     let line_bad: bool = false
     while done < 192 {
         let end: i32 = if done + step < 192 { done + step } else { 192i32 }
-        raster.draw_lines(c.scene.registers, c.ram[0], c.textures[0], end)
+        raster.draw_lines(mut carry, c.scene.registers, c.ram[0], c.textures[0], end)
         for y in done..end {
             raster.line(y, c.scene.x_pos, mut line)
             for x in 0u64..256 {
@@ -81,9 +82,9 @@ fn draw_and_compare_lines(c: Frame, mut raster: render3d.Raster, mut r: Report, 
     }
 }
 
-fn draw(c: Frame, mut raster: render3d.Raster) {
-    raster.start(c.scene.registers, c.ram[0], c.textures[0])
-    raster.draw_lines(c.scene.registers, c.ram[0], c.textures[0], 192)
+fn draw(c: Frame, mut raster: render3d.Raster, mut carry: render3d.CarryOver) {
+    raster.start(mut carry, c.scene.registers, c.ram[0], c.textures[0])
+    raster.draw_lines(mut carry, c.scene.registers, c.ram[0], c.textures[0], 192)
 }
 
 /// Runs a whole file. With `skipping`, frames marked as not wanted are skipped, which
@@ -93,6 +94,7 @@ fn check_file(mut r: Report, file: Vec<u8>, frames: u32, skipping: bool)
         needs { std.sys.Stdio } fails { std.sys.IoError } {
     let c: Frame = Frame.new()
     let raster: Vec<render3d.Raster> = [render3d.Raster {}]
+    let carry: render3d.CarryOver = render3d.CarryOver {}
     r.pass = if skipping { "skipping" } else { "drawing" }
     let at: u64 = 16
     for frame in 0u32..frames {
@@ -101,20 +103,20 @@ fn check_file(mut r: Report, file: Vec<u8>, frames: u32, skipping: bool)
         at = load_frame(file, at, mut c.scene, mut c.ram[0], mut c.textures[0])
 
         if skipping && (c.scene.flags & FRAME_SKIPPED) != 0 {
-            raster[0].skip(c.scene.registers, c.ram[0], c.textures[0])
+            raster[0].skip(mut carry, c.scene.registers, c.ram[0], c.textures[0])
             continue
         }
         // a frame that shows what skipping lost: the raster has to say so
         if skipping && (c.scene.flags & FRAME_INEXACT) != 0 {
-            draw(c, mut raster[0])
-            if !raster[0].inexact {
+            draw(c, mut raster[0], mut carry)
+            if !carry.inexact {
                 r.differs("inexact flag", 0, 0, 0, 1)?
                 r.bad_frames += 1
             }
             continue
         }
-        draw_and_compare_lines(c, mut raster[0], mut r, file)?
-        if !skipping && raster[0].inexact { r.differs("inexact flag", 0, 0, 1, 0)? }
+        draw_and_compare_lines(c, mut raster[0], mut carry, mut r, file)?
+        if !skipping && carry.inexact { r.differs("inexact flag", 0, 0, 1, 0)? }
 
         let layers: u64 = if skipping { 1u64 } else { 2u64 }
         for layer in 0u64..layers {
@@ -160,8 +162,9 @@ fn check(paths: Vec<str>) -> u8
 /// Counts `start` and `draw_lines` over every frame of one file that is wanted, and
 /// returns the number of frames, instructions and cycles.
 @overflow(wrap)
-fn count_file(mut c: Frame, mut raster: render3d.Raster, counters: std.perf.HwCounters,
-              file: Vec<u8>, frames: u32, rounds: u64) -> (u64, u64, u64) {
+fn count_file(mut c: Frame, mut raster: render3d.Raster, mut carry: render3d.CarryOver,
+              counters: std.perf.HwCounters, file: Vec<u8>, frames: u32,
+              rounds: u64) -> (u64, u64, u64) {
     let counted: u64 = 0
     let instructions: u64 = 0
     let cycles: u64 = 0
@@ -171,7 +174,7 @@ fn count_file(mut c: Frame, mut raster: render3d.Raster, counters: std.perf.HwCo
             at = load_frame(file, at, mut c.scene, mut c.ram[0], mut c.textures[0])
             if (c.scene.flags & FRAME_SKIPPED) != 0 { continue }
             let before: std.perf.HwSample = counters.read()
-            draw(c, mut raster)
+            draw(c, mut raster, mut carry)
             let spent: std.perf.HwSample = std.perf.HwSample.diff(counters.read(), before)
             match (spent.instructions, spent.cycles) {
                 (.Some(n), .Some(m)) => {
@@ -193,12 +196,14 @@ fn bench(paths: Vec<str>, rounds: u64) -> u8
     let cycles: u64 = 0
     let c: Frame = Frame.new()
     let raster: Vec<render3d.Raster> = [render3d.Raster {}]
+    let carry: render3d.CarryOver = render3d.CarryOver {}
     for i in 2u64..paths.len() {
         let file: Vec<u8> = std.sys.Fs.read(paths[i])?
         let count: u32 = vectors_in(paths[i], file)?
         if count == 0 { return 1 }
         let counters: std.perf.HwCounters = std.perf.HwCounters.open()
-        let spent: (u64, u64, u64) = count_file(mut c, mut raster[0], counters, file, count, rounds)
+        let spent: (u64, u64, u64) =
+            count_file(mut c, mut raster[0], mut carry, counters, file, count, rounds)
         counters.close()
         frames += spent.0
         instructions += spent.1

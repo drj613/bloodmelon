@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// A copy of everything that can change: the two CPUs, `Sys.guest` and the parts of the
-/// arena the guest writes. Restoring rebuilds the derived state.
+/// A copy of everything that can change: the two CPUs, `Sys.guest`, the parts of the
+/// arena the guest writes, the renderers' views and, in a console that draws, the picture
+/// block. Restoring rebuilds the derived state.
 namespace nds;
 
 pub struct Snapshot {
     c9: Cpu = Cpu {},
     c7: Cpu = Cpu {},
     guest: Guest = Guest {},
+    /// The arena's regions, then the views.
     memory: Vec<u8> = Vec.new(),
+    /// The console's picture block, or none if it had none or a stale one.
+    picture: Vec<Picture> = Vec.new(),
 }
 
 /// The arena's regions a snapshot holds, as start and length. Save memory and firmware are
@@ -38,13 +42,20 @@ pub fn take_snapshot(mut s: Snapshot, c9: Cpu, c7: Cpu, sys: Sys, ar: Arena) {
     s.c7 = c7
     s.guest = sys.guest
     let regions: [(u64, u64); 4] = snapshot_regions(s.guest)
-    let size: u64 = regions_len(regions)
+    let size: u64 = regions_len(regions) + VIEWS_LEN
     if s.memory.len() != size { s.memory = std.bytes.Bytes.zeroed(size).into_vec() }
     let at: u64 = 0u64
     for i in 0u64..4u64 {
         let (start, len) = regions[i]
         std.slice.copy_bytes(mut s.memory[at..at + len], ar.b[start..start + len])
         at += len
+    }
+    save_views(ar, mut s.memory[at..size])
+    if sys.host.picture.len() != 0u64 && !sys.host.picture[0u64].stale {
+        if s.picture.len() == 0u64 { s.picture.push(Picture {}) }
+        copy_picture(mut s.picture[0u64], sys.host.picture[0u64])
+    } else {
+        s.picture = Vec.new()
     }
 }
 
@@ -59,10 +70,24 @@ pub fn restore_snapshot(s: Snapshot, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut
         std.slice.copy_bytes(mut ar.b[start..start + len], s.memory[at..at + len])
         at += len
     }
+    restore_views(mut ar, s.memory[at..at + VIEWS_LEN])
+    restore_picture(s, mut sys)
     forget_stop(mut sys.host.hooks[0u64])
     forget_stop(mut sys.host.hooks[1u64])
     rederive(mut c9, mut sys, mut ar)
     // the save memory and the firmware went back, so the host's files are behind them
     cart_state_loaded(mut sys)
     firmware_restored(mut sys)
+}
+
+/// A console that draws gets the snapshot's picture block. If the snapshot holds none, the
+/// console's own is of another moment.
+fn restore_picture(s: Snapshot, mut sys: Sys) {
+    if sys.host.picture.len() == 0u64 { return }
+    if s.picture.len() != 0u64 {
+        copy_picture(mut sys.host.picture[0u64], s.picture[0u64])
+    } else {
+        sys.host.picture[0u64].stale = true
+        sys.guest.gx.carry_over.lower_stale = true
+    }
 }

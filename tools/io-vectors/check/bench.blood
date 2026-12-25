@@ -139,6 +139,12 @@ pub fn cart_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, 
 pub fn cart_select(mut sys: Sys, cpu: u32) {}
 pub fn sound_read(sys: Sys, width: u32, addr: u32) -> u32 { 0u32 }
 pub fn sound_write(mut sys: Sys, width: u32, addr: u32, val: u32) {}
+pub fn spi_read(sys: Sys, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn spi_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {}
+pub fn spi_set_touch(mut sys: Sys, x: u16, y: u16) -> bool { false }
+pub fn spi_release_touch(mut sys: Sys) -> bool { false }
+pub fn rtc_read(sys: Sys, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn rtc_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {}
 pub fn spu_power(mut sys: Sys, val: u32) {}
 pub fn wifi_power(mut sys: Sys, mut ar: Arena, val: u32) {}
 pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 { 0u32 }

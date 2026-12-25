@@ -56,9 +56,9 @@ fn DepthFunc.passes(f: DepthFunc, destination: u32, z: i32, destination_attr: u3
 /// The shadow stencil, one row for even and one for odd lines. It lives on from one
 /// frame to the next.
 @derive(Copy)
-struct Shadows {
-    stencil: [u8; 512] = [0u8; 512],
-    prev_is_mask: bool = false,
+pub struct Shadows {
+    pub stencil: [u8; 512] = [0u8; 512],
+    pub prev_is_mask: bool = false,
 }
 
 /// The shape of a polygon on one line. `start` is the left end after swapping, so with

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The console's state outside the two CPUs and the arena. A snapshot is `Sys.guest`, both
-/// `Cpu`s and the arena. `rederive` rebuilds `Sys.derived` and the derived fields of `Cpu`
-/// from those. `Sys.host` belongs to whoever runs the core.
+/// The console's state outside the two CPUs and the arena. A snapshot (snapshot.blood)
+/// holds `Sys.guest`, both `Cpu`s, the arena and `Host.picture`. `rederive` rebuilds
+/// `Sys.derived` and the derived fields of `Cpu`. The rest of `Sys.host` belongs to whoever
+/// runs the core.
 namespace nds;
 
 pub const ARM9: u32 = 0
@@ -120,6 +121,8 @@ pub struct Host {
     open_bus: bool = false,               // the CPU tests: no registers at all
     unknown: UnknownIo = UnknownIo {},
     audio: AudioOut = AudioOut {},        // the mixed samples, for the host to take
+    /// One block in a console that draws, none in a console that never does.
+    picture: Vec<Picture> = Vec.new(),
     cart: CartHost = CartHost {},         // the ROM in the slot and the save ranges to write
     firmware_dirty: Dirty = Dirty {},     // the firmware bytes to write back (spi_flash.blood)
     /// Stands in for the devices that are not written (stream.blood).

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The console's memories and per-page tables, as one array the host lends to the core.
+/// The console's memories and per-page tables as one array, and the renderers' views of
+/// VRAM. The host lends the whole block to the core.
 /// Offsets below are into `Arena.b`. The RAMs come first because a translation cache
 /// entry holds an offset from the start of the array.
 namespace nds;
@@ -54,6 +55,67 @@ pub const SRAM_LEN: u64 = 0x10_0000
 
 pub const ARENA_LEN: u64 = 0xDD_7000
 
-/// The length is `ARENA_LEN`: an array length must be a literal.
+/// The length of `b` is `ARENA_LEN`: an array length must be a literal.
+///
+/// Beside it are the flat views of VRAM that the renderers read. `vram_refresh` copies
+/// into them what moved or was written, so what they hold depends on when each was last
+/// looked at and cannot be rebuilt from the banks.
 @repr(C)
-pub struct Arena { b: [u8; 14512128] }
+pub struct Arena {
+    b: [u8; 14512128],
+    vram_a: render2d.VramA,
+    vram_b: render2d.VramB,
+    textures: render3d.TextureMemory,
+}
+
+/// The bytes of all the views.
+pub const VIEWS_LEN: u64 = 0x1B_4000
+
+/// Copies the views one after the other into `to`, `VIEWS_LEN` bytes.
+fn save_views(ar: Arena, mut to: [u8]) {
+    let at: u64 = 0u64
+    put(mut to, mut at, ar.vram_a.bg)
+    put(mut to, mut at, ar.vram_a.obj)
+    put(mut to, mut at, ar.vram_a.bg_ext_pal)
+    put(mut to, mut at, ar.vram_a.obj_ext_pal)
+    put(mut to, mut at, ar.vram_b.bg)
+    put(mut to, mut at, ar.vram_b.obj)
+    put(mut to, mut at, ar.vram_b.bg_ext_pal)
+    put(mut to, mut at, ar.vram_b.obj_ext_pal)
+    put(mut to, mut at, ar.textures.texels)
+    put(mut to, mut at, ar.textures.palettes)
+}
+
+fn restore_views(mut ar: Arena, from: [u8]) {
+    let at: u64 = 0u64
+    get(mut ar.vram_a.bg, from, mut at)
+    get(mut ar.vram_a.obj, from, mut at)
+    get(mut ar.vram_a.bg_ext_pal, from, mut at)
+    get(mut ar.vram_a.obj_ext_pal, from, mut at)
+    get(mut ar.vram_b.bg, from, mut at)
+    get(mut ar.vram_b.obj, from, mut at)
+    get(mut ar.vram_b.bg_ext_pal, from, mut at)
+    get(mut ar.vram_b.obj_ext_pal, from, mut at)
+    get(mut ar.textures.texels, from, mut at)
+    get(mut ar.textures.palettes, from, mut at)
+}
+
+@overflow(wrap)
+fn put(mut to: [u8], mut at: u64, view: [u8]) {
+    let _ = std.slice.copy_bytes(mut to[at..at + view.len()], view)
+    at += view.len()
+}
+
+@overflow(wrap)
+fn get(mut view: [u8], from: [u8], mut at: u64) {
+    let n: u64 = view.len()
+    let _ = std.slice.copy_bytes(mut view, from[at..at + n])
+    at += n
+}
+
+/// The views as a new process has them.
+fn clear_views(mut ar: Arena) {
+    ar.vram_a = render2d.VramA {}
+    ar.vram_b = render2d.VramB {}
+    ar.textures = render3d.TextureMemory {}
+}
