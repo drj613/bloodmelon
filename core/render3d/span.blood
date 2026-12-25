@@ -442,11 +442,11 @@ fn shadow_mask_line(mut walk: Walk, mut shadows: Shadows, pixels: Pixels, polygo
     }
     shadows.prev_is_mask = true
 
+    // fails on every line of the polygon, so its edges need no stepping
+    if (if wireframe { 31u32 } else { alpha }) <= registers.alpha_ref { return }
+
     let line: LineShape = line_shape(mut walk, polygon, vertices, y,
                                      fills_every_edge(registers, alpha, wireframe))
-
-    // a mask that fails the alpha test does not even step its edges
-    if (if wireframe { 31u32 } else { alpha }) <= registers.alpha_ref { return }
 
     let interp: SpanInterp =
         SpanInterp.new(line.x_start, line.x_end + 1, line.w_start, line.w_end, polygon.w_buffer)

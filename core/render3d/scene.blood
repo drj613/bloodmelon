@@ -24,7 +24,8 @@ pub struct Vertex {
     pub hires_position: [i32; 2] = [0i32; 2],
 }
 
-/// One entry of polygon RAM.
+/// One entry of polygon RAM. The rasteriser does not read `translucent`, `kind`, `x_top`,
+/// `x_bottom` and `sort_key`; they belong to the geometry engine and the savestate.
 @derive(Copy)
 pub struct Polygon {
     /// Indices into vertex RAM. Strips share vertices.

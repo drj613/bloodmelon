@@ -55,8 +55,8 @@ int Bench(const std::vector<std::string>& files, int repeat)
             reference.Reset();
             for (const Scene& s : scenes)
             {
+                reference.Load(s); // a skipped frame can bring new textures
                 if (s.flags & kFrameSkipped) continue;
-                reference.Load(s);
                 ioctl(instructions, PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP);
                 reference.Render();
                 ioctl(instructions, PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP);
@@ -79,7 +79,7 @@ int main(int argc, char** argv)
     const std::string command = argc > 1 ? argv[1] : "";
     std::vector<std::string> names;
     DumpOptions dump;
-    int frames = 512, repeat = 4;
+    int frames = 512, repeat = 1;
     u64 seed = 1;
     for (int i = 2; i < argc; i++)
     {

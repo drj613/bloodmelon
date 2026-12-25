@@ -8,7 +8,6 @@ checker are copied side by side under the work directory.
 
 import argparse
 import os
-import resource
 import shutil
 import subprocess
 import sys
@@ -46,14 +45,7 @@ def build(work: Path, replace: tuple[str, str, str] | None = None) -> Path:
 
 
 def run(checker: Path, arguments: list[str], **options) -> subprocess.CompletedProcess:
-    """Runs the checker with room on the stack: it builds its large values there before
-    they move to the heap, which takes more than the usual 8 MiB."""
-    def raise_stack_limit():
-        hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
-        resource.setrlimit(resource.RLIMIT_STACK, (64 << 20, hard))
-
-    return subprocess.run([str(checker), *arguments], stdin=subprocess.DEVNULL,
-                          preexec_fn=raise_stack_limit, **options)
+    return subprocess.run([str(checker), *arguments], stdin=subprocess.DEVNULL, **options)
 
 
 def count_in_turn(checker: Path, reference: Path, vectors: list[str], rounds: int) -> None:

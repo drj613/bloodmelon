@@ -26,6 +26,7 @@ enum FrameFlags : u32
 {
     kFrameHasTextures = 1, // texture and palette memory follow; else unchanged
     kFrameSkipped = 2,     // the picture is not wanted
+    kFrameInexact = 4,     // differs if the skipped frames before it were not drawn
 };
 
 enum PolygonFlags : u32

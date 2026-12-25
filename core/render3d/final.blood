@@ -93,7 +93,7 @@ fn fog_density(registers: RenderRegisters, depth: u32) -> u32 {
             fraction = z & 0x1FFFF
         }
     }
-    // entry 32 and 33 repeat the last one
+    // entry 33 repeats the last one
     let low: u32 = registers.fog_density[index.to_u64()].to_u32()
     let high: u32 = registers.fog_density[index.to_u64() + 1].to_u32()
     let density: u32 = (low * (0x20000 - fraction) + high * fraction) >> 17

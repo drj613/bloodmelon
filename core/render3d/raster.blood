@@ -32,6 +32,11 @@ pub struct Raster {
     shadows: Shadows = Shadows {},
     walks: [Walk; 2048] = [Walk {}; 2048],
     walk_count: u64 = 0,
+    /// `skip` has left the lower layer as an older frame had it.
+    lower_stale: bool = false,
+    /// Pictures from here on may differ from the reference's in antialiased edges under a
+    /// shadow, because of an earlier `skip`. Report it: nothing here can put it right.
+    pub inexact: bool = false,
     /// Lines rasterised, and lines that also had their final pass.
     drawn: i32 = 0,
     finished: i32 = 0,
@@ -43,10 +48,13 @@ pub fn Raster.start(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
                     textures: TextureMemory) {
     clear(mut r.pixels, registers, textures)
 
+    let antialias: bool = (registers.disp_cnt & DISP_ANTIALIAS) != 0
     let count: u64 = 0u64
     for i in 0u64..ram.render_count.to_u64() {
         let index: u64 = ram.render_list[i & (RENDER_LIST - 1)].to_u64() & (POLYGON_RAM - 1)
         if ram.polygons[index].degenerate { continue }
+        // without antialiasing nothing renews the lower layer before a mask reads it
+        if ram.polygons[index].is_shadow_mask && r.lower_stale && !antialias { r.inexact = true }
         r.walks[count & (RENDER_LIST - 1)].setup(index, ram.polygons[index], ram.vertices)
         count += 1
     }
@@ -93,7 +101,8 @@ pub fn Raster.draw_lines(mut r: Raster, registers: RenderRegisters, ram: Polygon
 /// any other just ends the run of mask polygons.
 ///
 /// The lower pixel layer is not brought up to date. It can reach a later picture only
-/// through a stencil built without antialiasing and read with it on.
+/// through a stencil built without antialiasing and read with it on. `inexact` is set when
+/// such a stencil is built.
 @overflow(wrap)
 pub fn Raster.skip(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
                    textures: TextureMemory) {
@@ -111,6 +120,7 @@ pub fn Raster.skip(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
         for y in 0i32..192 { r.draw_scanline(registers, ram, textures, y) }
     } else if polygons_drawn {
         r.shadows.prev_is_mask = false
+        r.lower_stale = true
     }
 }
 

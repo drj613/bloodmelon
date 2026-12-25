@@ -7,6 +7,7 @@ pub const PIXELS: u64 = 49152            // 256 x 192
 const PICTURE_BYTES: u64 = 1376256       // 7 planes of PIXELS words
 pub const FRAME_HAS_TEXTURES: u32 = 1
 pub const FRAME_SKIPPED: u32 = 2
+pub const FRAME_INEXACT: u32 = 4
 
 /// What the current frame of a file holds.
 pub struct Scene {

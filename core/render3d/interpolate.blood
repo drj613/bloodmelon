@@ -99,10 +99,11 @@ struct SpanInterp {
     xdiff: i32,
     linear: bool,
     wbuffer: bool,
+    /// 0 with a W-buffer, which does not use it.
     xrecip_z: i32,
-    /// floor(2^36 / xdiff) + 1. `n * x * reciprocal >> 36` is `n * x / xdiff` for every
-    /// `x <= xdiff <= 512` and `n < 2^17`, so direct interpolation needs no division.
-    /// Vertex x in 0-511 and 16-bit values keep both within that.
+    /// floor(2^36 / xdiff) + 1, or 0 if not `linear`. `n * x * reciprocal >> 36` is
+    /// `n * x / xdiff` for every `x <= xdiff <= 512` and `n < 2^17`, so direct interpolation
+    /// needs no division. Vertex x in 0-511 and 16-bit values keep both within that.
     reciprocal: u64,
     w0: i32,
     w1: i32,
@@ -131,13 +132,14 @@ struct Weights {
 @overflow(wrap)
 fn SpanInterp.new(x0: i32, x1: i32, w0: i32, w1: i32, wbuffer: bool) -> SpanInterp {
     let xdiff: i32 = x1 - x0
+    let linear: bool = w0 == w1 && (w0 & 0x7F) == 0
     SpanInterp {
         x0,
         xdiff,
         wbuffer,
-        xrecip_z: (1i32 << 22) / xdiff,
-        reciprocal: (1u64 << 36) / xdiff.to_u64() + 1,
-        linear: w0 == w1 && (w0 & 0x7F) == 0 && (w1 & 0x7F) == 0,
+        xrecip_z: if wbuffer { 0i32 } else { (1i32 << 22) / xdiff },
+        reciprocal: if linear { (1u64 << 36) / xdiff.to_u64() + 1 } else { 0u64 },
+        linear,
         w0,
         w1,
     }

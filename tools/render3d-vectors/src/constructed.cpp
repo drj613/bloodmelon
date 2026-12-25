@@ -416,9 +416,10 @@ void Textures(Random& rng, Scene& s)
 }
 
 // Three frames in a row: one that ends in a mask polygon, one that is not wanted and has
-// none, and one that starts with a mask and then shows the stencil through a shadow. The
-// skipped frame has to end the first frame's run of masks, or the stencil is not cleared.
-void StencilCarry(Random& rng, Scene& s, int step)
+// none, and one that starts with a mask and then shows the stencil through a shadow. Only
+// a skipped frame that draws something ends the first frame's run of masks, so that the
+// last one clears the stencil. `kind` selects what the skipped frame holds.
+void StencilCarry(Random& rng, Scene& s, int step, int kind)
 {
     s.alphaRef = 0;
     auto rectangle = [&](u32 attr, s32 right, s32 depth)
@@ -436,7 +437,14 @@ void StencilCarry(Random& rng, Scene& s, int step)
         break;
     case 1:
         s.flags |= kFrameSkipped;
+        if (kind == 0) break;
         rectangle(Attr(kModeModulate, 31, 1), rng.Between(1, 256), 0x800000);
+        if (kind == 1) s.polygons.back().flags |= kDegenerate;
+        if (kind == 2)
+        {
+            for (Vertex& v : s.vertices) v.y = 192;
+            s.polygons.back().yTop = 192;
+        }
         break;
     default:
         rectangle(mask, rng.Between(1, 200), 0xFFFFFF);
@@ -444,6 +452,72 @@ void StencilCarry(Random& rng, Scene& s, int step)
         rectangle(Attr(kModeShadow, rng.Between(1, 30), 5), 256, 0x400000);
         break;
     }
+}
+
+// Four frames in a row that carry the lower layer of a skipped frame to the screen. The
+// second is not wanted. It puts a near ground under the edges of a shape. The third draws
+// the shape without antialiasing, which leaves that ground, and sets the stencil by it.
+// The last blends the shape's edges with a shadow that reads the stencil.
+void LowerLayerCarry(Random& rng, Scene& s, int step)
+{
+    s.alphaRef = 0;
+    s.clearAttr1 = 0x3F1F7FFF;
+    s.clearAttr2 = 0x7FFF;
+    s.dispCnt &= ~(kDispAlphaTest | kDispClearBitmap | kDispFog | kDispEdgeMark);
+    s.dispCnt |= kDispAntialias | kDispBlend;
+    const Outline slanted = {{60, 0}, {200, 0}, {230, 192}, {40, 192}};
+    auto add = [&](const Outline& outline, u32 attr, s32 depth)
+    {
+        Look look;
+        look.attr = attr;
+        look.depth = depth;
+        Add(s, rng, outline, look);
+    };
+    const Outline screen = Rectangle(0, 0, 256, 192);
+    switch (step)
+    {
+    case 0:
+        add(slanted, Attr(kModeModulate, 31, 1), 0x80000);
+        break;
+    case 1:
+        s.flags |= kFrameSkipped;
+        add(screen, Attr(kModeModulate, 31, 2), 0x100000);
+        add(slanted, Attr(kModeModulate, 31, 1), 0x80000);
+        break;
+    case 2:
+        s.dispCnt &= ~kDispAntialias;
+        add(slanted, Attr(kModeModulate, 31, 1), 0x80000);
+        add(screen, Attr(kModeShadow, 31, 0), 0x800000);
+        break;
+    default:
+        s.flags |= kFrameInexact;
+        add(slanted, Attr(kModeModulate, 31, 1), 0x800000);
+        add(screen, Attr(kModeShadow, 15, 5), 0x400000);
+        break;
+    }
+}
+
+// As many triangles as polygon RAM holds, none of which the renderer leaves out. They fill
+// vertex RAM exactly. The last one lies in front of the others.
+void Crowd(Random& rng, Scene& s)
+{
+    const bool wBuffer = rng.Chance(40);
+    while (s.polygons.size() < 2047)
+    {
+        Add(s, rng, Convex(rng, OnScreen(rng), rng.Between(1, 40), rng.Between(1, 30), 3),
+            AnyLook(rng, wBuffer));
+        const Polygon& g = s.polygons.back();
+        if ((g.flags & kDegenerate) || g.yTop >= 192)
+        {
+            s.polygons.pop_back();
+            s.vertices.resize(s.vertices.size() - 3);
+        }
+    }
+    Look last;
+    last.attr = Attr(kModeModulate, 31, 1);
+    last.wBuffer = wBuffer;
+    last.depth = 1;
+    Add(s, rng, {{100, 50}, {150, 50}, {100, 100}}, last);
 }
 
 constexpr int kKinds = 8;
@@ -454,7 +528,17 @@ Scene Compose(Random& rng, int frame)
     AnyRegisters(rng, s);
     if (frame % 32 >= 29)
     {
-        StencilCarry(rng, s, frame % 32 - 29);
+        StencilCarry(rng, s, frame % 32 - 29, frame / 32 % 4);
+        return s;
+    }
+    if (frame % 32 >= 25)
+    {
+        LowerLayerCarry(rng, s, frame % 32 - 25);
+        return s;
+    }
+    if (frame == kKinds)
+    {
+        Crowd(rng, s);
         return s;
     }
     switch (frame % kKinds)
@@ -474,7 +558,6 @@ Scene Compose(Random& rng, int frame)
         Shadows(rng, s);
         break;
     }
-    if (frame == kKinds) Mixed(rng, s, 2048); // fills vertex RAM
     return s;
 }
 

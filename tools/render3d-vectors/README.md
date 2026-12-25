@@ -38,7 +38,7 @@ counts depend on what else the machine is doing.
 | `r3dvec bench [--repeat N] FILE...` | instructions and cycles a frame of the reference renderer |
 | `run.py --work DIR VECTORS...` | builds the checker and compares; `--bench N` counts instead, over N rounds |
 | `run.py --work DIR --bench N --reference R3DVEC VECTORS...` | instructions and lowest cycles a frame of both renderers, counted in turn N times |
-| `plant.py --work DIR VECTORS...` | puts eight errors into a copy of the rasteriser, one at a time, and checks that the vectors catch each |
+| `plant.py --work DIR VECTORS...` | puts ten errors into a copy of the rasteriser, one at a time, and checks that the vectors catch each |
 
 The checker prints the first differences with the file and frame, and exits with 1 if there is
 any. It runs each file twice: drawing every frame, and skipping the frames marked as not wanted.
@@ -57,7 +57,7 @@ word. Then each frame:
 
 | Field | Size in bytes |
 |---|---|
-| flags (1: texture memory follows, else it is unchanged; 2: picture not wanted), DISP3DCNT, alpha reference, fog colour, fog offset, fog shift, clear attribute 1, clear attribute 2, X scroll | 9 x 4 |
+| flags (1: texture memory follows, else it is unchanged; 2: picture not wanted; 4: differs if the skipped frames before it were not drawn), DISP3DCNT, alpha reference, fog colour, fog offset, fog shift, clear attribute 1, clear attribute 2, X scroll | 9 x 4 |
 | toon table, edge table, fog density table, 2 bytes of padding | 64 + 16 + 34 + 2 |
 | vertex count, polygon count | 2 x 4 |
 | vertices: screen x, y, colour r, g, b (s32 each), texture s, t (s16 each) | 24 each |
@@ -72,7 +72,8 @@ word. Then each frame:
 - The threaded renderer, a frame the reference leaves undrawn because nothing changed, and a
   frame it aborts in the middle are outside these calls.
 - After a skipped frame only the top layer is compared, since `skip` does not bring the lower one
-  up to date.
+  up to date. Where that reaches the picture, the checker requires the rasteriser's `inexact` flag
+  instead.
 - The constructed scenes are random within their kind. A combination they do not draw is
   untested.
 - The instruction and cycle counts need `perf_event_open`.
