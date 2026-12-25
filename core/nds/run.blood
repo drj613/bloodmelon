@@ -17,7 +17,7 @@ pub fn run_cpu(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     if c.num == ARM9 { run_cpu9(mut c, mut sys, mut ar) } else { run_cpu7(mut c, mut sys, mut ar) }
 }
 
-/// `run_cpu` for the ARM9's `Cpu`.
+/// `run_cpu` for a `Cpu` whose `num` is ARM9.
 @inline(always)
 pub fn run_cpu9(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     take_lines(ARM9, mut c, sys)
@@ -26,7 +26,7 @@ pub fn run_cpu9(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     stopped
 }
 
-/// `run_cpu` for the ARM7's.
+/// `run_cpu` for a `Cpu` whose `num` is ARM7.
 @inline(always)
 pub fn run_cpu7(mut c: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     take_lines(ARM7, mut c, sys)

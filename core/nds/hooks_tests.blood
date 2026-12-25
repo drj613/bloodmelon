@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// Loading a state and setting the PC: neither counts as resuming from a hook, and code is
-/// fetched under the loaded state's mapping.
+/// Hooks on either CPU, and a wake-up. Loading a state and setting the PC do not count as
+/// resuming from a hook, and code is fetched under the loaded state's mapping.
 namespace nds;
 
 const HOOKED: u32 = 0x0200_0000
+const CODE7: u32 = 0x0238_0000      // the ARM7's
 const ADD_R0: u32 = 0xE280_0001     // add r0, r0, #1
+const LDR_R2: u32 = 0xE591_2000     // ldr r2, [r1]
 
 extern service TestEntry {
     @c_symbol("core_hooks_test") fn enter() -> std.ffi.CFn<u64>;
@@ -18,7 +20,7 @@ fn state(mut sys: Sys, mut ar: Arena) -> Vec<u8> {
     c9.r[15u64] = HOOKED + 4u32
     c9.next0 = ADD_R0                               // the two fetched instructions
     c9.next1 = ADD_R0
-    c7.r[15u64] = 0x0238_0004u32
+    c7.r[15u64] = CODE7 + 4u32
     sys.guest.lcd.vcount_written = true             // VCOUNT written, to take effect: 50
     sys.guest.lcd.next_vcount = 50u32
     let at: u64 = MAIN_RAM + (HOOKED - 0x0200_0000u32).to_u64()
@@ -29,11 +31,45 @@ fn state(mut sys: Sys, mut ar: Arena) -> Vec<u8> {
 
 fn load_and_grant(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     assert load_state(std.slice.to_vec(d), mut c9, mut c7, mut sys, mut ar).is_none()
-    sys.guest.lines[0u64].target = sys.guest.lines[0u64].ts + 1000u64
+    for i in 0u64..2u64 { sys.guest.lines[i].target = sys.guest.lines[i].ts + 1000u64 }
 }
 
 fn stops_at_hook(mut c9: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
     run_cpu(mut c9, mut sys, mut ar) && sys.host.hooks[0u64].stop_pc == HOOKED
+}
+
+/// A hook on the ARM7 stops it when nothing watches the ARM9.
+fn arm7_stops_at_hook(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    load_and_grant(d, mut c9, mut c7, mut sys, mut ar)
+    let kept: Hooks = sys.host.hooks[0u64]
+    sys.host.hooks[0u64] = Hooks {}
+    assert add_hook(mut sys.host.hooks[1u64], CODE7)
+    let stopped: bool = run_cpu(mut c7, mut sys, mut ar) && sys.host.hooks[1u64].stop_pc == CODE7
+    sys.host.hooks = [kept, Hooks {}]
+    stopped
+}
+
+/// A flag wakes the ARM7 with IME off, and it goes on with its program: the CPSR lets
+/// interrupts in, but the handler is not entered.
+fn arm7_wakes_without_ime(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    load_and_grant(d, mut c9, mut c7, mut sys, mut ar)
+    c7.cpsr = 0x1Fu32
+    sys.guest.irq.ie[1u64] = 1u32
+    sys.guest.irq.flags[1u64] = 1u32
+    sys.guest.lines[1u64].halted = 1u32
+    !run_cpu(mut c7, mut sys, mut ar) && c7.r[15u64] > CODE7 + 4u32
+}
+
+/// A read of a part that is not written ends the turn: the next instruction does not run.
+fn error_ends_the_turn(d: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool {
+    load_and_grant(d, mut c9, mut c7, mut sys, mut ar)
+    remove_hook(mut sys.host.hooks[0u64], HOOKED)
+    c9.next0 = LDR_R2
+    c9.r[1u64] = 0x0400_0130u32
+    let stopped: bool = run_cpu(mut c9, mut sys, mut ar)
+    let named: bool = sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_KEYS
+    assert add_hook(mut sys.host.hooks[0u64], HOOKED)
+    !stopped && named && c9.r[0u64] == 0u32
 }
 
 /// The first fetch after a load reads ITCM when the state's ITCM covers the PC, though the
@@ -90,6 +126,9 @@ fn hooks_test(mut ar: Arena) -> u32 {
     load_and_grant(d.view_of(), mut c9, mut c7, mut sys, mut ar)
     assert stops_at_hook(mut c9, mut sys, mut ar)
     assert c9.r[0u64] == 0u32
+    assert arm7_stops_at_hook(d.view_of(), mut c9, mut c7, mut sys, mut ar)
+    assert arm7_wakes_without_ime(d.view_of(), mut c9, mut c7, mut sys, mut ar)
+    assert error_ends_the_turn(d.view_of(), mut c9, mut c7, mut sys, mut ar)
     assert load_records_nothing(d.view_of(), mut c9, mut c7, mut sys, mut ar)
     assert keeps_the_vcount_write(d.view_of(), mut c9, mut c7, mut sys, mut ar)
     assert postflg_follows_the_pc(d.view_of(), mut c9, mut c7, mut sys, mut ar)

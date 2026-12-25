@@ -25,7 +25,7 @@ pub fn rederive(mut c9: Cpu, mut sys: Sys, mut ar: Arena) {
     map_hooks(mut sys.host.hooks[1u64])
 }
 
-/// Rederives after about one turn in `sys.host.rederive_every`.
+/// Rederives after about one slice in `sys.host.rederive_every`.
 @overflow(wrap)
 pub fn maybe_rederive(mut c9: Cpu, mut sys: Sys, mut ar: Arena) {
     if sys.host.rederive_every == 0u64 { return }

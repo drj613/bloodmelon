@@ -57,7 +57,9 @@ the arguments in hexadecimal.
 
 `Sched` is the main loop, the event list and the CPU stop bits. `Host` is the
 caller of `RunFrame` and the receiver of sound samples. Bus addresses map to
-devices by GBATEK's IO map (`AddressTag` in `src/stream.cpp`).
+devices by GBATEK's IO map (`AddressTag` in `src/stream.cpp`). The `to` of a `Read` or
+`Write` comes from the address aligned to the access, as the registers see it. `a` is the
+address as given, which a DMA channel may leave unaligned.
 
 ## Kinds
 

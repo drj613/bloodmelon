@@ -106,11 +106,15 @@ protected:
     virtual u32 Answer() const { return 0; }
 
 private:
+    // The registers see an address aligned to the access (NDS::ARM9Write16 and its
+    // neighbours), so that picks the device. The record keeps the address as given.
+    static u32 Aligned(u32 width, u32 addr) { return addr & ~(width / 8 - 1); }
+
     // A CPU's own RAM and BIOS accesses cross no boundary.
     template <typename Base> u32 Read(int cpu, u32 width, u32 addr, Base base)
     {
         if (!refcore_hooks::Enter || (Stack.FromCpu() && LocalAccess(cpu, addr, false))) return base();
-        refcore_hooks::Call call(refcore_hooks::Kind_Read, AddressTag(cpu, addr), addr, width, cpu);
+        refcore_hooks::Call call(refcore_hooks::Kind_Read, AddressTag(cpu, Aligned(width, addr)), addr, width, cpu);
         u32 value = call.skip ? Answer() : base();
         refcore_hooks::Result(value);
         return value;
@@ -119,7 +123,7 @@ private:
     template <typename Base> void Write(int cpu, u32 width, u32 addr, u32 value, Base base)
     {
         if (!refcore_hooks::Enter || (Stack.FromCpu() && LocalAccess(cpu, addr, true))) return base();
-        refcore_hooks::Call call(refcore_hooks::Kind_Write, AddressTag(cpu, addr), addr, width, cpu, value);
+        refcore_hooks::Call call(refcore_hooks::Kind_Write, AddressTag(cpu, Aligned(width, addr)), addr, width, cpu, value);
         if (!call.skip) base();
     }
 };

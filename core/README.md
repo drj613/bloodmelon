@@ -110,7 +110,8 @@ there: its calls then run instead of being answered.
 ### Execute hooks
 
 `run_cpu` returns true before the instruction at a hooked address runs, with the address in
-`hooks[num].stop_pc`, and the next call resumes it. `set_pc` and `load_state` forget the stop,
+`hooks[num].stop_pc`, and the next call resumes it. It stops the same way, with `pause_hit`
+set, when `pause_in` runs out inside a turn. `set_pc` and `load_state` forget the stop,
 so a hook on the new instruction stops again. A CPU with no hooks, no trace and no pending pause
 runs a loop that looks none of them up.
 
@@ -150,4 +151,4 @@ runs a loop that looks none of them up.
 - A load does not check that the cartridge and firmware in the file are the ones the host
   uses.
 - When the ARM9 takes an exception whose vector it may not execute, melonDS stops the
-  emulator. Here `Sys.guest.bad_vector` is set and the replay fails.
+  emulator. Here the run ends with an error.

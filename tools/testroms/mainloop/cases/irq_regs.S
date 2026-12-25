@@ -30,6 +30,7 @@ raise_timers:
     poke TIMERS + 4, 0x00C0FFFF
     poke TIMERS + 8, 0x00C0FFFF
     poke TIMERS + 12, 0x00C0FFFF
+    peek TIMERS + 12                @ timer 3 while it runs
     poke TIMERS, 0
     poke TIMERS + 4, 0
     poke TIMERS + 8, 0
@@ -46,6 +47,8 @@ registers:
     bl show
     poke8 IRQS + 0x08, 0x03
     poke8 IRQS + 0x09, 0x00
+    poke16 IRQS + 0x0A, 0           @ only the low half holds IME
+    poke8 IRQS + 0x0B, 0
     bl show
     poke IRQS + 0x10, 0x00205A78
     bl show

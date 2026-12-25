@@ -84,6 +84,7 @@ pub fn run_frame(mut actions: StopActions, mut feed: Feed, mut c9: Cpu, mut c7: 
             },
             Stopped.Hook { num, pc, ran } => {
                 if num == ARM9 { on_stop(mut actions, mut c9, mut sys, pc, ran) } else { on_stop(mut actions, mut c7, mut sys, pc, ran) }
+                if sys.host.pause_in == 0u64 { next_pause(mut actions, mut sys) }
             },
             Stopped.Paused => {
                 refill(mut feed, mut sys)?

@@ -61,7 +61,7 @@ main7:
     poke TM1, 0x00830000            @ 1024
     poke16 RCNT, 0x8100             @ the clock's interrupt line reaches the ARM7
     rtc 0x46, 0x01                  @ status register 2: interrupt at a selected frequency
-    rtc 0x16, 0x01                  @ that frequency: 2 Hz
+    rtc 0x16, 0x01                  @ that frequency: 1 Hz
     poke IRQS + 0x08, 0
     poke IRQS + 0x14, 0xFFFFFFFF
     poke IRQS + 0x10, IRQ_RTC

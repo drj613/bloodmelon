@@ -333,7 +333,7 @@ pub fn record_turn_end(mut sys: Sys, num: u32, what: u32) {
 /// A read through `io_read`: its record, then the part's answer or the stream's.
 @inline(never)
 pub fn record_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
-    let tag: u32 = address_tag(num, addr)
+    let tag: u32 = address_tag(num, aligned(width, addr))
     let at: u64 = sys.host.stream.taken
     let value: u32 = open_call(mut sys, K_READ, tag, addr, width, num, 0u32, WILD_D)
     if written(tag) {
@@ -352,7 +352,7 @@ pub fn record_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32
     // The LCD watches engine A's DISPCNT, a register of the 2D engine. This stands in until
     // the 2D engine's write calls lcd_sees_write: remove it then, or the LCD is told twice.
     if num == ARM9 && addr >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, width, aligned(width, addr), val) }
-    let tag: u32 = address_tag(num, addr)
+    let tag: u32 = address_tag(num, aligned(width, addr))
     let _: u32 = open_call(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
     if written(tag) {
         part_write(mut sys, mut ar, num, width, addr, val)
@@ -596,7 +596,7 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_BLANK_FRAME => blank_frame(mut sys),
         K_RESTART_3D => restart_3d(mut sys),
         K_LCD_POWER => lcd_power(mut sys, mut ar, r.a),
-        // a sleep pass follows the host moving the timers along, which only the main loop does
+        // before a sleep pass the main loop moves the timers along, and no record says so
         K_PASS => if r.b == 0u32 {
             run_system(mut sys, mut ar, r.c.to_u64() | (r.d.to_u64() << 32u64))
         } else {

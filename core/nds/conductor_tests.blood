@@ -117,6 +117,8 @@ fn sleep_stops_the_timers(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = Sys.new()
     io_write(mut sys, mut ar, ARM7, 32u32, 0x0400_0100u32, 0x0080_0000u32)
     enter_sleep(mut sys)
+    set_irq(mut sys, mut ar, ARM7, IRQ_TIMER0)    // IE leaves it off, so sleep goes on
+    assert (sys.guest.conductor.cpu_stop & STOP_SLEEP) != 0u32
     let lines: u32 = match run(mut c9, mut c7, mut sys, mut ar) {
         Stopped.Frame { lines } => lines,
         _ => 0u32,
@@ -153,6 +155,15 @@ fn sleep_stops_at_until(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     assert lines == 263u32 && sys.guest.events.now == 560190u64
 }
 
+/// An event already due is the next target, though it is behind the time.
+fn past_event_is_the_target() {
+    let sys: Sys = Sys.new()
+    sys.guest.events.now = 1000u64
+    sys.guest.events.list[EVENT_SPU.to_u64()].time = 900u64
+    sys.guest.events.mask = 1u32 << EVENT_SPU
+    assert next_target(sys) == 900u64
+}
+
 /// A geometry FIFO that fills on the ARM7's time stops the ARM9 outright. No program
 /// reaches this: only the ARM9 writes the FIFO.
 fn full_fifo_stops_the_arm9(mut ar: Arena) {
@@ -170,8 +181,7 @@ fn error_of(stopped: Stopped) -> u32 {
 }
 
 /// With the stream off, a turn that belongs to DMA channels stops the run and names them.
-/// The error is part of the guest's state: whoever restores that state gets it again, and a
-/// host that goes on with another state has no pause left over.
+/// The error is part of the guest's state: whoever restores that state gets it again.
 fn unwritten_part_stops(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = Sys.new()
     // no start of a frame, which asks the DMA about the display FIFO
@@ -179,11 +189,41 @@ fn unwritten_part_stops(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     // ends a run that goes on
     sys.host.pause_in = 100u64
     assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_DMA
-    assert !sys.host.pause
     let restored: Sys = Sys.new()
     restored.guest = sys.guest
     restored.host.pause_in = 100u64
     assert error_of(run(mut c9, mut c7, mut restored, mut ar)) == ERROR_UNWRITTEN + TAG_DMA
+    assert restored.host.pause_in == 100u64         // and nothing ran
+}
+
+/// What a run says that starts at `phase` with everything unwritten, and the phase it leaves.
+fn error_from(phase: u32, mut c9: Cpu, mut c7: Cpu, mut ar: Arena) -> (u32, u32) {
+    let sys: Sys = Sys.new()
+    sys.guest.conductor.phase = phase
+    sys.guest.conductor.pass_mask = 1u32 << EVENT_SPU
+    sys.guest.conductor.pass_id = 0u32
+    let why: u32 = error_of(run(mut c9, mut c7, mut sys, mut ar))
+    (why, sys.guest.conductor.phase)
+}
+
+/// The run ends with the step that fails, and the first error is the one it reports.
+fn errors_stop_at_once(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    assert error_from(PHASE_OUTER, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_DMA, PHASE_SLICE)
+    assert error_from(PHASE_CPU9_END, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_GX, PHASE_ARM7)
+    assert error_from(PHASE_PASS, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_SPU, PHASE_PASS)
+    let sys: Sys = Sys.new()
+    unwritten(mut sys, TAG_KEYS)
+    stop_run(mut sys, ERROR_BAD_VECTOR)
+    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_KEYS
+}
+
+/// An error in the step that ends the frame is not reported as a frame.
+fn error_beats_the_frame(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    enter_sleep(mut sys)
+    sys.guest.events.list[EVENT_RTC.to_u64()].time = FRAME_CLOCKS
+    sys.guest.events.mask = 1u32 << EVENT_RTC
+    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_RTC
 }
 
 /// With the stream off, an address that belongs to nothing and a write to a BIOS read 0 and
@@ -195,21 +235,48 @@ fn nothing_there_reads_0(mut ar: Arena) {
     io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0070u32, 1u32)
     io_write(mut sys, mut ar, ARM9, 32u32, 0xFFFF_0100u32, 1u32)
     io_write(mut sys, mut ar, ARM7, 16u32, 0x0000_0104u32, 1u32)
+    assert load(ar.b[BIOS9..BIOS9 + BIOS9_LEN], 0x100u64, 4u32) == 0u32
+    assert load(ar.b[BIOS7..BIOS7 + BIOS7_LEN], 0x104u64, 2u32) == 0u32
     assert io_read(mut sys, mut ar, ARM7, 8u32, 0x0000_0106u32) == 0u32
     assert sys.guest.conductor.error == 0u32
     let _: u32 = io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0134u32)
     assert sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_KEYS
 }
 
-/// The LCD watches engine A's DISPCNT, at either half; the write itself is the 2D engine's.
+/// The aligned address picks the part: this one's word starts with VRAMCNT, not WRAMCNT.
+fn unaligned_read_is_vram(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let _: u32 = io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_0247u32)
+    assert sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_VRAM
+}
+
+/// Timers have no 8-bit accesses.
+fn timers_have_no_bytes(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    io_write(mut sys, mut ar, ARM9, 8u32, 0x0400_0102u32, 3u32)
+    assert io_read(mut sys, mut ar, ARM9, 16u32, 0x0400_0102u32) == 0u32
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0102u32, 3u32)
+    assert io_read(mut sys, mut ar, ARM9, 8u32, 0x0400_0102u32) == 0u32
+}
+
+/// `BIOSPROT` takes a write only while it is 0. A direct boot sets it, so no program sees
+/// the first one. The unaligned address is one a DMA channel may write.
+fn biosprot_takes_one_write(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0309u32, 0x5679u32)
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0308u32, 0x2468u32)
+    assert io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0308u32) == 0x5678u32
+}
+
+/// The LCD watches engine A's DISPCNT, at either half and unaligned; the write itself is the 2D engine's.
 fn lcd_sees_dispcnt(mut ar: Arena) {
     let records: [Expect; 2] = [
         Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_GPU2D, a: 0x0400_0000u32, b: 32u32, d: 0x0001_0100u32 },
-        Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_GPU2D, a: 0x0400_0002u32, b: 16u32, d: 3u32 },
+        Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_GPU2D, a: 0x0400_0003u32, b: 16u32, d: 3u32 },
     ]
     let sys: Sys = expecting(records)
     io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0000u32, 0x0001_0100u32)
-    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0002u32, 3u32)
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0003u32, 3u32)
     assert made_all(sys, 2u64) && sys.guest.lcd.disp_cnt == 0x0003_0100u32
 }
 
@@ -240,12 +307,17 @@ fn slice_order(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = first_slice()
     let _: Stopped = run(mut c9, mut c7, mut sys, mut ar)
     assert sys.host.stream.fail == STREAM_ENDED && sys.host.stream.taken == 11u64
+    // a failed console stays where it is
+    let phase: u32 = sys.guest.conductor.phase
+    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_STREAM && sys.guest.conductor.phase == phase
 }
 
-/// `pause_in` counts turn ends: the second is the ARM7's, after its timers.
+/// `pause_in` counts turn ends: the second is the ARM7's, after its timers. A pause left over
+/// from before the run stops nothing.
 fn pause_counts_turn_ends(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = first_slice()
     sys.host.pause_in = 2u64
+    sys.host.pause = true
     let paused: bool = match run(mut c9, mut c7, mut sys, mut ar) {
         Stopped.Paused => true,
         _ => false,
@@ -295,14 +367,20 @@ fn conductor_test(mut ar: Arena) -> u32 {
     line_needs_ime(mut ar)
     lcd_sees_dispcnt(mut ar)
     nothing_there_reads_0(mut ar)
+    unaligned_read_is_vram(mut ar)
+    timers_have_no_bytes(mut ar)
+    biosprot_takes_one_write(mut ar)
     timers_run_late(mut ar)
     sleep_stops_the_timers(mut c9, mut c7, mut ar)
+    past_event_is_the_target()
     slice_order(mut c9, mut c7, mut ar)
     scanlines_are_16_bits(mut ar)
     sleep_stops_at_until(mut c9, mut c7, mut ar)
     full_fifo_stops_the_arm9(mut ar)
     pause_counts_turn_ends(mut c9, mut c7, mut ar)
     unwritten_part_stops(mut c9, mut c7, mut ar)
+    errors_stop_at_once(mut c9, mut c7, mut ar)
+    error_beats_the_frame(mut c9, mut c7, mut ar)
     wrong_value_names_the_read(mut ar)
     other_ram_names_the_read(mut ar)
     fire_outside_a_pass(mut ar)

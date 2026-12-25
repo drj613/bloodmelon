@@ -28,7 +28,7 @@ main9:
     poke TIMER0, SOON
     halt
     report
-    poke TIMER0, SOON               @ flagged before the halt: it returns at once
+    poke TIMER0, SOON               @ flagged before the halt: it still ends the turn
     delay 5000
     halt
     report

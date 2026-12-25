@@ -67,17 +67,18 @@ pub enum Stopped {
 
 /// Runs the console until something stops it.
 ///
-/// The phases stand in the order a slice goes through them, so that one pass of the loop
-/// takes a slice from its start to its end. A step stops the run by setting `host.pause`, and
-/// `attend` says why. A console that has failed stays where it is.
+/// The phases stand in the order a slice goes through them; each ARM7 turn and each event
+/// fired goes round the loop once more. A step that fails, or runs out of `pause_in` or
+/// stream, sets `host.pause`, and `attend` says which. A console that has failed stays where
+/// it is.
 pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
-    if sys.guest.conductor.error != 0u32 || (CHECKED && sys.host.stream.fail != 0u32) { return attend(mut sys) }
+    if failed(sys) { return attend(sys) }
+    sys.host.pause = false          // left over from a run that ended for another reason
     loop {
         if sys.guest.conductor.phase == PHASE_FRAME {
             if sys.guest.events.now >= sys.host.until { return Stopped.Target }
             sys.guest.lcd.total_scanlines = 0u32
             sys.guest.conductor.phase = PHASE_OUTER
-            if sys.host.pause { return attend(mut sys) }
         }
         if sys.guest.conductor.phase == PHASE_OUTER {
             sys.guest.conductor.frame_target = sys.guest.events.now + FRAME_CLOCKS
@@ -88,7 +89,7 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
                 sys.guest.conductor.cpu_stop &= ~STOP_WAKEUP
                 sys.guest.conductor.phase = PHASE_SLICE
             }
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
         if sys.guest.conductor.phase == PHASE_SLEEP {
             // a step is not cut at `until`: where steps end shifts the due events
@@ -100,19 +101,19 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
                 if sys.guest.lcd.total_scanlines != 0u32 { return end_frame(mut sys) }
                 sys.guest.conductor.phase = PHASE_OUTER
             }
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
         if sys.guest.conductor.phase == PHASE_SLICE {
             if sys.guest.events.now >= sys.host.until { return Stopped.Target }
             maybe_rederive(mut c9, mut sys, mut ar)
             begin_slice(mut sys, mut ar)
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
         if sys.guest.conductor.phase == PHASE_CPU9 {
             if run_cpu9(mut c9, mut sys, mut ar) { return stopped_in_turn(mut sys, ARM9) }
             end_cpu_turn(mut sys, ARM9)
             sys.guest.conductor.phase = PHASE_CPU9_END
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
         if sys.guest.conductor.phase == PHASE_CPU9_END {
             run_timers(mut sys, mut ar, ARM9)
@@ -120,7 +121,7 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
             sys.guest.conductor.slice_end = sys.guest.lines[0u64].ts >> 1u64
             sys.guest.conductor.cur_cpu = ARM7
             sys.guest.conductor.phase = PHASE_ARM7
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
         if sys.guest.conductor.phase == PHASE_ARM7 {
             if sys.guest.lines[1u64].ts < sys.guest.conductor.slice_end {
@@ -129,14 +130,14 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
                 begin_pass(mut sys, sys.guest.conductor.slice_end)
                 sys.guest.conductor.phase = PHASE_PASS
             }
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
         if sys.guest.conductor.phase == PHASE_CPU7 {
             if run_cpu7(mut c7, mut sys, mut ar) { return stopped_in_turn(mut sys, ARM7) }
             end_cpu_turn(mut sys, ARM7)
             run_timers(mut sys, mut ar, ARM7)
             sys.guest.conductor.phase = PHASE_ARM7
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
         if sys.guest.conductor.phase == PHASE_PASS {
             if !pass_step(mut sys, mut ar) {
@@ -144,16 +145,16 @@ pub fn run(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Stopped {
                 let asleep: bool = (sys.guest.conductor.cpu_stop & STOP_SLEEP) != 0u32
                 sys.guest.conductor.phase = if asleep { PHASE_OUTER } else { PHASE_SLICE }
             }
-            if sys.host.pause { return attend(mut sys) }
+            if sys.host.pause { return attend(sys) }
         }
     }
 }
 
-/// Why the run stops: a host, `pause_in` running out, a stream that runs low or no longer
-/// fits, and `stop_run` all set `host.pause`.
+fn failed(sys: Sys) -> bool { sys.guest.conductor.error != 0u32 || (CHECKED && sys.host.stream.fail != 0u32) }
+
+/// Why a step stopped the run.
 @cold
-fn attend(mut sys: Sys) -> Stopped {
-    sys.host.pause = false
+fn attend(sys: Sys) -> Stopped {
     if CHECKED && sys.host.stream.fail != 0u32 { return Stopped.Error { why: ERROR_STREAM } }
     if sys.guest.conductor.error != 0u32 { return Stopped.Error { why: sys.guest.conductor.error } }
     Stopped.Paused
@@ -238,6 +239,7 @@ fn count_turn_end(mut sys: Sys) {
 fn end_frame(mut sys: Sys) -> Stopped {
     sys.guest.conductor.phase = PHASE_FRAME
     sys.guest.conductor.frames = sys.guest.conductor.frames.wrapping_add(1u32)
+    if failed(sys) { return attend(sys) }
     Stopped.Frame { lines: sys.guest.lcd.total_scanlines }
 }
 
@@ -268,11 +270,12 @@ fn sleep_step(mut sys: Sys, mut ar: Arena) -> bool {
 /// A call into a part that is not written, with no stream to answer it: the run stops.
 @cold
 pub fn unwritten(mut sys: Sys, tag: u32) {
-    if sys.guest.conductor.error == 0u32 { stop_run(mut sys, ERROR_UNWRITTEN + tag) }
+    stop_run(mut sys, ERROR_UNWRITTEN + tag)
 }
 
-/// The console cannot go on: both turns end here.
+/// The console cannot go on: both turns end here. The first error is kept.
 pub fn stop_run(mut sys: Sys, why: u32) {
+    if sys.guest.conductor.error != 0u32 { return }
     sys.guest.conductor.error = why
     sys.guest.lines[0u64].target = 0u64
     sys.guest.lines[1u64].target = 0u64

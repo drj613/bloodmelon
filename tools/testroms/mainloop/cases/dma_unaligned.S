@@ -1,7 +1,9 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
 @ DMA to and from I/O registers at unaligned addresses. The registers see the address
-@ aligned to the transfer's width. DISPCNT written this way feeds the display FIFO from the
-@ next frame on.
+@ aligned to the transfer's width, and the aligned address also picks the part that answers:
+@ 0x04000247 by 16 or 32 bits goes to the VRAM registers, and 0x04000309 by 16 bits or
+@ 0x04000309 to 0x0400030B by 32 bits goes to BIOSPROT. DISPCNT written this way feeds the
+@ display FIFO from the next frame on.
 
 #include "mainloop.h"
 
@@ -49,6 +51,17 @@ main9:
     dma IO + 0x101, OUT + 8, HALF, 1
     dma IO + 0x209, OUT + 12, WORD, 1
     peek IO + 4
+    pool
+    load 0x00000100                 @ WRAMCNT 1, in the byte above VRAMCNT_G
+    dma VALUE, IO + 0x247, HALF, 1
+    peek8 IO + 0x247
+    load 0x02000000                 @ WRAMCNT 2, above VRAMCNT_E to G
+    dma VALUE, IO + 0x247, WORD, 1
+    peek8 IO + 0x247
+    dma IO + 0x247, VALUE, HALF, 1
+    peek VALUE
+    dma IO + 0x247, VALUE, WORD, 1
+    peek VALUE
     finish
 #else
 #define OUT     0x02200100
@@ -69,5 +82,11 @@ main7:
     peek OUT
     dma IO + 0x006, OUT, WORD, 1
     peek OUT
+    dma IO + 0x309, OUT, HALF, 1    @ BIOSPROT, which the direct boot has set
+    peek OUT
+    dma IO + 0x30B, OUT, WORD, 1
+    peek OUT
+    dma OUT, IO + 0x309, HALF, 1    @ refused: the register is not 0
+    peek16 IO + 0x308
     done
 #endif

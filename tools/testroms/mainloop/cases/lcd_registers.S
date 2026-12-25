@@ -107,6 +107,7 @@ main9:
     show_capture                    @ set: this frame's capture never started
     bl next_vblank
     show_capture                    @ clear
+    poke CAPTURE, 1 << 25           @ the FIFO as a source the capture does not take
     pool
     poke IRQS + 0x08, 0
     signal 1

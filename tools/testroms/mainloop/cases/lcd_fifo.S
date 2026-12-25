@@ -1,6 +1,7 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
 @ The display FIFO. A frame feeds it when, at its start, the display or a capture reads it
-@ or a DMA waits for it: one of the three in each frame, and none in the first.
+@ or a DMA waits for it: one of the three in each frame, and none in the first. A capture
+@ runs, and its bit clears at VBlank, only when the bit is set as the frame starts.
 
 #include "mainloop.h"
 
@@ -61,15 +62,20 @@ main9:
     during_frame                    @ frame 1: the display reads it
     pool
     poke16 DISPCNT + 2, 2           @ display mode 2
-    poke CAPTURE, FIFO_CAPTURE
-    to 200
+    poke CAPTURE, (1 << 31) | FIFO_CAPTURE
+    to 262
+    poke16 IO + 6, 0                @ still pending as line 0 starts, and names line 0
     during_frame                    @ frame 2: a capture reads it
-    poke CAPTURE, 0
-    to 200
+    to 200                          @ whose VBlank clears the capture bit
+    peek CAPTURE
+    poke CAPTURE, 2 << 29           @ a blend with VRAM, not the FIFO: nothing reads it
     start_dma                       @ frame 3: only the DMA asks
     pool
     to 3
     stop_dma
+    poke8 CAPTURE + 3, 0x80         @ no capture starts in this frame, so
+    to 200                          @ its VBlank leaves the bit set
+    peek CAPTURE
     finish
 #else
 main7:

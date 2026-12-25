@@ -1,7 +1,7 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
 @ The line counter. Both CPUs halt on every LCD interrupt and report DISPSTAT, VCOUNT and
-@ IF while the ARM9 writes VCOUNT: the line itself, lower, higher, 262, past 262 and 511,
-@ by 8, 16 and 32 bits. The ARM9 asks for line 10, the ARM7 for line 258.
+@ IF while the ARM9 writes VCOUNT: the line itself, lower, higher, 192, 262, past 262 and
+@ 511, by 8, 16 and 32 bits. The ARM9 asks for line 10, the ARM7 for line 258.
 
 #include "mainloop.h"
 
@@ -40,7 +40,6 @@ trace:
 main9:
     poke16 IO + 4, (10 << 8) | 0x38
     irqs EVENTS
-    signal 1
     @ frame 0
     to 10
     poke16 VCOUNT_AT, 10            @ the line again: its flag is still set, so no interrupt
@@ -57,6 +56,7 @@ main9:
     @ frame 1: the flag is still set at line 192, so there is no VBlank interrupt
     to 193
     to 261
+    poke16 VCOUNT_AT, 262           @ the line that follows anyway
     to 262                          @ clears the flag and ends the frame
     pool
     @ frame 2
@@ -66,6 +66,10 @@ main9:
     @ frame 3
     to 30
     poke16 VCOUNT_AT, 190
+    to 191
+    poke16 VCOUNT_AT, 192           @ the VBlank starts with this write pending
+    to 200
+    poke16 VCOUNT_AT, 192           @ back onto line 192: a write starts no VBlank
     to 200
     poke8 VCOUNT_AT, 5              @ 261 in two bytes
     poke8 VCOUNT_AT + 1, 1

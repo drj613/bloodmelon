@@ -87,7 +87,7 @@ fn timer_count(mut sys: Sys, mut ar: Arena, id: u32) -> u32 {
     (sys.guest.timers.counter[id.to_u64()] >> 10u32) & 0xFFFFu32
 }
 
-/// Reads of 0x04000100..0x0400010F. There are no 8-bit reads.
+/// Reads of 0x04000100..0x0400010F, at an aligned address. There are no 8-bit reads.
 pub fn timer_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
     let id: u32 = (num << 2u32) + ((addr >> 2u32) & 3u32)
     let n: u64 = id.to_u64()
@@ -100,7 +100,7 @@ pub fn timer_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) 
     }
 }
 
-/// Writes of 0x04000100..0x0400010F. There are no 8-bit writes.
+/// Writes of 0x04000100..0x0400010F, at an aligned address. There are no 8-bit writes.
 pub fn timer_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
     let id: u32 = (num << 2u32) + ((addr >> 2u32) & 3u32)
     let n: u64 = id.to_u64()

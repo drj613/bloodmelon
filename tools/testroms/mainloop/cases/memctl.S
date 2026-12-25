@@ -20,7 +20,7 @@
 #ifdef ARM9
 main9:
     show_at POSTFLG
-    poke8 POSTFLG, 0x02             @ bit 0 stays set
+    poke8 POSTFLG, 0xFE             @ bits 0 and 1 are kept, and bit 0 stays set
     show_at POSTFLG
     poke16 POSTFLG, 0x0000
     show_at POSTFLG
@@ -43,6 +43,8 @@ main9:
     peek8 WRAMCNT
     poke8 WRAMCNT, 0x03
     peek8 WRAMCNT
+    poke8 WRAMCNT, 0xFF             @ all eight bits read back
+    peek8 WRAMCNT
     show_at POWCNT
     poke POWCNT, 0xFFFFFFFF
     show_at POWCNT
@@ -50,6 +52,7 @@ main9:
     show_at POWCNT
     poke8 POWCNT, 0xFF              @ a byte write does nothing
     show_at POWCNT
+    poke POWCNT, 0x820B             @ the 3D geometry engine without the rendering engine
     poke POWCNT, 0x820F
     show_at POWCNT
     finish
@@ -66,8 +69,10 @@ main7:
     poke16 BIOSPROT, 0x2468
     peek BIOSPROT
     pool
-    poke16 EXMEMCNT, 0x007F
-    peek16 EXMEMCNT
+    poke16 EXMEMCNT, 0xFFFF         @ bits 0 to 6 are the ARM7's own
+    poke EXMEMCNT, 0                @ only a 16-bit access reaches the register
+    poke8 EXMEMCNT, 0x00
+    show_at EXMEMCNT
     signal 1
     await 1
     peek16 EXMEMCNT                 @ the ARM9's write leaves bits 0 to 6
@@ -81,8 +86,10 @@ main7:
     show_at POWCNT
     peek16 WIFIWAITCNT
     poke16 WIFIWAITCNT, 0x0015
+    poke8 WIFIWAITCNT, 0x2A         @ a byte access reads 0 and writes nothing
+    peek8 WIFIWAITCNT
     peek16 WIFIWAITCNT
-    poke16 POWCNT, 0x0001
+    poke16 POWCNT, 0xFFFD           @ bits 0 and 1 are kept
     poke16 WIFIWAITCNT, 0x003F      @ ignored while the Wi-Fi is off
     poke8 POWCNT, 0x02              @ a byte write does nothing
     show_at POWCNT
