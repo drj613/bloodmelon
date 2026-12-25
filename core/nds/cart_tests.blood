@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The cartridge slots in the console: the registers and the GBA slot on both CPUs' buses,
+/// the events, the card DMA, EXMEMCNT, a state without its ROM and the recorded calls.
+/// What the slot computes is checked by tools/cart-vectors.
+namespace nds;
+
+extern service CartEntry {
+    @c_symbol("core_cart_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+const TEST_CODE: [u8; 4] = b"ABCD"
+/// 0xC2, and the size byte of a 64 KiB image.
+const TEST_CHIP_ID: u32 = 0x1_00C2
+
+/// A retail ROM of 64 KiB. The game is in no list, so its save is an 8 KiB EEPROM.
+fn test_rom(arm9: u32) -> Vec<u8> {
+    let rom: Vec<u8> = std.bytes.Bytes.zeroed(0x1_0000u64).into_vec()
+    let code: [u8; 4] = TEST_CODE
+    for i in 0u64..4u64 { rom[0x0Cu64 + i] = code[i] }
+    std.bytes.store_u32_le_slice(mut rom, 0x20u64, arm9)
+    std.bytes.store_u32_le_slice(mut rom, 0x2Cu64, 0x200u32)
+    std.bytes.store_u32_le_slice(mut rom, 0x30u64, 0x8000u32)
+    std.bytes.store_u32_le_slice(mut rom, 0x3Cu64, 0x100u32)
+    rom
+}
+
+/// Inserts `rom` with an empty save file, gives the slot to `owner` and lets the card out of
+/// reset, with the slot in ROM mode and its transfer interrupt on.
+fn start_cart(mut sys: Sys, mut ar: Arena, rom: [u8], owner: u32) {
+    let save: Vec<u8> = Vec.new()
+    cart_reset(mut sys)
+    assert cart_insert(mut sys, mut ar, rom, save.view_of()) is Option.None
+    sys.guest.cart.cpu_select = owner.to_u8()
+    io_write(mut sys, mut ar, owner, 16u32, 0x0400_01A0u32, 0xC000u32)
+    io_write(mut sys, mut ar, owner, 32u32, 0x0400_01A4u32, 1u32 << 29u32)
+}
+
+/// The command 0x90, chip id, in one word.
+fn read_chip_id(mut sys: Sys, mut ar: Arena, cpu: u32) {
+    io_write(mut sys, mut ar, cpu, 32u32, 0x0400_01A8u32, 0x90u32)
+    io_write(mut sys, mut ar, cpu, 32u32, 0x0400_01ACu32, 0u32)
+    io_write(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32, 0xA700_0000u32)
+}
+
+fn run_events(mut sys: Sys, mut ar: Arena) { run_system(mut sys, mut ar, sys.guest.events.now + 100_000u64) }
+
+/// Every register address at every width reaches the slot, for the owner and for the other
+/// CPU: the console's bus and a direct call of the slot leave the same registers.
+fn cart_registers_take_each_width(mut ar: Arena) {
+    let rom: Vec<u8> = test_rom(0x4000u32)
+    for cpu in [ARM9, ARM7] {
+        for width in [8u32, 16u32, 32u32] {
+            let bus: Sys = Sys.new()
+            let slot: Sys = Sys.new()
+            start_cart(mut bus, mut ar, rom.view_of(), ARM9)
+            start_cart(mut slot, mut ar, rom.view_of(), ARM9)
+            let at: u32 = 0x0400_01A0u32
+            while at < 0x0400_01C0u32 {
+                // SPI on and selected, so that the write behind it sends a byte. No other byte
+                // has bit 7, so no command starts
+                let value: u32 = if at < 0x0400_01A2u32 {
+                    0xA0A0_A0A0u32
+                } else {
+                    0x1111_1111u32 * ((at & 7u32) + 1u32) & 0x7F7F_7F7Fu32
+                }
+                io_write(mut bus, mut ar, cpu, width, at, value)
+                cart_write(mut slot, mut ar, cpu, width, at, value)
+                for n in 0u64..2u64 {
+                    let a: CartInterface = bus.guest.cart.interface[n]
+                    let b: CartInterface = slot.guest.cart.interface[n]
+                    assert a.spi_cnt == b.spi_cnt && a.spi_data == b.spi_data && a.rom_cnt == b.rom_cnt
+                    assert a.key2_seed0 == b.key2_seed0 && a.key2_seed1 == b.key2_seed1
+                    for i in 0u64..8u64 { assert a.rom_command[i] == b.rom_command[i] }
+                }
+                assert io_read(mut bus, mut ar, cpu, width, at) == cart_read(mut slot, mut ar, cpu, width, at)
+                at += width >> 3u32
+            }
+            // the data port answers 32-bit accesses only; the others do nothing
+            io_write(mut bus, mut ar, ARM9, 16u32, 0x0400_01A0u32, 0x8000u32)
+            read_chip_id(mut bus, mut ar, ARM9)
+            run_events(mut bus, mut ar)
+            assert bus.guest.cart.interface[0u64].rom_data_count == 1u32
+            if width != 32u32 {
+                io_write(mut bus, mut ar, ARM9, width, 0x0410_0010u32, 0u32)
+                assert io_read(mut bus, mut ar, ARM9, width, 0x0410_0010u32) == 0u32
+                assert bus.guest.cart.interface[0u64].rom_data_count == 1u32
+            }
+            assert io_read(mut bus, mut ar, ARM9, 32u32, 0x0410_0010u32) == bus.host.cart.chip_id
+            assert bus.guest.cart.interface[0u64].rom_data_count == 0u32
+            assert bus.guest.conductor.error == 0u32
+        }
+    }
+}
+
+/// Each CPU's ROM and SPI events arrive: a word is read with its interrupt, the SPI busy bit
+/// clears, and a write transfer takes a word from the data port and ends.
+fn events_reach_the_slot(mut ar: Arena) {
+    let rom: Vec<u8> = test_rom(0x4000u32)
+    for cpu in [ARM9, ARM7] {
+        let sys: Sys = Sys.new()
+        start_cart(mut sys, mut ar, rom.view_of(), cpu)
+        read_chip_id(mut sys, mut ar, cpu)
+        assert (io_read(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32) & (1u32 << 23u32)) == 0u32
+        run_events(mut sys, mut ar)
+        assert (io_read(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32) & (1u32 << 23u32)) != 0u32
+        assert io_read(mut sys, mut ar, cpu, 32u32, 0x0410_0010u32) == TEST_CHIP_ID
+        assert (io_read(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32) & (1u32 << 31u32)) == 0u32
+        assert (sys.guest.irq.flags[cpu.to_u64()] & (1u32 << 19u32)) != 0u32
+
+        io_write(mut sys, mut ar, cpu, 16u32, 0x0400_01A0u32, 0xA000u32)
+        io_write(mut sys, mut ar, cpu, 8u32, 0x0400_01A2u32, 0x05u32)     // read status
+        assert (io_read(mut sys, mut ar, cpu, 16u32, 0x0400_01A0u32) & 0x80u32) != 0u32
+        run_events(mut sys, mut ar)
+        assert (io_read(mut sys, mut ar, cpu, 16u32, 0x0400_01A0u32) & 0x80u32) == 0u32
+
+        // ROMCTRL bit 30: the slot asks for a word, and the transfer ends after it is sent
+        sys.guest.irq.flags[cpu.to_u64()] = 0u32
+        io_write(mut sys, mut ar, cpu, 16u32, 0x0400_01A0u32, 0xC000u32)
+        io_write(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32, 0xE700_0000u32)
+        assert (io_read(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32) & (1u32 << 23u32)) != 0u32
+        io_write(mut sys, mut ar, cpu, 32u32, 0x0410_0010u32, 0u32)
+        assert (io_read(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32) & (1u32 << 23u32)) == 0u32
+        // the word leaves, then the end: a pass does not visit what it schedules itself
+        run_events(mut sys, mut ar)
+        run_events(mut sys, mut ar)
+        assert (io_read(mut sys, mut ar, cpu, 32u32, 0x0400_01A4u32) & (1u32 << 31u32)) == 0u32
+        assert (sys.guest.irq.flags[cpu.to_u64()] & (1u32 << 19u32)) != 0u32
+        assert sys.guest.conductor.error == 0u32
+    }
+}
+
+/// A card DMA channel of either CPU, enabled before the word is ready and after it, moves the
+/// word from the data port to main RAM.
+fn dma_takes_the_word(mut ar: Arena) {
+    let rom: Vec<u8> = test_rom(0x4000u32)
+    for cpu in [ARM9, ARM7] {
+        for late in [false, true] {
+            let sys: Sys = Sys.new()
+            start_cart(mut sys, mut ar, rom.view_of(), cpu)
+            for i in 0u64..4u64 { ar.b[MAIN_RAM + 0x100u64 + i] = 0u8 }
+            let channel: u32 = if cpu == ARM9 { 0u32 } else { 4u32 }
+            // start mode: ARM9 bits 27-29, ARM7 bits 28-29; 32-bit words, source fixed, one word
+            let mode: u32 = if cpu == ARM9 { 5u32 << 27u32 } else { 2u32 << 28u32 }
+            let control: u32 = 0x8000_0000u32 | 0x0400_0000u32 | 0x0100_0000u32 | mode | 1u32
+            if late {
+                read_chip_id(mut sys, mut ar, cpu)
+                run_events(mut sys, mut ar)
+            }
+            io_write(mut sys, mut ar, cpu, 32u32, 0x0400_00B0u32, 0x0410_0010u32)
+            io_write(mut sys, mut ar, cpu, 32u32, 0x0400_00B4u32, 0x0200_0100u32)
+            io_write(mut sys, mut ar, cpu, 32u32, 0x0400_00B8u32, control)
+            if !late {
+                read_chip_id(mut sys, mut ar, cpu)
+                run_events(mut sys, mut ar)
+            }
+            assert sys.guest.dma.channel[channel.to_u64()].running != 0u32
+            let line: u64 = cpu.to_u64()
+            sys.guest.lines[line].target = sys.guest.lines[line].ts + 1000u64
+            dma_run(mut sys, mut ar, channel)
+            assert std.bytes.load_u32_le(ar.b, MAIN_RAM + 0x100u64) == TEST_CHIP_ID
+            assert sys.guest.conductor.error == 0u32
+        }
+    }
+}
+
+/// EXMEMCNT bit 11 of the ARM9 gives the slot to the ARM7 and back. The card is in reset while
+/// the new owner has not released it.
+fn exmemcnt_moves_the_slot(mut ar: Arena) {
+    let rom: Vec<u8> = test_rom(0x4000u32)
+    let sys: Sys = Sys.new()
+    start_cart(mut sys, mut ar, rom.view_of(), ARM9)
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0204u32, 0x0800u32)
+    assert sys.guest.cart.reset_state
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0204u32, 0u32)
+    assert !sys.guest.cart.reset_state
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_01A0u32, 0xC000u32)
+    io_write(mut sys, mut ar, ARM7, 32u32, 0x0400_01A4u32, 1u32 << 29u32)
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0204u32, 0x0800u32)
+    assert sys.guest.cart.cpu_select == 1u8
+    read_chip_id(mut sys, mut ar, ARM7)
+    run_events(mut sys, mut ar)
+    assert io_read(mut sys, mut ar, ARM7, 32u32, 0x0410_0010u32) == TEST_CHIP_ID
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0204u32, 0u32)
+    assert sys.guest.cart.cpu_select == 0u8
+}
+
+/// A read of the empty GBA slot through either CPU's bus. EXMEMCNT bit 7 gives the slot to one
+/// CPU, whose timing bits set the open bus value; the other reads 0. Writes go nowhere.
+fn gba_slot_on_both_buses(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    // the ARM9 owns it, access time 0: address over 0xFE08
+    for (width, at, want) in [(8u32, 0x0800_0003u32, 0xFEu32), (16u32, 0x0800_2468u32, 0xFE3Cu32),
+                              (32u32, 0x09FF_FFFCu32, 0xFFFF_FFFEu32), (32u32, 0x0AFF_FFFCu32, 0xFFFF_FFFFu32),
+                              (16u32, 0x0A00_0000u32, 0xFFFFu32)] {
+        io_write(mut sys, mut ar, ARM9, width, at, 0x1234_5678u32)
+        assert io_read(mut sys, mut ar, ARM9, width, at) == want
+        assert io_read(mut sys, mut ar, ARM7, width, at) == 0u32
+    }
+    assert io_read(mut sys, mut ar, ARM9, 16u32, 0x0800_0002u32) == 0xFE09u32
+    // bits 2-3 of the owner's EXMEMCNT: no lines decay, then the ARM7 owns it
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0204u32, 0x0004u32)
+    assert io_read(mut sys, mut ar, ARM9, 16u32, 0x0800_0002u32) == 0x0001u32
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0204u32, 0x0080u32)
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0204u32, 0x000Cu32)
+    assert io_read(mut sys, mut ar, ARM7, 16u32, 0x0800_0002u32) == 0xFFFFu32
+    assert io_read(mut sys, mut ar, ARM9, 16u32, 0x0800_0002u32) == 0u32
+    // past the slot nothing is mapped
+    assert io_read(mut sys, mut ar, ARM7, 32u32, 0x0B00_0000u32) == 0u32
+    assert sys.guest.conductor.error == 0u32
+}
+
+/// A console that holds a cartridge in use, as a loaded state leaves it, with no ROM.
+fn without_rom(mut sys: Sys) {
+    sys.guest.cart.cart_type = CART_RETAIL
+    sys.guest.cart.cart_active = true
+    sys.guest.cart.sram_length = 0x2000u32
+}
+
+/// Every way into an absent cartridge stops the run.
+fn a_missing_rom_stops_the_run(mut ar: Arena) {
+    for way in 0u32..5u32 {
+        let sys: Sys = Sys.new()
+        without_rom(mut sys)
+        if way == 0u32 {            // a command
+            io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_01A0u32, 0x8000u32)
+            read_chip_id(mut sys, mut ar, ARM9)
+        } else if way == 1u32 {     // the next word of a transfer
+            sys.guest.cart.interface[0u64].rom_transfer_len = 4u32
+            schedule_event(mut sys, EVENT_CART_ROM_TRANSFER9, false, 10u32, 0u32, 0u32)
+            run_events(mut sys, mut ar)
+        } else if way == 2u32 {     // a byte to the save memory
+            io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_01A0u32, 0xA000u32)
+            io_write(mut sys, mut ar, ARM9, 8u32, 0x0400_01A2u32, 0x05u32)
+        } else if way == 3u32 {     // the end of a write to the save memory
+            sys.guest.cart.interface[0u64].spi_cnt = 0xA040u16
+            sys.guest.cart.interface[0u64].spi_selected = true
+            sys.guest.cart.sram_status = 2u8
+            sys.guest.cart.sram_save_len = 1u32
+            io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_01A0u32, 0u32)
+            assert sys.host.cart.saved.len() == 0u64
+        } else {                    // the end of its reset
+            sys.guest.cart.reset_state = true
+            io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_01A4u32, 0x2000_0000u32)
+        }
+        assert sys.guest.conductor.error == ERROR_NO_CART
+    }
+}
+
+/// The calls between the slot and the console, as a recording holds them.
+fn calls_are_recorded(mut ar: Arena) {
+    let rom: Vec<u8> = test_rom(0x4000u32)
+    let records: Vec<Expect> = Vec.new()
+    // EXMEMCNT moves the slot, from the memory control
+    records.push(Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_MEMCTL, a: 0x0400_0204u32, b: 16u32, d: 0x0800u32 })
+    records.push(Expect { kind: K_CART_SELECT, from: TAG_MEMCTL, to: TAG_CART, depth: 1u32, a: 1u32 })
+    // a ROM transfer event of the ARM7: a word, the request to its DMA, no second word
+    records.push(Expect { kind: K_PASS, from: TAG_SCHED, to: TAG_SCHED, a: 128u32, c: 100u32 })
+    records.push(Expect { kind: K_FIRE, from: TAG_SCHED, to: TAG_CART, a: 7u32 })
+    records.push(Expect { kind: K_CART_DMA, from: TAG_CART, to: TAG_CART, depth: 1u32, a: 1u32 })
+    records.push(Expect { kind: K_DMA_CHECK, from: TAG_CART, to: TAG_DMA, depth: 2u32, a: 1u32, b: 0x12u32 })
+    let sys: Sys = expecting(records.view_of())
+    sys.host.stream.on = false
+    start_cart(mut sys, mut ar, rom.view_of(), ARM9)
+    sys.guest.cart.interface[1u64].rom_cnt = sys.guest.cart.interface[0u64].rom_cnt
+    sys.guest.cart.interface[1u64].rom_transfer_len = 4u32
+    sys.guest.events.list[EVENT_CART_ROM_TRANSFER7.to_u64()] = Event { time: 50u64 }
+    sys.guest.events.mask = 1u32 << EVENT_CART_ROM_TRANSFER7
+    sys.host.stream.on = true
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0204u32, 0x0800u32)
+    run_system(mut sys, mut ar, 100u64)
+    assert made_all(sys, records.len())
+}
+
+/// Every value of the slot and the card that a load refuses, one at a time, with a cartridge
+/// in the slot. The largest value it takes, and the reference's own values, load.
+fn states_are_refused(mut ar: Arena) {
+    let rom: Vec<u8> = test_rom(0x4000u32)
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    start_cart(mut sys, mut ar, rom.view_of(), ARM9)
+    sys.guest.cart.cmd_enc_mode = 2u32
+    sys.guest.cart.data_enc_mode = 2u32
+    sys.guest.cart.sram_status = 0x0Eu8
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+
+    sys.guest.cart.logical_num = 1u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": LogicalNum = 1 is out of range (limit 0)")
+    sys.guest.cart.logical_num = 0u8
+    for power in [0u8, 1u8, 3u8] {
+        sys.guest.cart.power_state = power
+        assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": PowerState = $power is not 2, which a DS always has")
+    }
+    sys.guest.cart.power_state = 2u8
+    sys.guest.cart.cmd_enc_mode = 3u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CmdEncMode = 3 is out of range (limit 2)")
+    sys.guest.cart.cmd_enc_mode = 2u32
+    for mode in [1u32, 3u32] {
+        sys.guest.cart.data_enc_mode = mode
+        assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": DataEncMode = $mode is not 0 or 2")
+    }
+    sys.guest.cart.data_enc_mode = 2u32
+    sys.guest.cart.dsi_mode = true
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": DSiMode is set, which a DS cartridge does not have")
+    sys.guest.cart.dsi_mode = false
+    sys.guest.cart.spi_selected = true
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": the card's SPISelected is set, which a retail cartridge does not do")
+    sys.guest.cart.spi_selected = false
+    for bad in [0x01u8, 0x10u8] {
+        sys.guest.cart.sram_status = bad
+        assert refusal(mut c9, mut c7, mut sys, mut ar).contains(": SRAMStatus = ")
+    }
+    sys.guest.cart.sram_status = 0u8
+    sys.guest.cart.cpu_select = 2u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CPUSelect = 2 is out of range (limit 1)")
+    sys.guest.cart.cpu_select = 0u8
+    for n in 0u64..2u64 {
+        sys.guest.cart.interface[n].rom_data_pos_cpu = 2u32
+        assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": ROMDataPosCPU = 2 is out of range (limit 1)")
+        sys.guest.cart.interface[n].rom_data_pos_cpu = 1u32
+        sys.guest.cart.interface[n].rom_data_pos_cart = 2u32
+        assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": ROMDataPosCart = 2 is out of range (limit 1)")
+        sys.guest.cart.interface[n].rom_data_pos_cart = 1u32
+    }
+    sys.guest.cart.cart_type = 0x102u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": cartridge type 0x102 is not supported")
+    sys.guest.cart.cart_type = CART_RETAIL
+    // with no cartridge to compare with, a save length is held to the room there is
+    let empty: Sys = Sys.new()
+    empty.guest.cart.cart_type = CART_RETAIL
+    empty.guest.cart.sram_length = SRAM_LEN.to_u32() + 1u32
+    assert refusal(mut c9, mut c7, mut empty, mut ar).ends_with(": SRAMLength = 1048577 is out of range (limit 1048576)")
+
+    // the SPI transfer events have one handler; the ROM transfer events have three
+    for (event, func, limit) in [(EVENT_CART_SPI_TRANSFER9, 1u32, 0u32), (EVENT_CART_SPI_TRANSFER7, 2u32, 0u32),
+                                 (EVENT_CART_ROM_TRANSFER9, 3u32, 2u32), (EVENT_CART_ROM_TRANSFER7, 3u32, 2u32)] {
+        sys.guest.events.list[event.to_u64()].func = func
+        assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": FuncID = $func is out of range (limit $limit)")
+        sys.guest.events.list[event.to_u64()].func = 0u32
+    }
+
+    // a state of another cartridge: no cartridge, another type, another ROM, another save size
+    sys.guest.cart.cart_type = CART_NONE
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": the state holds no cartridge, and one is in the slot")
+    sys.guest.cart.cart_type = CART_HOMEBREW
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    sys.guest.cart.cart_type = CART_RETAIL
+    let homebrew: str = load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar)
+    assert homebrew.ends_with(": the state's cartridge type is 0x201, the inserted cartridge's is 0x101")
+    let checksum: u32 = sys.guest.cart.cart_checksum
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    sys.guest.cart.cart_checksum = checksum ^ 1u32
+    let other: str = load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar)
+    assert other.contains(": the state was made with another ROM")
+    sys.guest.cart.cart_checksum = checksum
+    sys.guest.cart.sram_length = 0x1000u32
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    sys.guest.cart.sram_length = 0x2000u32
+    let short: str = load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar)
+    assert short.ends_with(": SRAMLength = 4096 is not the inserted cartridge's 8192")
+}
+
+/// A load leaves what a new console that inserted the ROM, booted it and loaded the state
+/// has: the KEY1 table of direct boot, and the whole save memory for the host to write.
+fn a_load_sets_up_the_cartridge(mut ar: Arena) {
+    // a secure area, an ARM9 program past it, and no ROM at all
+    for arm9 in [0x4000u32, 0x8000u32, 0u32] {
+        let rom: Vec<u8> = test_rom(if arm9 == 0u32 { 0x4000u32 } else { arm9 })
+        let sys: Sys = Sys.new()
+        let c9: Cpu = Cpu {}
+        let c7: Cpu = Cpu { num: ARM7 }
+        for i in 0u64..BIOS7_LEN { ar.b[BIOS7 + i] = 0u8 }
+        if arm9 != 0u32 {
+            start_cart(mut sys, mut ar, rom.view_of(), ARM9)
+        } else {
+            without_rom(mut sys)
+        }
+        sys.guest.cart.key1_buf[5u64] = 7u32
+        let checksum: u32 = 0x1234_5678u32
+        if arm9 == 0u32 { sys.guest.cart.cart_checksum = checksum }
+        let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+        if arm9 == 0u32 { sys.guest.cart.cart_checksum = 0u32 }
+        sys.host.cart.saved.clear()
+        assert load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
+        let after: [u32; 1042] = sys.guest.cart.key1_buf
+        // direct boot decrypts the secure area and leaves the level 3 table; with a free BIOS
+        // the two levels differ as well
+        let want: Sys = Sys.new()
+        if arm9 == 0x4000u32 {
+            let code: u32 = signed_game_code(std.bytes.load_u32_le(rom.view_of(), 0x0Cu64))
+            key1_init(mut want, ar, code, 2u32)
+            let level2: u32 = want.guest.cart.key1_buf[5u64]
+            key1_init(mut want, ar, code, 3u32)
+            assert want.guest.cart.key1_buf[5u64] != level2
+        }
+        for i in 0u64..1042u64 { assert after[i] == want.guest.cart.key1_buf[i] }
+        assert sys.host.cart.saved.len() == 1u64
+        assert sys.host.cart.saved[0u64].at == 0u32 && sys.host.cart.saved[0u64].len == 0x2000u32
+        assert sys.guest.cart.cart_active
+        if arm9 == 0u32 { assert sys.guest.cart.cart_checksum == checksum }
+    }
+}
+
+/// An empty slot is not active after a load, whatever the file says.
+fn an_empty_slot_loads_inactive(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    sys.guest.cart.cart_active = true
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    assert load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
+    assert !sys.guest.cart.cart_active
+}
+
+/// A restored snapshot reads the save memory as it was, and lists all of it for the host.
+fn a_snapshot_lists_the_save(mut ar: Arena) {
+    let rom: Vec<u8> = test_rom(0x4000u32)
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    start_cart(mut sys, mut ar, rom.view_of(), ARM9)
+    ar.b[SRAM + 100u64] = 1u8
+    let s: Vec<Snapshot> = one_snapshot()
+    take_snapshot(mut s[0u64], c9, c7, sys, ar)
+    ar.b[SRAM + 100u64] = 2u8
+    // what the host has not taken yet is part of the whole
+    sys.host.cart.saved.clear()
+    sys.host.cart.saved.push(SaveRange { at: 100u32, len: 1u32 })
+    restore_snapshot(s[0u64], mut c9, mut c7, mut sys, mut ar)
+    assert ar.b[SRAM + 100u64] == 1u8
+    assert sys.host.cart.saved.len() == 1u64
+    assert sys.host.cart.saved[0u64].at == 0u32 && sys.host.cart.saved[0u64].len == 0x2000u32
+}
+
+@c_fn("core_cart_test")
+fn cart_entry(mut ar: Arena) -> u32 {
+    cart_registers_take_each_width(mut ar)
+    events_reach_the_slot(mut ar)
+    dma_takes_the_word(mut ar)
+    exmemcnt_moves_the_slot(mut ar)
+    gba_slot_on_both_buses(mut ar)
+    a_missing_rom_stops_the_run(mut ar)
+    calls_are_recorded(mut ar)
+    states_are_refused(mut ar)
+    a_load_sets_up_the_cartridge(mut ar)
+    an_empty_slot_loads_inactive(mut ar)
+    a_snapshot_lists_the_save(mut ar)
+    1u32
+}
+
+test "the cartridge slots in the console" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, Os, CartEntry, Call } {
+            with_arena(CartEntry.enter())
+        }
+    }
+}

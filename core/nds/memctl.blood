@@ -96,7 +96,7 @@ fn set_exmemcnt9(mut sys: Sys, mut ar: Arena, val: u32) {
     sys.guest.exmemcnt0 = new
     sys.guest.exmemcnt1 = (new & 0xFF80u32) | (sys.guest.exmemcnt1 & 0x7Fu32)
     if ((old ^ new) & 0xFFu32) != 0u32 { set_gba_timings(mut sys, mut ar) }
-    if ((old ^ new) & 0x800u32) != 0u32 { cart_select(mut sys, mut ar, (new >> 11u32) & 1u32) }
+    if ((old ^ new) & 0x800u32) != 0u32 { cart_select(mut sys, (new >> 11u32) & 1u32) }
 }
 
 fn set_exmemcnt7(mut sys: Sys, mut ar: Arena, val: u32) {

@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDSCart.cpp, NDSCart/CartCommon.cpp). Copyright 2016-2026 melonDS team.
+
+/// The ROM image and insertion. The image is the host's mapping of the file: the core only
+/// reads it. The one change the reference makes in its own copy, the re-encrypted secure
+/// area, is kept in `CartHost.secure`.
+namespace nds;
+
+const SECURE_LEN: u32 = 0x800
+/// The word a decrypted secure area is filled with where its mark was.
+const SECURE_DECRYPTED: u32 = 0xE7FF_DEFF
+
+pub enum CartError {
+    /// The file is under 4 KiB or over 512 MiB.
+    Size { len: u64 },
+    /// The header places the ARM9 or ARM7 program outside the image or below 0x200.
+    Header,
+    /// The ROM needs a cartridge of this kind, which is not emulated.
+    Unsupported { kind: str },
+}
+
+/// Why a ROM is refused, for a message that names the file first.
+pub fn cart_error_text(e: CartError) -> str {
+    match e {
+        CartError.Size { len } => "a ROM is 4 KiB to 512 MiB, not $len bytes",
+        CartError.Header => "the header places the ARM9 or ARM7 program outside the ROM",
+        CartError.Unsupported { kind } => "needs a cartridge that is not emulated: $kind",
+    }
+}
+
+/// Puts the cartridge of `rom` in the slot, with `save` as the contents of its save file, which
+/// may be empty. `rom` stays mapped while the cartridge is in. A refused ROM leaves the slot as
+/// it was. A cartridge already in the slot is ejected first, which raises its interrupt on both
+/// CPUs and drops `saved`, so the host writes those ranges before. The console has been reset
+/// and the ARM7 BIOS is in the arena: KEY1 reads it.
+pub fn cart_insert(mut sys: Sys, mut ar: Arena, rom: [u8], save: [u8]) -> Option<CartError> {
+    let len: u64 = rom.len()
+    if len < 0x1000u64 || len > 0x2000_0000u64 { return Option.Some(CartError.Size { len }) }
+    let padded: u64 = 0x1000u64
+    while padded < len { padded <<= 1u64 }
+
+    let arm9: u32 = std.bytes.load_u32_le(rom, 0x20u64)
+    let arm9_len: u32 = std.bytes.load_u32_le(rom, 0x2Cu64)
+    let arm7: u32 = std.bytes.load_u32_le(rom, 0x30u64)
+    let arm7_len: u32 = std.bytes.load_u32_le(rom, 0x3Cu64)
+    // the reference adds in 32 bits, takes a sum that wraps and crashes later
+    if arm9 < 0x200u32 || arm9.to_u64() + arm9_len.to_u64() > padded { return Option.Some(CartError.Header) }
+    if arm7 < 0x200u32 || arm7.to_u64() + arm7_len.to_u64() > padded { return Option.Some(CartError.Header) }
+
+    let code: u32 = signed_game_code(std.bytes.load_u32_le(rom, 0x0Cu64))
+    let save_type: u8 = rom_save_type(code).to_u8()
+    if unsupported_kind(rom, code, arm9, save_type) is .Some(kind) {
+        return Option.Some(CartError.Unsupported { kind })
+    }
+
+    if sys.host.cart.chip_id != 0u32 {
+        set_irq(mut sys, mut ar, 0u32, IRQ_CART_IREQ_MC)
+        set_irq(mut sys, mut ar, 1u32, IRQ_CART_IREQ_MC)
+    }
+
+    let size: u32 = padded.to_u32()
+    let chip_id: u32 = 0xC2u32 | (if size >= 0x10_0000u32 && size <= 0x800_0000u32 {
+        ((size >> 20u32) - 1u32) << 8u32
+    } else {
+        (0x100u32 - (size >> 28u32)) << 8u32
+    })
+    sys.host.cart.rom = Option.Some(rom)
+    sys.host.cart.secure_at = 0u32
+    sys.host.cart.rom_mask = size - 1u32
+    sys.host.cart.chip_id = chip_id
+    sys.host.cart.save_type = if save_type == 0u8 { 0u32 }
+        else if save_type == 1u8 { SAVE_EEPROM_TINY }
+        else if save_type <= 4u8 { SAVE_EEPROM }
+        else { SAVE_FLASH }
+    sys.host.cart.saved.clear()
+    cart_save_insert(mut sys, mut ar, save, save_length(save_type))
+
+    sys.guest.cart.cart_type = CART_RETAIL
+    cart_image_reset(mut sys)
+    cart_update_state(mut sys)
+    if arm9 >= 0x4000u32 && arm9 < 0x8000u32 { encrypt_secure_area(mut sys, ar, code, arm9) }
+
+    let crc: u32 = cart_crc(sys, 0u32, 0u32, 0x40u32)
+    let crc9: u32 = cart_crc(sys, crc, arm9, arm9_len)
+    sys.guest.cart.cart_checksum = cart_crc(sys, crc9, arm7, arm7_len)
+    Option.None
+}
+
+/// melonDS `GameCodeAsU32`: it holds the header's code bytes as signed characters, so a byte
+/// of 0x80 or more sets every bit above it. Command 0x3C takes the word as it is.
+fn signed_game_code(word: u32) -> u32 {
+    let code: u32 = word
+    for at in [0u32, 8u32, 16u32] {
+        if (word & (0x80u32 << at)) != 0u32 { code |= 0xFFFF_FF00u32 << at }
+    }
+    code
+}
+
+/// The reference's choice of cartridge type, for the types that are not emulated.
+fn unsupported_kind(rom: [u8], code: u32, arm9: u32, save_type: u8) -> Option<str> {
+    // "####"
+    if arm9 < 0x4000u32 || code == 0x2323_2323u32 { return Option.Some("homebrew") }
+    if code == 0x414D_5341u32 && r4_title(rom) { return Option.Some("R4 flash card") }
+    if save_type >= 8u8 { return Option.Some("NAND save") }
+    if (code & 0xFFu32) == 0x49u32 { return Option.Some("infrared") }
+    if (code & 0xFF_FFFFu32) == 0x50_5A55u32 { return Option.Some("Bluetooth") }
+    // with no region the DSi flag is a bad dump, which runs as a DS cartridge
+    if (rom[0x12u64] & 2u8) != 0u8 && std.bytes.load_u32_le(rom, 0x1B0u64) != 0u32 {
+        return Option.Some("DSi")
+    }
+    Option.None
+}
+
+/// An empty title followed by "SD/TF-NDS".
+fn r4_title(rom: [u8]) -> bool {
+    if rom[0u64] != 0u8 { return false }
+    let name: [u8; 9] = b"SD/TF-NDS"
+    for i in 0u64..9u64 {
+        if rom[1u64 + i] != name[i] { return false }
+    }
+    true
+}
+
+fn save_length(save_type: u8) -> u32 {
+    let lengths: [u32; 8] = [0u32, 512u32, 0x2000u32, 0x1_0000u32, 0x2_0000u32, 0x4_0000u32, 0x8_0000u32, 0x10_0000u32]
+    if save_type < 8u8 { lengths[save_type.to_u64()] } else { 0u32 }
+}
+
+/// The KEY1 table of a new console that inserted the cartridge and booted it directly, which
+/// is what a savestate is loaded into: no savestate holds it. Direct boot decrypts the secure
+/// area of a ROM whose ARM9 program starts at 0x4000..0x7FFF and leaves the level 3 table;
+/// any other ROM leaves the table zero.
+pub fn cart_boot_key1(mut sys: Sys, ar: Arena) {
+    let arm9: u32 = cart_rom_word(sys, 0x20u32)
+    if arm9 >= 0x4000u32 && arm9 < 0x8000u32 {
+        key1_init(mut sys, ar, signed_game_code(cart_rom_word(sys, 0x0Cu32)), 3u32)
+    }
+}
+
+/// A secure area that the file has decrypted is encrypted again, as the card holds it.
+fn encrypt_secure_area(mut sys: Sys, ar: Arena, code: u32, arm9: u32) {
+    if cart_rom_word(sys, arm9) != SECURE_DECRYPTED || cart_rom_word(sys, arm9 + 0x10u32) == SECURE_DECRYPTED {
+        return
+    }
+    for i in 0u32..SECURE_LEN { sys.host.cart.secure[i.to_u64()] = cart_rom_byte(sys, arm9 + i).to_u8() }
+    let mark: [u8; 8] = b"encryObj"
+    for i in 0u64..8u64 { sys.host.cart.secure[i] = mark[i] }
+    key1_init(mut sys, ar, code, 3u32)
+    for i in 0u64..256u64 { encrypt_block(mut sys, i * 8u64) }
+    key1_init(mut sys, ar, code, 2u32)
+    encrypt_block(mut sys, 0u64)
+    sys.host.cart.secure_at = arm9
+}
+
+fn encrypt_block(mut sys: Sys, at: u64) {
+    let (low, high) = key1_encrypt(sys.guest.cart.key1_buf,
+                                   std.bytes.load_u32_le(sys.host.cart.secure, at),
+                                   std.bytes.load_u32_le(sys.host.cart.secure, at + 4u64))
+    std.bytes.store_u32_le_slice(mut sys.host.cart.secure, at, low)
+    std.bytes.store_u32_le_slice(mut sys.host.cart.secure, at + 4u64, high)
+}
+
+/// The 2 KiB of the secure area as direct boot loads them, decrypted, for a ROM whose ARM9
+/// program starts at 0x4000..0x7FFF. An area that does not decrypt is filled with
+/// 0xE7FFDEFF. `out` holds 0x800 bytes.
+pub fn cart_secure_area(mut sys: Sys, ar: Arena, mut out: [u8]) {
+    let code: u32 = signed_game_code(cart_rom_word(sys, 0x0Cu32))
+    let arm9: u32 = cart_rom_word(sys, 0x20u32)
+    for i in 0u32..SECURE_LEN { out[i.to_u64()] = cart_rom_byte(sys, arm9 + i).to_u8() }
+    key1_init(mut sys, ar, code, 2u32)
+    decrypt_block(sys, mut out, 0u64)
+    key1_init(mut sys, ar, code, 3u32)
+    for i in 0u64..256u64 { decrypt_block(sys, mut out, i * 8u64) }
+
+    let mark: [u8; 8] = b"encryObj"
+    let decrypted: bool = true
+    for i in 0u64..8u64 {
+        if out[i] != mark[i] { decrypted = false }
+    }
+    let fill: u64 = if decrypted { 8u64 } else { out.len() }
+    for i in 0u64..fill / 4u64 { std.bytes.store_u32_le_slice(mut out, i * 4u64, SECURE_DECRYPTED) }
+}
+
+fn decrypt_block(sys: Sys, mut data: [u8], at: u64) {
+    let (low, high) = key1_decrypt(sys.guest.cart.key1_buf,
+                                   std.bytes.load_u32_le(data, at),
+                                   std.bytes.load_u32_le(data, at + 4u64))
+    std.bytes.store_u32_le_slice(mut data, at, low)
+    std.bytes.store_u32_le_slice(mut data, at + 4u64, high)
+}
+
+/// The id the cartridge answers with, which direct boot also stores in main RAM.
+pub fn cart_chip_id(sys: Sys) -> u32 { sys.host.cart.chip_id }
+
+/// Blood 0.0.23 cannot lower `len` on a view bound out of an `Option`.
+fn view_len(data: [u8]) -> u64 { data.len() }
+
+/// A byte of the image as the cartridge returns it. Past the file it is zero.
+fn cart_rom_byte(sys: Sys, at: u32) -> u32 {
+    let into: u32 = at.wrapping_sub(sys.host.cart.secure_at)
+    if sys.host.cart.secure_at != 0u32 && into < SECURE_LEN { return sys.host.cart.secure[into.to_u64()].to_u32() }
+    if sys.host.cart.rom is .Some(rom) { return image_byte(rom, at.to_u64()) }
+    0u32
+}
+
+/// A little-endian word of the image at any address.
+fn cart_rom_word(sys: Sys, at: u32) -> u32 {
+    let into: u32 = at.wrapping_sub(sys.host.cart.secure_at)
+    let patched: bool = sys.host.cart.secure_at != 0u32 && (into < SECURE_LEN || into >= 0xFFFF_FFFDu32)
+    if !patched {
+        if sys.host.cart.rom is .Some(rom) {
+            if at.to_u64() + 4u64 <= view_len(rom) { return image_word(rom, at.to_u64()) }
+        }
+    }
+    cart_rom_byte(sys, at)
+        | (cart_rom_byte(sys, at.wrapping_add(1u32)) << 8u32)
+        | (cart_rom_byte(sys, at.wrapping_add(2u32)) << 16u32)
+        | (cart_rom_byte(sys, at.wrapping_add(3u32)) << 24u32)
+}
+
+fn image_byte(rom: [u8], at: u64) -> u32 { if at < rom.len() { rom[at].to_u32() } else { 0u32 } }
+
+fn image_word(rom: [u8], at: u64) -> u32 { std.bytes.load_u32_le(rom, at) }
+
+/// CRC-32 of `len` bytes of the image at `at`, continuing `crc`.
+fn cart_crc(sys: Sys, crc: u32, at: u32, len: u32) -> u32 {
+    let sum: u32 = crc
+    let chunk: [u8; 4096] = [0u8; 4096]
+    let done: u64 = 0u64
+    while done < len.to_u64() {
+        let left: u64 = len.to_u64() - done
+        let n: u64 = if left < 4096u64 { left } else { 4096u64 }
+        for i in 0u64..n { chunk[i] = cart_rom_byte(sys, at.wrapping_add((done + i).to_u32())).to_u8() }
+        sum = std.hash.crc32_from(sum, chunk[0u64..n])
+        done += n
+    }
+    sum
+}

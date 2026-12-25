@@ -92,6 +92,7 @@ pub const TAG_OTHER: u32 = 21
 /// The parts that are in the core: a call into one runs.
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
     | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
+    | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -461,6 +462,12 @@ pub fn record_dma_stall(mut sys: Sys, id: u32, executing: bool) {
 }
 
 @inline(never)
+pub fn record_cart_dma(mut sys: Sys, num: u32) { enter_call(mut sys, K_CART_DMA, TAG_CART, num, 0u32) }
+
+@inline(never)
+pub fn record_cart_select(mut sys: Sys, num: u32) { enter_call(mut sys, K_CART_SELECT, TAG_CART, num, 0u32) }
+
+@inline(never)
 pub fn record_dma_check(mut sys: Sys, num: u32, mode: u32) { enter_call(mut sys, K_DMA_CHECK, TAG_DMA, num, mode) }
 
 @inline(never)
@@ -642,6 +649,8 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_SLEEP => enter_sleep(mut sys),
         K_TIMERS => run_timers(mut sys, mut ar, r.a),
         K_DMA_CHECK => check_dmas(mut sys, r.a, r.b),
+        K_CART_DMA => cart_check_dma(mut sys, r.a),
+        K_CART_SELECT => cart_select(mut sys, r.a),
         K_DMA_STOP_MODE => stop_dmas(mut sys, r.a, r.b),
         K_DMA_IN_MODE => { let _ = dmas_in_mode(mut sys, r.a, r.b) },
         K_DMA_RUN => dma_run(mut sys, mut ar, r.a),
@@ -736,11 +745,6 @@ pub fn gx_check_dma(mut sys: Sys, mut ar: Arena) {
     let _: u32 = answered(mut sys, mut ar, K_GX_CHECK_DMA, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
 }
 
-/// `NDSCartSlot::CheckDMA`: starts CPU `num`'s card channels when the card has a word.
-pub fn cart_check_dma(mut sys: Sys, mut ar: Arena, num: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_CART_DMA, TAG_CART, num, 0u32, 0u32, 0u32, 0u32)
-}
-
 /// `GPU3D::Run`; the record holds the engine's own time.
 pub fn gx_run(mut sys: Sys, mut ar: Arena) {
     if !recording(sys) {
@@ -763,10 +767,6 @@ pub fn gx_check_irq(mut sys: Sys, mut ar: Arena) {
 
 pub fn wifi_power(mut sys: Sys, mut ar: Arena, val: u32) {
     let _: u32 = answered(mut sys, mut ar, K_WIFI_POWER, TAG_WIFI, val, 0u32, 0u32, 0u32, 0u32)
-}
-
-pub fn cart_select(mut sys: Sys, mut ar: Arena, num: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_CART_SELECT, TAG_CART, num, 0u32, 0u32, 0u32, 0u32)
 }
 
 pub fn gx_enable(mut sys: Sys, mut ar: Arena, geometry: u32, rendering: u32) {

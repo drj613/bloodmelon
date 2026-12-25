@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDSCart/CartCommon.cpp). Copyright 2016-2026 melonDS team.
+
+/// The cartridge's side of the ROM protocol: the unencrypted commands after reset, the KEY1
+/// commands of the handshake, and the data commands after it. KEY2 is the transfer
+/// hardware's on both ends, so bytes cross the slot in the clear.
+namespace nds;
+
+/// /RES: while it is low the cartridge is back at the start of the handshake and answers 0.
+fn cart_set_reset(mut sys: Sys, reset: bool) {
+    if reset == sys.guest.cart.reset_state { return }
+    sys.guest.cart.cmd_enc_mode = 0u32
+    sys.guest.cart.data_enc_mode = 0u32
+    sys.guest.cart.dsi_mode = false
+    sys.guest.cart.rom_cmd = [0u8; 8]
+    sys.guest.cart.rom_addr = 0u32
+    sys.guest.cart.reset_state = reset
+}
+
+/// The cartridge at console reset. The save memory keeps its contents.
+fn cart_image_reset(mut sys: Sys) {
+    sys.guest.cart.reset_state = false
+    cart_set_reset(mut sys, true)
+    sys.guest.cart.spi_selected = false
+    cart_save_reset(mut sys)
+}
+
+fn command_word(sys: Sys, cpu: u32, at: u64) -> u32 {
+    let n: u64 = cpu.to_u64()
+    (sys.guest.cart.interface[n].rom_command[at].to_u32() << 24u32)
+        | (sys.guest.cart.interface[n].rom_command[at + 1u64].to_u32() << 16u32)
+        | (sys.guest.cart.interface[n].rom_command[at + 2u64].to_u32() << 8u32)
+        | sys.guest.cart.interface[n].rom_command[at + 3u64].to_u32()
+}
+
+/// melonDS `ROMCommandStart`: the eight command bytes reach the cartridge.
+fn cart_command_start(mut sys: Sys, ar: Arena, cpu: u32) {
+    if sys.guest.cart.reset_state { return }
+    if cart_missing(mut sys) { return }
+    let n: u64 = cpu.to_u64()
+    let mode: u32 = sys.guest.cart.cmd_enc_mode
+    if mode == 1u32 {
+        key1_command(mut sys, command_word(sys, cpu, 4u64), command_word(sys, cpu, 0u64))
+        return
+    }
+    sys.guest.cart.rom_cmd = sys.guest.cart.interface[n].rom_command
+    let code: u8 = sys.guest.cart.rom_cmd[0u64]
+    let address: u32 = command_word(sys, cpu, 1u64)
+    if mode == 0u32 {
+        if code == 0x00u8 {
+            sys.guest.cart.rom_addr = address & 0xFFFu32
+        } else if code == 0x3Cu8 {
+            // 0x3D starts the DSi handshake, which a DS cartridge ignores
+            sys.guest.cart.cmd_enc_mode = 1u32
+            key1_init(mut sys, ar, cart_rom_word(sys, 0x0Cu32), 2u32)
+            sys.guest.cart.dsi_mode = false
+        }
+    } else if code == 0xB7u8 {
+        let at: u32 = address & sys.host.cart.rom_mask
+        // the header and the secure area are not readable this way
+        sys.guest.cart.rom_addr = if at < 0x8000u32 { 0x8000u32 + (at & 0x1FFu32) } else { at }
+    }
+}
+
+/// A command of the KEY1 handshake: its two words, high word of the command last.
+fn key1_command(mut sys: Sys, low: u32, high: u32) {
+    let (d0, d1) = key1_decrypt(sys.guest.cart.key1_buf, low, high)
+    for i in 0u64..4u64 {
+        let shift: u32 = 24u32 - i.to_u32() * 8u32
+        sys.guest.cart.rom_cmd[i] = (d1 >> shift).to_u8()
+        sys.guest.cart.rom_cmd[i + 4u64] = (d0 >> shift).to_u8()
+    }
+    let kind: u32 = sys.guest.cart.rom_cmd[0u64].to_u32() & 0xF0u32
+    if kind == 0x40u32 {
+        sys.guest.cart.data_enc_mode = 2u32
+    } else if kind == 0x20u32 {
+        sys.guest.cart.rom_addr = (sys.guest.cart.rom_cmd[2u64].to_u32() & 0xF0u32) << 8u32
+    } else if kind == 0xA0u32 {
+        sys.guest.cart.cmd_enc_mode = 2u32
+    }
+}
+
+/// melonDS `ROMCommandReceive`: the next word of the current command's answer.
+fn cart_command_receive(mut sys: Sys) -> u32 {
+    if sys.guest.cart.reset_state { return 0u32 }
+    if cart_missing(mut sys) { return 0u32 }
+    let mode: u32 = sys.guest.cart.cmd_enc_mode
+    let code: u32 = sys.guest.cart.rom_cmd[0u64].to_u32()
+    if mode == 0u32 {
+        if code == 0x9Fu32 { return 0xFFFF_FFFFu32 }
+        if code == 0x00u32 { return cart_next_word(mut sys) }
+        if code == 0x90u32 { return sys.host.cart.chip_id }
+    } else if mode == 1u32 {
+        if (code & 0xF0u32) == 0x10u32 { return sys.host.cart.chip_id }
+        if (code & 0xF0u32) == 0x20u32 { return cart_next_word(mut sys) }
+    } else if mode == 2u32 {
+        if code == 0xB7u32 { return cart_next_word(mut sys) }
+        if code == 0xB8u32 { return sys.host.cart.chip_id }
+    }
+    0u32
+}
+
+/// melonDS `ROMRead32`: the address wraps within its 4 KiB page.
+fn cart_next_word(mut sys: Sys) -> u32 {
+    let at: u32 = sys.guest.cart.rom_addr
+    let page: u32 = at & sys.host.cart.rom_mask & ~0xFFFu32
+    let low: u32 = at & 0xFFFu32
+    sys.guest.cart.rom_addr = page | ((low + 4u32) & 0xFFFu32)
+    if (low & 3u32) == 0u32 { return cart_rom_word(sys, page | low) }
+    let value: u32 = 0u32
+    for i in 0u32..4u32 {
+        value |= cart_rom_byte(sys, page | ((low + i) & 0xFFFu32)) << (i * 8u32)
+    }
+    value
+}

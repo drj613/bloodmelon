@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDSCart/CartRetail.cpp). Copyright 2016-2026 melonDS team.
+
+/// The save memory of a retail cartridge behind AUXSPIDATA: EEPROM of 512 bytes with a
+/// 9-bit address, EEPROM with a 2 or 3 byte address, and flash. The bytes are in the arena
+/// at `SRAM`. The core never writes a file: it lists what the guest wrote in
+/// `CartHost.saved`, with the ranges the reference hands to its frontend.
+namespace nds;
+
+const SAVE_EEPROM_TINY: u32 = 1
+const SAVE_EEPROM: u32 = 2
+const SAVE_FLASH: u32 = 3
+
+const STATUS_WRITE_ENABLED: u8 = 2
+
+fn cart_save_reset(mut sys: Sys) {
+    sys.guest.cart.sram_pos = 0u32
+    sys.guest.cart.sram_cmd = 0u8
+    sys.guest.cart.sram_addr = 0u32
+    sys.guest.cart.sram_status = 0u8
+    sys.guest.cart.sram_save_addr = 0u32
+    sys.guest.cart.sram_save_len = 0u32
+}
+
+/// The save memory at insertion: the host's file, cut or padded with 0xFF to the chip's size.
+fn cart_save_insert(mut sys: Sys, mut ar: Arena, file: [u8], length: u32) {
+    sys.guest.cart.sram_length = length
+    for i in 0u64..length.to_u64() {
+        ar.b[SRAM + i] = if i < file.len() { file[i] } else { 0xFFu8 }
+    }
+}
+
+/// The chip select line goes low: the next byte is a command.
+fn cart_spi_select(mut sys: Sys) {
+    if !cart_missing(mut sys) { sys.guest.cart.sram_pos = 0u32 }
+}
+
+/// The chip select line goes high: an enabled write ends, and its range is listed.
+fn cart_spi_release(mut sys: Sys) {
+    if cart_missing(mut sys) { return }
+    if (sys.guest.cart.sram_status & STATUS_WRITE_ENABLED) == 0u8 || sys.guest.cart.sram_save_len == 0u32 { return }
+    let mask: u32 = sys.guest.cart.sram_length.wrapping_sub(1u32)
+    // the reference masks the length too: a write of exactly the whole chip has length 0
+    sys.host.cart.saved.push(SaveRange {
+        at: sys.guest.cart.sram_save_addr & mask,
+        len: sys.guest.cart.sram_save_len & mask,
+    })
+    sys.guest.cart.sram_status &= ~STATUS_WRITE_ENABLED
+    sys.guest.cart.sram_save_addr = 0u32
+    sys.guest.cart.sram_save_len = 0u32
+}
+
+/// One byte to the chip and the byte it sends back.
+fn cart_spi_transfer(mut sys: Sys, mut ar: Arena, value: u8) -> u8 {
+    if cart_missing(mut sys) { return 0u8 }
+    let kind: u32 = sys.host.cart.save_type
+    if kind == 0u32 { return 0u8 }
+    let answer: u8 = 0xFFu8
+    if sys.guest.cart.sram_pos == 0u32 {
+        if value == 0x04u8 {          // write disable
+            sys.guest.cart.sram_status &= ~STATUS_WRITE_ENABLED
+            return 0u8
+        }
+        if value == 0x06u8 {          // write enable
+            sys.guest.cart.sram_status |= STATUS_WRITE_ENABLED
+            return 0u8
+        }
+        sys.guest.cart.sram_cmd = value
+        sys.guest.cart.sram_addr = 0u32
+    } else if kind == SAVE_EEPROM_TINY {
+        answer = eeprom_tiny(mut sys, mut ar, value)
+    } else if kind == SAVE_EEPROM {
+        answer = eeprom(mut sys, mut ar, value)
+    } else {
+        answer = flash(mut sys, mut ar, value)
+    }
+    sys.guest.cart.sram_pos = sys.guest.cart.sram_pos.wrapping_add(1u32)
+    answer
+}
+
+@inline
+fn save_byte(sys: Sys, ar: Arena, address: u32) -> u8 {
+    ar.b[SRAM + (address & sys.guest.cart.sram_length.wrapping_sub(1u32)).to_u64()]
+}
+
+/// The byte at the running address, which moves on.
+fn read_next(mut sys: Sys, ar: Arena) -> u8 {
+    let byte: u8 = save_byte(sys, ar, sys.guest.cart.sram_addr)
+    sys.guest.cart.sram_addr = sys.guest.cart.sram_addr.wrapping_add(1u32)
+    byte
+}
+
+/// Stores at the running address if writes are enabled; the address moves on either way.
+fn write_next(mut sys: Sys, mut ar: Arena, value: u8) {
+    if (sys.guest.cart.sram_status & STATUS_WRITE_ENABLED) != 0u8 {
+        let mask: u32 = sys.guest.cart.sram_length.wrapping_sub(1u32)
+        ar.b[SRAM + (sys.guest.cart.sram_addr & mask).to_u64()] = value
+        sys.guest.cart.sram_save_len = sys.guest.cart.sram_save_len.wrapping_add(1u32)
+    }
+    sys.guest.cart.sram_addr = sys.guest.cart.sram_addr.wrapping_add(1u32)
+}
+
+/// One more address byte, most significant first.
+fn shift_address(mut sys: Sys, value: u8) {
+    sys.guest.cart.sram_addr = (sys.guest.cart.sram_addr << 8u32) | value.to_u32()
+}
+
+/// An address byte of a write command: it also starts the range.
+fn shift_write_address(mut sys: Sys, value: u8) {
+    shift_address(mut sys, value)
+    sys.guest.cart.sram_save_addr = sys.guest.cart.sram_addr
+    sys.guest.cart.sram_save_len = 0u32
+}
+
+/// Command 0x01: the block protect bits. The reference stores them and protects nothing.
+fn write_status(mut sys: Sys, value: u8) -> u8 {
+    if sys.guest.cart.sram_pos == 1u32 {
+        sys.guest.cart.sram_status = value & 0x0Cu8
+    }
+    0u8
+}
+
+fn eeprom_tiny(mut sys: Sys, mut ar: Arena, value: u8) -> u8 {
+    let command: u8 = sys.guest.cart.sram_cmd
+    // commands 0x0A and 0x0B reach the upper half: the ninth address bit
+    let high: u32 = if command == 0x0Au8 || command == 0x0Bu8 { 0x100u32 } else { 0u32 }
+    if command == 0x01u8 { return write_status(mut sys, value) }
+    if command == 0x05u8 { return sys.guest.cart.sram_status | 0xF0u8 }
+    if command == 0x02u8 || command == 0x0Au8 {
+        if sys.guest.cart.sram_pos < 2u32 {
+            sys.guest.cart.sram_addr = value.to_u32()
+            sys.guest.cart.sram_save_addr = value.to_u32() + high
+            sys.guest.cart.sram_save_len = 0u32
+        } else {
+            if (sys.guest.cart.sram_status & STATUS_WRITE_ENABLED) != 0u8 {
+                ar.b[SRAM + (sys.guest.cart.sram_addr.wrapping_add(high) & 0x1FFu32).to_u64()] = value
+                sys.guest.cart.sram_save_len = sys.guest.cart.sram_save_len.wrapping_add(1u32)
+            }
+            sys.guest.cart.sram_addr = sys.guest.cart.sram_addr.wrapping_add(1u32)
+        }
+        return 0u8
+    }
+    if command == 0x03u8 || command == 0x0Bu8 {
+        if sys.guest.cart.sram_pos < 2u32 {
+            sys.guest.cart.sram_addr = value.to_u32()
+            return 0u8
+        }
+        let byte: u8 = ar.b[SRAM + (sys.guest.cart.sram_addr.wrapping_add(high) & 0x1FFu32).to_u64()]
+        sys.guest.cart.sram_addr = sys.guest.cart.sram_addr.wrapping_add(1u32)
+        return byte
+    }
+    0xFFu8          // 0x9F, the JEDEC id, and commands it does not have
+}
+
+fn eeprom(mut sys: Sys, mut ar: Arena, value: u8) -> u8 {
+    let command: u8 = sys.guest.cart.sram_cmd
+    let address_bytes: u32 = if sys.guest.cart.sram_length > 65536u32 { 3u32 } else { 2u32 }
+    let addressing: bool = sys.guest.cart.sram_pos <= address_bytes
+    if command == 0x01u8 { return write_status(mut sys, value) }
+    if command == 0x05u8 { return sys.guest.cart.sram_status }
+    if command == 0x02u8 {
+        if addressing { shift_write_address(mut sys, value) } else { write_next(mut sys, mut ar, value) }
+        return 0u8
+    }
+    if command == 0x03u8 {
+        if addressing {
+            shift_address(mut sys, value)
+            return 0u8
+        }
+        return read_next(mut sys, ar)
+    }
+    0xFFu8
+}
+
+fn flash(mut sys: Sys, mut ar: Arena, value: u8) -> u8 {
+    let command: u8 = sys.guest.cart.sram_cmd
+    let pos: u32 = sys.guest.cart.sram_pos
+    let addressing: bool = pos <= 3u32
+    if command == 0x05u8 { return sys.guest.cart.sram_status }
+    if command == 0x02u8 {            // page program: the reference writes zeros
+        if addressing { shift_write_address(mut sys, value) } else { write_next(mut sys, mut ar, 0u8) }
+        return 0u8
+    }
+    if command == 0x0Au8 {            // page write
+        if addressing { shift_write_address(mut sys, value) } else { write_next(mut sys, mut ar, value) }
+        return 0u8
+    }
+    if command == 0x03u8 || command == 0x0Bu8 {
+        if addressing {
+            shift_address(mut sys, value)
+            return 0u8
+        }
+        // fast read has one dummy byte
+        if command == 0x0Bu8 && pos == 4u32 { return 0u8 }
+        return read_next(mut sys, ar)
+    }
+    if command == 0xD8u8 || command == 0xDBu8 {      // sector and page erase
+        if addressing { shift_write_address(mut sys, value) }
+        if pos == 3u32 && (sys.guest.cart.sram_status & STATUS_WRITE_ENABLED) != 0u8 {
+            // from the address given, not from the start of its sector
+            let count: u32 = if command == 0xD8u8 { 0x10000u32 } else { 0x100u32 }
+            for _ in 0u32..count { write_next(mut sys, mut ar, 0u8) }
+        }
+        return 0u8
+    }
+    0xFFu8
+}

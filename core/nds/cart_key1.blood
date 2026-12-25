@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDSCart.cpp). Copyright 2016-2026 melonDS team.
+
+/// KEY1: the Blowfish variant of the cartridge handshake and the secure area. Its table
+/// comes from the ARM7 BIOS and is all zero with any other BIOS, as in the reference.
+namespace nds;
+
+const ARM7_BIOS_CRC32: u32 = 0x1280_F0D5      // the console's own BIOS
+const KEY1_IN_BIOS7: u64 = 0x30
+
+/// melonDS `Key1_InitKeycode` for a DS console: level 2 for the commands, 3 for the data of
+/// the secure area.
+fn key1_init(mut sys: Sys, ar: Arena, id_code: u32, level: u32) {
+    if std.hash.crc32(ar.b[BIOS7..BIOS7 + BIOS7_LEN]) == ARM7_BIOS_CRC32 {
+        for i in 0u64..1042u64 {
+            sys.guest.cart.key1_buf[i] = std.bytes.load_u32_le(ar.b, BIOS7 + KEY1_IN_BIOS7 + i * 4u64)
+        }
+    } else {
+        sys.guest.cart.key1_buf = [0u32; 1042]
+    }
+    let code: [u32; 3] = [id_code, id_code >> 1u32, id_code << 1u32]
+    key1_apply(mut sys.guest.cart.key1_buf, mut code)
+    key1_apply(mut sys.guest.cart.key1_buf, mut code)
+    if level >= 3u32 {
+        code[1u64] <<= 1u32
+        code[2u64] >>= 1u32
+        key1_apply(mut sys.guest.cart.key1_buf, mut code)
+    }
+}
+
+fn key1_apply(mut key: [u32; 1042], mut code: [u32; 3]) {
+    let (b1, b2) = key1_encrypt(key, code[1u64], code[2u64])
+    code[1u64] = b1
+    code[2u64] = b2
+    let (a0, a1) = key1_encrypt(key, code[0u64], code[1u64])
+    code[0u64] = a0
+    code[1u64] = a1
+    for i in 0u64..18u64 { key[i] ^= code[i % 2u64].swap_bytes() }
+    let low: u32 = 0u32
+    let high: u32 = 0u32
+    for i in 0u64..521u64 {
+        let (x, y) = key1_encrypt(key, low, high)
+        low = x
+        high = y
+        key[i * 2u64] = y
+        key[i * 2u64 + 1u64] = x
+    }
+}
+
+@inline
+fn key1_round(key: [u32; 1042], z: u32) -> u32 {
+    let a: u32 = key[0x012u64 + (z >> 24u32).to_u64()]
+    let b: u32 = key[0x112u64 + ((z >> 16u32) & 0xFFu32).to_u64()]
+    let c: u32 = key[0x212u64 + ((z >> 8u32) & 0xFFu32).to_u64()]
+    let d: u32 = key[0x312u64 + (z & 0xFFu32).to_u64()]
+    (a.wrapping_add(b) ^ c).wrapping_add(d)
+}
+
+fn key1_encrypt(key: [u32; 1042], first: u32, second: u32) -> (u32, u32) {
+    let y: u32 = first
+    let x: u32 = second
+    for i in 0u64..16u64 {
+        let z: u32 = key[i] ^ x
+        x = key1_round(key, z) ^ y
+        y = z
+    }
+    (x ^ key[16u64], y ^ key[17u64])
+}
+
+fn key1_decrypt(key: [u32; 1042], first: u32, second: u32) -> (u32, u32) {
+    let y: u32 = first
+    let x: u32 = second
+    for i in 0u64..16u64 {
+        let z: u32 = key[17u64 - i] ^ x
+        x = key1_round(key, z) ^ y
+        y = z
+    }
+    (x ^ key[1u64], y ^ key[0u64])
+}

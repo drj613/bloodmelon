@@ -111,9 +111,14 @@ pub fn run_frame(mut actions: StopActions, mut feed: Feed, mut c9: Cpu, mut c7: 
 /// sleep mode, so it stops at the one in the `sleep` case.
 pub fn follow_all(mut feed: Feed, mut sys: Sys, mut ar: Arena) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     sys.host.stream.harness = true
-    while sys.host.stream.fail == 0u32 {
+    while sys.host.stream.fail == 0u32 && sys.guest.conductor.error == 0u32 {
         refill(mut feed, mut sys)?
         if !follow_one(mut sys, mut ar) { break }
+    }
+    // no loop runs here to stop at an error; the first of the two is kept
+    if sys.guest.conductor.error != 0u32 {
+        report_error(sys, sys.guest.conductor.error, sys.host.stream.frame)
+        return false
     }
     if sys.host.stream.fail != 0u32 {
         report_error(sys, ERROR_STREAM, sys.host.stream.frame)
@@ -128,6 +133,8 @@ fn report_error(sys: Sys, why: u32, frame: u64) needs { std.sys.Stdio } {
     } else if why >= ERROR_UNWRITTEN {
         let part: str = part_name(why - ERROR_UNWRITTEN)
         std.sys.Stdio.eprintln("nds: frame $frame: a call to $part, which is not written; only a build with CHECKED true answers it from the stream")
+    } else if why == ERROR_NO_CART {
+        std.sys.Stdio.eprintln("nds: frame $frame: the savestate was made with a cartridge: name its ROM with --rom")
     } else if why == ERROR_GBA_MODE {
         std.sys.Stdio.eprintln("nds: frame $frame: the program asked for GBA mode, which is not supported")
     } else {

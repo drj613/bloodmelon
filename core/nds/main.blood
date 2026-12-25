@@ -44,21 +44,25 @@ fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
 }
 
 const USAGE: str = "usage: nds replay STATE STREAM FRAMES BIOSDIR [OPTION...]
-       nds bench  STATE STREAM FRAMES BIOSDIR
-       nds follow STATE STREAM BIOSDIR
+       nds bench  STATE STREAM FRAMES BIOSDIR [OPTION...]
+       nds follow STATE STREAM BIOSDIR [OPTION...]
        nds vectors FILE
        nds smc FILE
        nds hooksmc FILE
        nds tlbtest SEED OPS
        nds putest SEED N
 A STREAM of - is read from standard input.
-options of replay:
-  --no-trace       run without the instruction trace; its columns then count nothing
+options of replay, bench and follow:
+  --rom FILE       the ROM of the cartridge in slot 1
+  --save FILE      its save memory at insertion; a savestate replaces it, nothing writes it
+options of replay and bench:
   --hooks FILE     hook the addresses in FILE, lines of `x CPU HEXADDR`
+  --rederive N     rebuild all derived state after about one slice in N
+options of replay only:
+  --no-trace       run without the instruction trace; its columns then count nothing
   --print-hits     print the registers at every stop on stderr
   --churn SEED     add and remove hooks at every stop
-  --pause SEED     stop at random places and resume
-  --rederive N     rebuild all derived state after about one slice in N"
+  --pause SEED     stop at random places and resume"
 
 /// A decimal argument, or nothing and a message.
 fn number(a: str) -> Option<u64> needs { std.sys.Stdio } {
@@ -92,7 +96,7 @@ fn dispatch(mut ar: Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
         } else if n >= 5u64 && (command == "replay" || command == "bench") {
             let Option.Some(o) = parse_options(args.view_of()) else { return 2u8 }
             if command == "replay" { replay(o, mut ar)? } else { bench(o, mut ar)? }
-        } else if n == 4u64 && command == "follow" {
+        } else if n >= 4u64 && command == "follow" {
             let Option.Some(o) = parse_options(args.view_of()) else { return 2u8 }
             follow_stream(o, mut ar)?
         } else {

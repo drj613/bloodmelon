@@ -1,0 +1,360 @@
+DMA enabled with a word waiting
+DMA run, ARM7
+DMA run, ARM9
+EEPROM with 3 address bytes: address wraps
+EEPROM with 3 address bytes: command 0 protected
+EEPROM with 3 address bytes: command 0 with writes enabled
+EEPROM with 3 address bytes: command 1 protected
+EEPROM with 3 address bytes: command 1 with writes enabled
+EEPROM with 3 address bytes: command 10 protected
+EEPROM with 3 address bytes: command 10 with writes enabled
+EEPROM with 3 address bytes: command 11 protected
+EEPROM with 3 address bytes: command 11 with writes enabled
+EEPROM with 3 address bytes: command 159 protected
+EEPROM with 3 address bytes: command 159 with writes enabled
+EEPROM with 3 address bytes: command 171 protected
+EEPROM with 3 address bytes: command 171 with writes enabled
+EEPROM with 3 address bytes: command 2 protected
+EEPROM with 3 address bytes: command 2 with writes enabled
+EEPROM with 3 address bytes: command 216 protected
+EEPROM with 3 address bytes: command 216 with writes enabled
+EEPROM with 3 address bytes: command 219 protected
+EEPROM with 3 address bytes: command 219 with writes enabled
+EEPROM with 3 address bytes: command 3 protected
+EEPROM with 3 address bytes: command 3 with writes enabled
+EEPROM with 3 address bytes: command 4 protected
+EEPROM with 3 address bytes: command 4 with writes enabled
+EEPROM with 3 address bytes: command 5 protected
+EEPROM with 3 address bytes: command 5 with writes enabled
+EEPROM with 3 address bytes: command 6 protected
+EEPROM with 3 address bytes: command 6 with writes enabled
+EEPROM with 3 address bytes: command 7 protected
+EEPROM with 3 address bytes: command 7 with writes enabled
+EEPROM: address wraps
+EEPROM: command 0 protected
+EEPROM: command 0 with writes enabled
+EEPROM: command 1 protected
+EEPROM: command 1 with writes enabled
+EEPROM: command 10 protected
+EEPROM: command 10 with writes enabled
+EEPROM: command 11 protected
+EEPROM: command 11 with writes enabled
+EEPROM: command 159 protected
+EEPROM: command 159 with writes enabled
+EEPROM: command 171 protected
+EEPROM: command 171 with writes enabled
+EEPROM: command 2 protected
+EEPROM: command 2 with writes enabled
+EEPROM: command 216 protected
+EEPROM: command 216 with writes enabled
+EEPROM: command 219 protected
+EEPROM: command 219 with writes enabled
+EEPROM: command 3 protected
+EEPROM: command 3 with writes enabled
+EEPROM: command 4 protected
+EEPROM: command 4 with writes enabled
+EEPROM: command 5 protected
+EEPROM: command 5 with writes enabled
+EEPROM: command 6 protected
+EEPROM: command 6 with writes enabled
+EEPROM: command 7 protected
+EEPROM: command 7 with writes enabled
+EEPROM: write of about the whole memory
+KEY1 table from the BIOS
+KEY2 seeds loaded
+ROMCTRL cleared during a transfer
+ROMCTRL written during a transfer
+SPI byte by the CPU that does not own the slot
+SPI byte held
+SPI byte written while busy
+SPI released by a byte without hold
+SPI released by the slot mode bit
+block size code 0
+block size code 1
+block size code 2
+block size code 3
+block size code 4
+block size code 5
+block size code 6
+block size code 7
+cartridge replaced
+clock of 5 cycles
+clock of 8 cycles
+command in encryption mode 0
+command in encryption mode 1
+command in encryption mode 2
+command in encryption mode 2 from the CPU that does not own the slot
+command written during a transfer
+commands before ROMCTRL bit 29 is set
+console reset
+console reset during SPI
+data port access of 8 or 16 bits
+data port read before a word
+data port read by CPU
+data port write
+data read above 0x8000
+data read below 0x8000
+data read near a page end
+direct boot during use
+flash: address wraps
+flash: command 0 protected
+flash: command 0 with writes enabled
+flash: command 1 protected
+flash: command 1 with writes enabled
+flash: command 10 protected
+flash: command 10 with writes enabled
+flash: command 11 protected
+flash: command 11 with writes enabled
+flash: command 159 protected
+flash: command 159 with writes enabled
+flash: command 171 protected
+flash: command 171 with writes enabled
+flash: command 2 protected
+flash: command 2 with writes enabled
+flash: command 216 protected
+flash: command 216 with writes enabled
+flash: command 219 protected
+flash: command 219 with writes enabled
+flash: command 3 protected
+flash: command 3 with writes enabled
+flash: command 4 protected
+flash: command 4 with writes enabled
+flash: command 5 protected
+flash: command 5 with writes enabled
+flash: command 6 protected
+flash: command 6 with writes enabled
+flash: command 7 protected
+flash: command 7 with writes enabled
+gap 1
+gap 2
+insert: Bluetooth, UZPA
+insert: DSi, unit 2 region 1
+insert: DSi, unit 3 region 1
+insert: NAND save, save type 10
+insert: NAND save, save type 8
+insert: NAND save, save type 9
+insert: R4 flash card, SD/TF-NDS
+insert: header, ARM7 at 0x1FF
+insert: header, ARM7 end wraps
+insert: header, ARM7 past the end
+insert: header, ARM9 at 0x1FF
+insert: header, ARM9 end wraps
+insert: header, ARM9 past the end
+insert: header, length 4096
+insert: header, length 4097
+insert: header, length 8192
+insert: homebrew, ARM9 at 0x200
+insert: homebrew, ARM9 at 0x3FFF
+insert: homebrew, code ####
+insert: infrared, code I
+insert: retail, ARM7 at 0x200
+insert: retail, ARM7 to the end
+insert: retail, ARM9 at 32764
+insert: retail, ARM9 at 32767
+insert: retail, ARM9 at 32768
+insert: retail, ARM9 to the end
+insert: retail, I in the last letter
+insert: retail, R4 title with another code
+insert: retail, SD/TF-NDS after a letter
+insert: retail, SD/TF-NDX
+insert: retail, SD/TF-NDX after a letter
+insert: retail, SD/TF_NDS
+insert: retail, SD/TF_NDS after a letter
+insert: retail, VZPA
+insert: retail, XD/TF-NDS
+insert: retail, XD/TF-NDS after a letter
+insert: retail, code $###
+insert: retail, game code with a high bit in byte 0
+insert: retail, game code with a high bit in byte 1
+insert: retail, game code with a high bit in byte 2
+insert: retail, length 1048576
+insert: retail, length 1048577
+insert: retail, length 134217728
+insert: retail, length 134217729
+insert: retail, length 268435456
+insert: retail, length 524288
+insert: retail, length 524289
+insert: retail, length 536870912
+insert: retail, padded
+insert: retail, program in the padding
+insert: retail, save type 0
+insert: retail, save type 1
+insert: retail, save type 2
+insert: retail, save type 3
+insert: retail, save type 4
+insert: retail, save type 5
+insert: retail, save type 6
+insert: retail, save type 7
+insert: retail, secure area 0
+insert: retail, secure area 1
+insert: retail, secure area 2
+insert: retail, secure area past the file
+insert: retail, unit 0 region 0
+insert: retail, unit 0 region 1
+insert: retail, unit 1 region 0
+insert: retail, unit 1 region 1
+insert: retail, unit 2 region 0
+insert: retail, unit 3 region 0
+insert: size, length 4095
+insert: size, length 536870913
+no save memory: command 0 protected
+no save memory: command 0 with writes enabled
+no save memory: command 1 protected
+no save memory: command 1 with writes enabled
+no save memory: command 10 protected
+no save memory: command 10 with writes enabled
+no save memory: command 11 protected
+no save memory: command 11 with writes enabled
+no save memory: command 159 protected
+no save memory: command 159 with writes enabled
+no save memory: command 171 protected
+no save memory: command 171 with writes enabled
+no save memory: command 2 protected
+no save memory: command 2 with writes enabled
+no save memory: command 216 protected
+no save memory: command 216 with writes enabled
+no save memory: command 219 protected
+no save memory: command 219 with writes enabled
+no save memory: command 3 protected
+no save memory: command 3 with writes enabled
+no save memory: command 4 protected
+no save memory: command 4 with writes enabled
+no save memory: command 5 protected
+no save memory: command 5 with writes enabled
+no save memory: command 6 protected
+no save memory: command 6 with writes enabled
+no save memory: command 7 protected
+no save memory: command 7 with writes enabled
+owner changed during a transfer
+owner changed into reset and back during a transfer
+register read by the CPU that does not own the slot
+register write by the CPU that does not own the slot
+replacement refused
+reset pulsed during a transfer
+reset released by a change of owner
+reset released by the owner
+reset released by the write that starts a transfer
+reset released during a transfer
+save type 0, exact file
+save type 0, no save file
+save type 1, exact file
+save type 1, long file
+save type 1, no save file
+save type 1, short file
+save type 2, exact file
+save type 2, long file
+save type 2, no save file
+save type 2, short file
+save type 3, exact file
+save type 3, long file
+save type 3, no save file
+save type 3, short file
+save type 4, exact file
+save type 4, long file
+save type 4, no save file
+save type 4, short file
+save type 5, exact file
+save type 5, long file
+save type 5, no save file
+save type 5, short file
+save type 6, exact file
+save type 6, long file
+save type 6, no save file
+save type 6, short file
+save type 7, exact file
+save type 7, long file
+save type 7, no save file
+save type 7, short file
+savestate loaded
+secure area at an unaligned address
+secure area decrypted
+secure area not decryptable
+slot 2 ROM area, 16 bits, decay 0, not the owner
+slot 2 ROM area, 16 bits, decay 0, owner
+slot 2 ROM area, 16 bits, decay 1, not the owner
+slot 2 ROM area, 16 bits, decay 1, owner
+slot 2 ROM area, 16 bits, decay 2, not the owner
+slot 2 ROM area, 16 bits, decay 2, owner
+slot 2 ROM area, 16 bits, decay 3, not the owner
+slot 2 ROM area, 16 bits, decay 3, owner
+slot 2 ROM area, 32 bits, decay 0, not the owner
+slot 2 ROM area, 32 bits, decay 0, owner
+slot 2 ROM area, 32 bits, decay 1, not the owner
+slot 2 ROM area, 32 bits, decay 1, owner
+slot 2 ROM area, 32 bits, decay 2, not the owner
+slot 2 ROM area, 32 bits, decay 2, owner
+slot 2 ROM area, 32 bits, decay 3, not the owner
+slot 2 ROM area, 32 bits, decay 3, owner
+slot 2 ROM area, 8 bits, decay 0, not the owner
+slot 2 ROM area, 8 bits, decay 0, owner
+slot 2 ROM area, 8 bits, decay 1, not the owner
+slot 2 ROM area, 8 bits, decay 1, owner
+slot 2 ROM area, 8 bits, decay 2, not the owner
+slot 2 ROM area, 8 bits, decay 2, owner
+slot 2 ROM area, 8 bits, decay 3, not the owner
+slot 2 ROM area, 8 bits, decay 3, owner
+slot 2 reads at the end of the ROM area
+slot 2 save area, 16 bits, decay 0, not the owner
+slot 2 save area, 16 bits, decay 0, owner
+slot 2 save area, 16 bits, decay 1, not the owner
+slot 2 save area, 16 bits, decay 1, owner
+slot 2 save area, 16 bits, decay 2, not the owner
+slot 2 save area, 16 bits, decay 2, owner
+slot 2 save area, 16 bits, decay 3, not the owner
+slot 2 save area, 16 bits, decay 3, owner
+slot 2 save area, 32 bits, decay 0, not the owner
+slot 2 save area, 32 bits, decay 0, owner
+slot 2 save area, 32 bits, decay 1, not the owner
+slot 2 save area, 32 bits, decay 1, owner
+slot 2 save area, 32 bits, decay 2, not the owner
+slot 2 save area, 32 bits, decay 2, owner
+slot 2 save area, 32 bits, decay 3, not the owner
+slot 2 save area, 32 bits, decay 3, owner
+slot 2 save area, 8 bits, decay 0, not the owner
+slot 2 save area, 8 bits, decay 0, owner
+slot 2 save area, 8 bits, decay 1, not the owner
+slot 2 save area, 8 bits, decay 1, owner
+slot 2 save area, 8 bits, decay 2, not the owner
+slot 2 save area, 8 bits, decay 2, owner
+slot 2 save area, 8 bits, decay 3, not the owner
+slot 2 save area, 8 bits, decay 3, owner
+slot switched off during a transfer
+slot with no cartridge
+start by the other CPU during a transfer
+start during a transfer
+start in SPI mode
+tiny EEPROM: address wraps
+tiny EEPROM: command 0 protected
+tiny EEPROM: command 0 with writes enabled
+tiny EEPROM: command 1 protected
+tiny EEPROM: command 1 with writes enabled
+tiny EEPROM: command 10 protected
+tiny EEPROM: command 10 with writes enabled
+tiny EEPROM: command 11 protected
+tiny EEPROM: command 11 with writes enabled
+tiny EEPROM: command 159 protected
+tiny EEPROM: command 159 with writes enabled
+tiny EEPROM: command 171 protected
+tiny EEPROM: command 171 with writes enabled
+tiny EEPROM: command 2 protected
+tiny EEPROM: command 2 with writes enabled
+tiny EEPROM: command 216 protected
+tiny EEPROM: command 216 with writes enabled
+tiny EEPROM: command 219 protected
+tiny EEPROM: command 219 with writes enabled
+tiny EEPROM: command 3 protected
+tiny EEPROM: command 3 with writes enabled
+tiny EEPROM: command 4 protected
+tiny EEPROM: command 4 with writes enabled
+tiny EEPROM: command 5 protected
+tiny EEPROM: command 5 with writes enabled
+tiny EEPROM: command 6 protected
+tiny EEPROM: command 6 with writes enabled
+tiny EEPROM: command 7 protected
+tiny EEPROM: command 7 with writes enabled
+tiny EEPROM: write of about the whole memory
+transfer towards the cartridge
+transfer waited for the CPU
+transfer with the IRQ off
+transfer with the IRQ on
+unaligned data read

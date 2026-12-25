@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDSCart.h, NDSCart.cpp). Copyright 2016-2026 melonDS team.
+
+/// The DS cartridge slot: AUXSPICNT, AUXSPIDATA, ROMCTRL, the command bytes, the KEY2 seeds
+/// and the data port of each CPU, and the transfer timing. cart_protocol.blood is the ROM
+/// side of the protocol, cart_save.blood the save memory, cart_rom.blood the image and
+/// insertion.
+///
+/// The console calls `cart_read` and `cart_write` for 0x040001A0..0x040001BF and 0x04100010,
+/// `cart_event` when one of the four EVENT_CART_* events fires, `cart_check_dma` when a DMA
+/// channel waiting for the cartridge is enabled or ends a run, and `cart_select` when
+/// EXMEMCNT bit 11 changes. The slot calls `schedule_event`, `set_irq`, `check_dmas` and, for
+/// a cartridge that a savestate holds and no ROM answers for, `stop_run`.
+/// The CPU that does not own the slot reaches its own registers, not the cartridge.
+namespace nds;
+
+pub const CART_NONE: u32 = 0
+pub const CART_RETAIL: u32 = 0x101
+
+pub const EVENT_CART_ROM_TRANSFER9: u32 = 5
+pub const EVENT_CART_SPI_TRANSFER9: u32 = 6
+pub const EVENT_CART_ROM_TRANSFER7: u32 = 7
+pub const EVENT_CART_SPI_TRANSFER7: u32 = 8
+
+/// The handlers of a ROM transfer event.
+const ROM_RECEIVE: u32 = 0
+const ROM_SEND: u32 = 1
+const ROM_END: u32 = 2
+
+const IRQ_CART_TRANSFER_DONE: u32 = 19
+const IRQ_CART_IREQ_MC: u32 = 20      // the card's line, which ejection raises
+const CART_DATA_PORT: u32 = 0x0410_0010
+
+/// The ROM and SPI registers one CPU sees.
+@derive(Copy)
+pub struct CartInterface {
+    spi_cnt: u16 = 0,             // AUXSPICNT
+    spi_data: u8 = 0,
+    rom_cnt: u32 = 0,             // ROMCTRL
+    rom_command: [u8; 8] = [0u8; 8],
+    key2_seed0: u64 = 0,
+    key2_seed1: u64 = 0,
+    rom_transfer_pos: u32 = 0,
+    rom_transfer_len: u32 = 0,
+    rom_data: [u32; 2] = [0u32; 2],
+    rom_data_pos_cpu: u32 = 0,
+    rom_data_pos_cart: u32 = 0,
+    rom_data_count: u32 = 0,
+    rom_data_late: bool = false,
+    spi_selected: bool = false,
+}
+
+@derive(Copy)
+pub struct Cart {
+    // the slot
+    logical_num: u8 = 0,
+    key2_x: u64 = 0,
+    key2_y: u64 = 0,
+    cpu_select: u8 = 0,
+    power_state: u8 = 2,
+    cart_active: bool = false,
+    interface: [CartInterface; 2] = [CartInterface {}; 2],
+    /// The KEY1 table last built: by insertion, the secure area or the handshake. A
+    /// savestate does not hold it.
+    key1_buf: [u32; 1042] = [0u32; 1042],
+    // the cartridge
+    cart_type: u32 = 0,
+    cart_checksum: u32 = 0,
+    reset_state: bool = false,
+    cmd_enc_mode: u32 = 0,
+    data_enc_mode: u32 = 0,
+    dsi_mode: bool = false,
+    rom_cmd: [u8; 8] = [0u8; 8],
+    rom_addr: u32 = 0,
+    spi_selected: bool = false,   // the reference keeps it for this type but never sets it
+    // its save memory, `SRAM..SRAM + sram_length` in the arena
+    sram_length: u32 = 0,
+    sram_pos: u32 = 0,
+    sram_cmd: u8 = 0,
+    sram_addr: u32 = 0,
+    sram_status: u8 = 0,
+    sram_save_addr: u32 = 0,
+    sram_save_len: u32 = 0,
+}
+
+/// What the slot holds besides its registers: the image the host maps and what follows
+/// from it.
+pub struct CartHost {
+    /// The ROM file of the cartridge in the slot, mapped by the host. The core only reads it.
+    rom: Option<view [u8]> = Option.None,
+    /// The image is the file padded with zeros to a power of two.
+    rom_mask: u32 = 0,
+    chip_id: u32 = 0,             // 0 until a cartridge is inserted
+    save_type: u32 = 0,           // 1 tiny EEPROM, 2 EEPROM, 3 flash
+    /// Where the cartridge returns other bytes than the file holds: a secure area that the
+    /// file has decrypted. 0 when it returns the file.
+    secure_at: u32 = 0,
+    secure: [u8; 2048] = [0u8; 2048],
+    /// Ranges of save memory written since the host last emptied the list. The host copies
+    /// them to its save file. A range may run past the end and continue at 0.
+    saved: Vec<SaveRange> = Vec.new(),
+}
+
+@derive(Copy)
+pub struct SaveRange { at: u32, len: u32 }
+
+/// ROMCTRL bit 27: 8 or 5 cycles of the system clock for each byte.
+@inline
+fn transfer_cycle(rom_cnt: u32) -> u32 { if (rom_cnt & (1u32 << 27)) != 0u32 { 8u32 } else { 5u32 } }
+
+@inline
+fn rom_event(cpu: u32) -> u32 { if cpu == 0u32 { EVENT_CART_ROM_TRANSFER9 } else { EVENT_CART_ROM_TRANSFER7 } }
+
+/// A one-shot event of the slot, `delay` system cycles from the running CPU's clock.
+@inline
+fn cart_schedule(mut sys: Sys, event: u32, delay: u32, func: u32) {
+    schedule_event(mut sys, event, false, delay, func, 0u32)
+}
+
+/// True when `cpu` reaches the cartridge: it owns the slot and the slot drives the clock.
+@inline
+fn cart_reachable(sys: Sys, cpu: u32) -> bool {
+    sys.guest.cart.cart_active && sys.guest.cart.cpu_select.to_u32() == cpu
+}
+
+/// A read of `width` bits at `addr`, which is aligned to it.
+pub fn cart_read(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32) -> u32 {
+    if addr == CART_DATA_PORT {
+        return if width == 32u32 { cart_read_data(mut sys, mut ar, cpu) } else { 0u32 }
+    }
+    let offset: u32 = addr.wrapping_sub(0x0400_01A0u32)
+    if offset >= 8u32 { return 0u32 }
+    let n: u64 = cpu.to_u64()
+    let cnt: u32 = sys.guest.cart.interface[n].spi_cnt.to_u32()
+    // AUXSPIDATA reads 0 unless SPI is on, selected and idle
+    let data: u32 = if (cnt & 0xA080u32) == 0xA000u32 {
+        sys.guest.cart.interface[n].spi_data.to_u32()
+    } else {
+        0u32
+    }
+    let registers: u64 = (cnt | (data << 16u32)).to_u64()
+        | (sys.guest.cart.interface[n].rom_cnt.to_u64() << 32u64)
+    let value: u32 = (registers >> (offset.to_u64() * 8u64)).to_u32()
+    if width == 8u32 { value & 0xFFu32 } else if width == 16u32 { value & 0xFFFFu32 } else { value }
+}
+
+/// A write of `width` bits at `addr`, which is aligned to it.
+pub fn cart_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, value: u32) {
+    if addr == CART_DATA_PORT {
+        if width == 32u32 { cart_write_data(mut sys, cpu, value) }
+        return
+    }
+    let offset: u32 = addr.wrapping_sub(0x0400_01A0u32)
+    let mask: u32 = if width == 8u32 { 0xFFu32 } else if width == 16u32 { 0xFFFFu32 } else { 0xFFFF_FFFFu32 }
+    let val: u32 = value & mask
+    let n: u64 = cpu.to_u64()
+    if offset == 0u32 {
+        cart_write_spi_cnt(mut sys, cpu, val & 0xFFFFu32, mask & 0xFFFFu32)
+        if width == 32u32 { cart_write_spi_data(mut sys, mut ar, cpu, ((val >> 16u32) & 0xFFu32).to_u8()) }
+    } else if offset == 1u32 && width == 8u32 {
+        cart_write_spi_cnt(mut sys, cpu, val << 8u32, 0xFF00u32)
+    } else if offset == 2u32 && width != 32u32 {
+        cart_write_spi_data(mut sys, mut ar, cpu, (val & 0xFFu32).to_u8())
+    } else if offset >= 4u32 && offset < 8u32 {
+        let shift: u32 = (offset - 4u32) * 8u32
+        cart_write_rom_cnt(mut sys, ar, cpu, val << shift, mask << shift)
+    } else if offset >= 8u32 && offset < 16u32 {
+        for i in 0u32..width / 8u32 {
+            sys.guest.cart.interface[n].rom_command[(offset - 8u32 + i).to_u64()] = (val >> (i * 8u32)).to_u8()
+        }
+    } else if width == 32u32 && (offset == 16u32 || offset == 20u32) {
+        cart_write_seed(mut sys.guest.cart.interface[n], offset == 20u32, val.to_u64(), 0xFFFF_FFFFu64)
+    } else if width == 16u32 && (offset == 24u32 || offset == 26u32) {
+        cart_write_seed(mut sys.guest.cart.interface[n], offset == 26u32, val.to_u64() << 32u64, 0x7F_0000_0000u64)
+    }
+}
+
+fn cart_write_seed(mut port: CartInterface, second: bool, value: u64, mask: u64) {
+    if second {
+        port.key2_seed1 = (port.key2_seed1 & ~mask) | (value & mask)
+    } else {
+        port.key2_seed0 = (port.key2_seed0 & ~mask) | (value & mask)
+    }
+}
+
+/// True, and the run stops, when the slot is asked for a cartridge whose ROM the host did not
+/// give: a loaded state can hold one.
+fn cart_missing(mut sys: Sys) -> bool {
+    if sys.host.cart.chip_id != 0u32 { return false }
+    stop_run(mut sys, ERROR_NO_CART)
+    true
+}
+
+/// melonDS `WriteSPICnt`.
+fn cart_write_spi_cnt(mut sys: Sys, cpu: u32, value: u32, mask: u32) {
+    let n: u64 = cpu.to_u64()
+    let val: u32 = value & mask
+    let old: u32 = sys.guest.cart.interface[n].spi_cnt.to_u32()
+    if sys.guest.cart.interface[n].spi_selected && cart_reachable(sys, cpu) {
+        // bit 13 moves the chip select line; a byte write below it releases too
+        if (old & ~val & (1u32 << 13u32)) != 0u32 {
+            cart_spi_release(mut sys)
+        } else if (~old & val & (1u32 << 13u32)) != 0u32 {
+            cart_spi_select(mut sys)
+        }
+    }
+    sys.guest.cart.interface[n].spi_cnt = ((old & (~mask | 0x80u32)) | (val & 0xE043u32)).to_u16()
+}
+
+/// melonDS `WriteSPIData`: one byte to the save chip and one back.
+fn cart_write_spi_data(mut sys: Sys, mut ar: Arena, cpu: u32, value: u8) {
+    let n: u64 = cpu.to_u64()
+    let cnt: u32 = sys.guest.cart.interface[n].spi_cnt.to_u32()
+    if (cnt & 0xA080u32) != 0xA000u32 { return }
+    sys.guest.cart.interface[n].spi_cnt = (cnt | 0x80u32).to_u16()
+    let hold: bool = (cnt & (1u32 << 6u32)) != 0u32
+
+    if sys.guest.cart.cart_active {
+        if sys.guest.cart.cpu_select.to_u32() == cpu {
+            if !sys.guest.cart.interface[n].spi_selected { cart_spi_select(mut sys) }
+            sys.guest.cart.interface[n].spi_data = cart_spi_transfer(mut sys, mut ar, value)
+            if !hold { cart_spi_release(mut sys) }
+        } else {
+            sys.guest.cart.interface[n].spi_data = 0xFFu8
+        }
+    } else {
+        sys.guest.cart.interface[n].spi_data = 0u8
+    }
+    sys.guest.cart.interface[n].spi_selected = hold
+
+    // one bit a cycle at the rate of AUXSPICNT bits 0-1
+    let delay: u32 = 8u32 * (8u32 << (cnt & 3u32))
+    let event: u32 = if cpu == 0u32 { EVENT_CART_SPI_TRANSFER9 } else { EVENT_CART_SPI_TRANSFER7 }
+    cart_schedule(mut sys, event, delay, 0u32)
+}
+
+/// melonDS `WriteROMCnt`: a rise of bit 31 starts the command.
+fn cart_write_rom_cnt(mut sys: Sys, ar: Arena, cpu: u32, value: u32, mask: u32) {
+    let n: u64 = cpu.to_u64()
+    let val: u32 = value & mask
+    let old: u32 = sys.guest.cart.interface[n].rom_cnt
+    let released: bool = (val & ~old & (1u32 << 29u32)) != 0u32
+    let started: bool = (val & ~old & (1u32 << 31u32)) != 0u32
+    let cnt: u32 = (old & (~mask | 0x2080_0000u32)) | (val & 0xFF7F_7FFFu32)
+    sys.guest.cart.interface[n].rom_cnt = cnt
+    if released && sys.guest.cart.cpu_select.to_u32() == cpu { cart_update_state(mut sys) }
+
+    // bit 15 loads KEY2 from the 39-bit seeds, most significant bit first
+    if (val & (1u32 << 15u32)) != 0u32 {
+        sys.guest.cart.key2_x = sys.guest.cart.interface[n].key2_seed0.reverse_bits() >> 25u64
+        sys.guest.cart.key2_y = sys.guest.cart.interface[n].key2_seed1.reverse_bits() >> 25u64
+    }
+
+    let spi_cnt: u32 = sys.guest.cart.interface[n].spi_cnt.to_u32()
+    if (spi_cnt & 0xA000u32) != 0x8000u32 || !started { return }
+
+    let code: u32 = (cnt >> 24u32) & 7u32
+    let size: u32 = if code == 7u32 { 4u32 } else if code > 0u32 { 0x100u32 << code } else { 0u32 }
+    sys.guest.cart.interface[n].rom_transfer_pos = 0u32
+    sys.guest.cart.interface[n].rom_transfer_len = size
+    if cart_reachable(sys, cpu) { cart_command_start(mut sys, ar, cpu) }
+
+    sys.guest.cart.interface[n].rom_data_pos_cpu = 0u32
+    sys.guest.cart.interface[n].rom_data_pos_cart = 0u32
+    sys.guest.cart.interface[n].rom_data_count = 0u32
+    sys.guest.cart.interface[n].rom_data_late = false
+
+    // 8 command bytes and gap 1, then gap 2 before the first block
+    let cycle: u32 = transfer_cycle(cnt)
+    let delay: u32 = 8u32 + (cnt & 0x1FFFu32) + (if size != 0u32 { (cnt >> 16u32) & 0x3Fu32 } else { 0u32 })
+    if (cnt & (1u32 << 30u32)) == 0u32 {
+        if size == 0u32 {
+            cart_schedule(mut sys, rom_event(cpu), cycle * delay, ROM_END)
+        } else {
+            cart_schedule(mut sys, rom_event(cpu), cycle * (delay + 4u32), ROM_RECEIVE)
+        }
+    } else {
+        // a write asks for its first word at once, even of no data
+        cart_raise_drq(mut sys, cpu)
+        cart_schedule(mut sys, rom_event(cpu), cycle * delay, if size == 0u32 { ROM_END } else { ROM_SEND })
+    }
+}
+
+/// A DMA channel waits for the cartridge: start it if a word is ready.
+pub fn cart_check_dma(mut sys: Sys, cpu: u32) {
+    if recording(sys) { record_cart_dma(mut sys, cpu) }
+    if (sys.guest.cart.interface[cpu.to_u64()].rom_cnt & (1u32 << 23u32)) != 0u32 {
+        check_dmas(mut sys, cpu, if cpu == 0u32 { 0x05u32 } else { 0x12u32 })
+    }
+    if recording(sys) { close_call(mut sys) }
+}
+
+/// ROMCTRL bit 23: a word is ready, or wanted.
+fn cart_raise_drq(mut sys: Sys, cpu: u32) {
+    sys.guest.cart.interface[cpu.to_u64()].rom_cnt |= 1u32 << 23u32
+    cart_check_dma(mut sys, cpu)
+}
+
+/// One of the four cartridge events: `event` and `func` as they were scheduled.
+pub fn cart_event(mut sys: Sys, mut ar: Arena, event: u32, func: u32) {
+    let cpu: u32 = if event < EVENT_CART_ROM_TRANSFER7 { 0u32 } else { 1u32 }
+    if event == EVENT_CART_SPI_TRANSFER9 || event == EVENT_CART_SPI_TRANSFER7 {
+        sys.guest.cart.interface[cpu.to_u64()].spi_cnt &= 0xFF7Fu16
+    } else if func == ROM_RECEIVE {
+        cart_receive(mut sys, cpu)
+    } else if func == ROM_SEND {
+        cart_send(mut sys, cpu)
+    } else {
+        cart_end_transfer(mut sys, mut ar, cpu)
+    }
+}
+
+/// melonDS `ROMReceiveData`: the next word enters the two-word FIFO.
+fn cart_receive(mut sys: Sys, cpu: u32) {
+    let n: u64 = cpu.to_u64()
+    // the lines of an empty slot read 0; a CPU that does not own the slot reads ones
+    let data: u32 = if !sys.guest.cart.cart_active {
+        0u32
+    } else if sys.guest.cart.cpu_select.to_u32() == cpu {
+        cart_command_receive(mut sys)
+    } else {
+        0xFFFF_FFFFu32
+    }
+    let at: u64 = sys.guest.cart.interface[n].rom_data_pos_cart.to_u64()
+    sys.guest.cart.interface[n].rom_data[at] = data
+    sys.guest.cart.interface[n].rom_data_pos_cart ^= 1u32
+    sys.guest.cart.interface[n].rom_data_count = sys.guest.cart.interface[n].rom_data_count.wrapping_add(1u32)
+    sys.guest.cart.interface[n].rom_transfer_pos = sys.guest.cart.interface[n].rom_transfer_pos.wrapping_add(4u32)
+    cart_raise_drq(mut sys, cpu)
+    if sys.guest.cart.interface[n].rom_data_count < 2u32 {
+        cart_advance_receive(mut sys, cpu)
+    } else {
+        sys.guest.cart.interface[n].rom_data_late = true
+    }
+}
+
+fn cart_advance_receive(mut sys: Sys, cpu: u32) {
+    let n: u64 = cpu.to_u64()
+    let pos: u32 = sys.guest.cart.interface[n].rom_transfer_pos
+    // the end is handled when the last word leaves the FIFO
+    if pos >= sys.guest.cart.interface[n].rom_transfer_len { return }
+    let cnt: u32 = sys.guest.cart.interface[n].rom_cnt
+    let delay: u32 = 4u32 + (if (pos & 0x1FFu32) == 0u32 { (cnt >> 16u32) & 0x3Fu32 } else { 0u32 })
+    cart_schedule(mut sys, rom_event(cpu), transfer_cycle(cnt) * delay, ROM_RECEIVE)
+}
+
+/// melonDS `ROMSendData`: a word leaves the FIFO for the cartridge. No retail command takes
+/// data.
+fn cart_send(mut sys: Sys, cpu: u32) {
+    let n: u64 = cpu.to_u64()
+    if sys.guest.cart.interface[n].rom_data_count == 0u32 {
+        // the next write of the data port goes on
+        sys.guest.cart.interface[n].rom_data_late = true
+        return
+    }
+    sys.guest.cart.interface[n].rom_data_pos_cart ^= 1u32
+    sys.guest.cart.interface[n].rom_data_count -= 1u32
+    sys.guest.cart.interface[n].rom_transfer_pos = sys.guest.cart.interface[n].rom_transfer_pos.wrapping_add(4u32)
+
+    let pos: u32 = sys.guest.cart.interface[n].rom_transfer_pos
+    let more: bool = pos < sys.guest.cart.interface[n].rom_transfer_len
+    if more { cart_raise_drq(mut sys, cpu) }
+    let cnt: u32 = sys.guest.cart.interface[n].rom_cnt
+    let gap: u32 = if more && (pos & 0x1FFu32) == 0u32 { (cnt >> 16u32) & 0x3Fu32 } else { 0u32 }
+    let func: u32 = if more { ROM_SEND } else { ROM_END }
+    cart_schedule(mut sys, rom_event(cpu), transfer_cycle(cnt) * (4u32 + gap), func)
+}
+
+fn cart_end_transfer(mut sys: Sys, mut ar: Arena, cpu: u32) {
+    let n: u64 = cpu.to_u64()
+    sys.guest.cart.interface[n].rom_cnt &= 0x7FFF_FFFFu32
+    sys.guest.cart.interface[n].rom_transfer_pos = 0u32
+    sys.guest.cart.interface[n].rom_transfer_len = 0u32
+    if (sys.guest.cart.interface[n].spi_cnt & (1u16 << 14u16)) != 0u16 {
+        set_irq(mut sys, mut ar, cpu, IRQ_CART_TRANSFER_DONE)
+    }
+}
+
+/// melonDS `ReadROMData`: a 32-bit read of the data port, by a CPU or its DMA.
+pub fn cart_read_data(mut sys: Sys, mut ar: Arena, cpu: u32) -> u32 {
+    let n: u64 = cpu.to_u64()
+    let value: u32 = sys.guest.cart.interface[n].rom_data[sys.guest.cart.interface[n].rom_data_pos_cpu.to_u64()]
+    if (sys.guest.cart.interface[n].rom_cnt & (1u32 << 30u32)) != 0u32 { return value }
+
+    sys.guest.cart.interface[n].rom_data_pos_cpu ^= 1u32
+    if sys.guest.cart.interface[n].rom_data_count > 0u32 { sys.guest.cart.interface[n].rom_data_count -= 1u32 }
+    sys.guest.cart.interface[n].rom_cnt &= ~(1u32 << 23u32)
+
+    if sys.guest.cart.interface[n].rom_transfer_pos < sys.guest.cart.interface[n].rom_transfer_len {
+        // a full FIFO had stopped the transfer
+        if sys.guest.cart.interface[n].rom_data_late {
+            sys.guest.cart.interface[n].rom_data_late = false
+            cart_advance_receive(mut sys, cpu)
+        }
+    } else if sys.guest.cart.interface[n].rom_data_count == 0u32 {
+        cart_end_transfer(mut sys, mut ar, cpu)
+    } else {
+        cart_raise_drq(mut sys, cpu)
+    }
+    value
+}
+
+/// melonDS `WriteROMData`.
+fn cart_write_data(mut sys: Sys, cpu: u32, value: u32) {
+    let n: u64 = cpu.to_u64()
+    if (sys.guest.cart.interface[n].rom_cnt & (1u32 << 30u32)) == 0u32 { return }
+    let at: u64 = sys.guest.cart.interface[n].rom_data_pos_cpu.to_u64()
+    sys.guest.cart.interface[n].rom_data[at] = value
+    sys.guest.cart.interface[n].rom_data_pos_cpu ^= 1u32
+    if sys.guest.cart.interface[n].rom_data_count < 2u32 { sys.guest.cart.interface[n].rom_data_count += 1u32 }
+    sys.guest.cart.interface[n].rom_cnt &= ~(1u32 << 23u32)
+    if sys.guest.cart.interface[n].rom_data_late {
+        sys.guest.cart.interface[n].rom_data_late = false
+        cart_send(mut sys, cpu)
+    }
+}
+
+/// EXMEMCNT bit 11: the CPU that owns the slot.
+pub fn cart_select(mut sys: Sys, cpu: u32) {
+    if recording(sys) { record_cart_select(mut sys, cpu) }
+    sys.guest.cart.cpu_select = cpu.to_u8()
+    let differ: u32 = sys.guest.cart.interface[0u64].rom_cnt ^ sys.guest.cart.interface[1u64].rom_cnt
+    if (differ & (1u32 << 29u32)) != 0u32 { cart_update_state(mut sys) }
+    if recording(sys) { close_call(mut sys) }
+}
+
+/// melonDS `UpdateCartState`: the cartridge is in reset while the owner's ROMCTRL bit 29 is
+/// clear.
+fn cart_update_state(mut sys: Sys) {
+    if sys.guest.cart.cart_type == CART_NONE || cart_missing(mut sys) { return }
+    // a DS always powers the slot
+    sys.guest.cart.cart_active = true
+    let owner: u64 = sys.guest.cart.cpu_select.to_u64()
+    let released: bool = (sys.guest.cart.interface[owner].rom_cnt & (1u32 << 29u32)) != 0u32
+    cart_set_reset(mut sys, !released)
+}
+
+/// The slot at console reset. The owner and the save memory stay.
+pub fn cart_reset(mut sys: Sys) {
+    sys.guest.cart.logical_num = 0u8
+    sys.guest.cart.power_state = 2u8
+    sys.guest.cart.interface = [CartInterface {}; 2]
+    sys.guest.cart.key2_x = 0u64
+    sys.guest.cart.key2_y = 0u64
+    if sys.host.cart.chip_id != 0u32 { cart_image_reset(mut sys) }
+}
+
+/// The part of melonDS's direct boot that the slot and the cartridge see. The console copies
+/// the secure area to main RAM with `cart_secure_area`.
+pub fn cart_direct_boot(mut sys: Sys) {
+    sys.guest.cart.power_state = 2u8
+    sys.guest.cart.interface[0u64].rom_cnt = 1u32 << 29u32
+    sys.guest.cart.interface[1u64].rom_cnt = 1u32 << 29u32
+    cart_update_state(mut sys)
+    if sys.host.cart.chip_id != 0u32 {
+        sys.guest.cart.cmd_enc_mode = 2u32
+        sys.guest.cart.data_enc_mode = 2u32
+        sys.guest.cart.dsi_mode = false
+    }
+}
+
+/// What the reference does after it has loaded `NDSC` and `NDCS` from a savestate: the host
+/// is told to write its whole save file again. A restored snapshot does the same.
+pub fn cart_state_loaded(mut sys: Sys) {
+    // the reference's empty slot drives no clock. A state with a cartridge stays active without
+    // its ROM, so that the first access says it is missing
+    if sys.guest.cart.cart_type == CART_NONE { sys.guest.cart.cart_active = false }
+    if sys.guest.cart.sram_length != 0u32 {
+        // the whole takes in every range listed before
+        sys.host.cart.saved.clear()
+        sys.host.cart.saved.push(SaveRange { at: 0u32, len: sys.guest.cart.sram_length })
+    }
+}

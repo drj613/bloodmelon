@@ -40,6 +40,8 @@ pub fn load_state(move data: Vec<u8>, mut c9: Cpu, mut c7: Cpu, mut sys: Sys,
     c.pos = 0u64
     walk_file(mut c, mut c9, mut c7, mut sys, mut ar)
     finish_load(mut sys)
+    cart_boot_key1(mut sys, ar)
+    cart_state_loaded(mut sys)
     Option.None
 }
 
@@ -115,8 +117,8 @@ fn reset_guest(mut g: Guest) {
     g.spi.flash = Flash { image_len: g.spi.flash.image_len }
     g.spi.touch = Touch {}
     g.rtc = Rtc {}
-    // the file does not hold the KEY1 table, nor the RF tables a reset reads from the firmware
-    g.cart = Cart { key1_buf: g.cart.key1_buf }
+    g.cart = Cart {}
+    // the file does not hold the RF tables a reset reads from the firmware
     g.wifi = Wifi { rf_index: g.wifi.rf_index, rf_data: g.wifi.rf_data }
     ap_reset(mut g.wifi.ap)
 }
@@ -190,8 +192,8 @@ fn walk_file(mut c: Codec, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
             9u64 => walk_arm(mut c, mut c9, mut sys),
             10u64 => walk_cp15(mut c, mut sys, mut ar),
             11u64 => walk_arm(mut c, mut c7, mut sys),
-            12u64 => walk_ndsc(mut c, mut sys.guest.cart),
-            13u64 => walk_ndcs(mut c, mut sys.guest.cart, mut ar),
+            12u64 => walk_ndsc(mut c, mut sys.guest.cart, sys.host.cart.chip_id != 0u32),
+            13u64 => walk_ndcs(mut c, mut sys.guest.cart, mut ar, sys.host.cart.chip_id != 0u32),
             14u64 => walk_gbac(mut c),
             15u64 => walk_gpug(mut c, mut sys.guest.video, mut sys.guest.lcd, mut sys.guest.vram, mut ar),
             16u64 => walk_engine(mut c, mut sys.guest.video.engine[0u64], sys.guest.lcd.disp_cnt),

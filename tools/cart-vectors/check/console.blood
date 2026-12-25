@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The console around the cartridge slot as the checker provides it: the slot's state, the
+/// image, and the three calls the slot makes, checked against the recorded stream.
+namespace nds;
+
+pub struct Guest {
+    cart: Cart = Cart {},
+    exmemcnt0: u32 = 0,
+    exmemcnt1: u32 = 0,
+}
+pub struct Host {
+    cart: CartHost = CartHost {},
+    feed: Feed = Feed {},
+}
+pub struct Sys {
+    guest: Guest = Guest {},
+    host: Host = Host {},
+}
+
+pub const BIOS7: u64 = 0
+pub const BIOS7_LEN: u64 = 0x4000
+pub const SRAM: u64 = 0x4000
+/// BIOS7 and 1 MiB of save memory.
+pub struct Arena { b: [u8; 1064960] }
+
+// The stream's record kinds and tags, in the order of RefcoreHooks.h.
+const K_NONE: u32 = 0
+const K_FRAME: u32 = 1
+const K_READ: u32 = 4
+const K_WRITE: u32 = 5
+const K_FIRE: u32 = 7
+const K_SCHEDULE: u32 = 8
+const K_SET_IRQ: u32 = 10
+const K_DMA_CHECK: u32 = 19
+const K_CART_DMA: u32 = 38
+const K_CART_SELECT: u32 = 39
+const TAG_CART: u32 = 6
+const TAG_MEMCTL: u32 = 17
+const TAG_GBA: u32 = 18
+
+/// What the generator marks in a `None` record, in `a`.
+const MARK_CASE: u32 = 0         // b direct boot, c EXMEMCNT of the ARM9, d of the ARM7
+const MARK_SAVE: u32 = 1         // a save range: b start, c length
+const MARK_FIELD: u32 = 2        // b field, c and d its new value
+const MARK_SRAM_CRC: u32 = 3     // d
+const MARK_KEY1_CRC: u32 = 4     // d
+const MARK_SECURE_CRC: u32 = 5   // d
+const MARK_CHECK: u32 = 6        // compare every field
+const MARK_RESET: u32 = 7        // the console is reset
+const MARK_BOOT: u32 = 8         // direct boot
+const MARK_LOADED: u32 = 9       // a savestate of the slot is loaded; b its cart active
+const MARK_INSERT: u32 = 10      // rom<b>.bin goes in the slot; c the reference takes it
+
+const RECORD_BYTES: u64 = 40
+const PRINTED: u64 = 12
+
+/// The fields of the slot, in the order of the generator.
+const SHARED_FIELDS: u64 = 22
+const PORT_FIELDS: u64 = 14
+const PORT_BASE: u64 = 32
+const FIELDS: u64 = 64
+
+struct Record {
+    kind: u32,
+    from: u32,
+    to: u32,
+    depth: u8,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+}
+
+pub struct Feed {
+    data: Vec<u8> = Vec.new(),     // the whole stream file
+    first: u64 = 0,                // the byte its records start at
+    count: u64 = 0,
+    next: u64 = 0,
+    depth: u8 = 0,                 // of the call being driven
+    at: u64 = 0,                   // its record
+    drives_dma: bool = false,      // it is a CartDMA call, which made no other one
+    marked: bool = false,          // a generated stream: saves and state are compared
+    want_saves: Vec<SaveRange> = Vec.new(),
+    fields: [u64; 64] = [0u64; 64],
+    failures: u64 = 0,
+    messages: Vec<str> = Vec.new(),
+    calls: u64 = 0,
+    made: u64 = 0,                 // calls the slot made
+    saves: u64 = 0,
+    checks: u64 = 0,
+    bench: bool = false,           // the slot's calls are not checked
+}
+
+fn Feed.record(f: Feed, index: u64) -> Record {
+    let at: u64 = f.first + index * RECORD_BYTES
+    Record {
+        kind: f.data[at].to_u32(),
+        from: f.data[at + 1u64].to_u32(),
+        to: f.data[at + 2u64].to_u32(),
+        depth: f.data[at + 3u64],
+        a: std.bytes.load_u32_le(f.data, at + 24u64),
+        b: std.bytes.load_u32_le(f.data, at + 28u64),
+        c: std.bytes.load_u32_le(f.data, at + 32u64),
+        d: std.bytes.load_u32_le(f.data, at + 36u64),
+    }
+}
+
+fn Feed.differs(mut f: Feed, what: str, ours: u64, reference: u64) {
+    f.failures += 1u64
+    if f.failures <= PRINTED {
+        let at: u64 = f.at
+        f.messages.push("  record $at: $what is $ours, reference $reference")
+    }
+}
+
+/// A marker inside or between calls.
+fn Feed.mark(mut f: Feed, r: Record) {
+    if r.a == MARK_SAVE {
+        f.want_saves.push(SaveRange { at: r.b, len: r.c })
+    } else if r.a == MARK_FIELD {
+        f.fields[r.b.to_u64()] = r.c.to_u64() | (r.d.to_u64() << 32u64)
+    }
+}
+
+/// The next call the reference's slot made inside the call being driven.
+fn Feed.expect(mut f: Feed, kind: u32) -> Option<Record> {
+    while f.next < f.count {
+        let r: Record = f.record(f.next)
+        if r.depth <= f.depth { break }
+        f.next += 1u64
+        if r.kind == K_NONE {
+            f.mark(r)
+            continue
+        }
+        if r.from != TAG_CART || r.kind != kind {
+            f.differs("the kind of a call the slot makes", kind.to_u64(), r.kind.to_u64())
+            return Option.None
+        }
+        f.made += 1u64
+        return Option.Some(r)
+    }
+    f.differs("the kind of a call the reference does not make", kind.to_u64(), 0u64)
+    Option.None
+}
+
+/// Passes what others did inside a call the slot made.
+fn Feed.skip_below(mut f: Feed, depth: u8) {
+    while f.next < f.count {
+        let r: Record = f.record(f.next)
+        if r.depth <= depth { break }
+        f.next += 1u64
+        if r.kind == K_NONE {
+            f.mark(r)
+        } else if r.to == TAG_CART || r.from == TAG_CART {
+            f.differs("a cartridge call that is not the slot's to make, of kind", 0u64, r.kind.to_u64())
+        }
+    }
+}
+
+fn schedule_event(mut sys: Sys, id: u32, periodic: bool, delay: u32, func: u32, param: u32) {
+    if sys.host.feed.bench { return }
+    match sys.host.feed.expect(K_SCHEDULE) {
+        Option.Some(r) => {
+            // bits 17 and 18 say what the scheduler did with it
+            let what: u64 = (r.a & 0x1_FFFFu32).to_u64()
+            let ours: u64 = (id | (func << 8u32) | (if periodic { 0x1_0000u32 } else { 0u32 })).to_u64()
+            if what != ours { sys.host.feed.differs("the event and function scheduled", ours, what) }
+            if r.b != param { sys.host.feed.differs("the event parameter", param.to_u64(), r.b.to_u64()) }
+            if r.c != delay { sys.host.feed.differs("the event delay", delay.to_u64(), r.c.to_u64()) }
+            sys.host.feed.skip_below(r.depth)
+        }
+        Option.None => {}
+    }
+}
+
+fn set_irq(mut sys: Sys, mut ar: Arena, num: u32, irq: u32) {
+    if sys.host.feed.bench { return }
+    match sys.host.feed.expect(K_SET_IRQ) {
+        Option.Some(r) => {
+            if r.a != num { sys.host.feed.differs("the CPU of the interrupt", num.to_u64(), r.a.to_u64()) }
+            if r.b != irq { sys.host.feed.differs("the interrupt", irq.to_u64(), r.b.to_u64()) }
+            sys.host.feed.skip_below(r.depth)
+        }
+        Option.None => {}
+    }
+}
+
+// The records the slot makes of its own calls (stream.blood). A call the checker drives has
+// its record taken already, so only a DMA check the slot makes by itself is one more.
+
+fn recording(sys: Sys) -> bool { true }
+
+fn record_cart_dma(mut sys: Sys, num: u32) {
+    if sys.host.feed.drives_dma || sys.host.feed.bench { return }
+    match sys.host.feed.expect(K_CART_DMA) {
+        Option.Some(r) => { if r.a != num { sys.host.feed.differs("the CPU of the DMA call", num.to_u64(), r.a.to_u64()) } }
+        Option.None => {}
+    }
+}
+
+fn record_cart_select(mut sys: Sys, num: u32) {}
+
+fn close_call(mut sys: Sys) {}
+
+const ERROR_NO_CART: u32 = 4
+
+/// Every case that reaches the cartridge has inserted one.
+fn stop_run(mut sys: Sys, why: u32) {
+    sys.host.feed.differs("the slot stopping the run, error", why.to_u64(), 0u64)
+}
+
+fn check_dmas(mut sys: Sys, cpu: u32, mode: u32) {
+    if sys.host.feed.bench { return }
+    match sys.host.feed.expect(K_DMA_CHECK) {
+        Option.Some(r) => {
+            if r.a != cpu { sys.host.feed.differs("the CPU of the DMA check", cpu.to_u64(), r.a.to_u64()) }
+            if r.b != mode { sys.host.feed.differs("the DMA start mode", mode.to_u64(), r.b.to_u64()) }
+            sys.host.feed.skip_below(r.depth)
+        }
+        Option.None => {}
+    }
+}

@@ -8,7 +8,8 @@ are parts of the video hardware.
 Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM, BIOS), CP15
 with the protection unit, the access timing tables, the main loop with its event list,
 interrupts, halt and sleep, the timers, the DMA channels, the system control registers, the
-timing of the LCD and the sound unit with its mixer. The behaviour is that of melonDS 94f9bf5,
+timing of the LCD, the sound unit with its mixer, the cartridge slot with a retail cartridge
+and its save memory, and slot 2 with nothing in it. The behaviour is that of melonDS 94f9bf5,
 its bugs included.
 
 The other devices are not in the loop yet. A run reads the
@@ -47,7 +48,7 @@ first call into a missing device, so it is for reading the generated code, not f
 |---|---|
 | `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, and the registers and buffers of every device |
 | `Sys.derived` | Translation cache, TCM placement, ARM7 code times |
-| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output |
+| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output, the ROM and the save ranges to write |
 | `Cpu` (one per CPU) | Registers, banks, pipeline, fetch state and working copies of its lines |
 | `Arena` | One array with every RAM and per-page table, mapped by the host |
 
@@ -62,8 +63,8 @@ A `Sys` is 4 MiB. A program that builds one raises its stack limit first.
 
 ```
 nds replay STATE STREAM FRAMES BIOSDIR [OPTION...]
-nds bench  STATE STREAM FRAMES BIOSDIR
-nds follow STATE STREAM BIOSDIR
+nds bench  STATE STREAM FRAMES BIOSDIR [OPTION...]
+nds follow STATE STREAM BIOSDIR [OPTION...]
 ```
 
 `STATE` is a melonDS savestate (version 14, gzipped or not), `STREAM` the reference's stream
@@ -89,8 +90,20 @@ refcore run --rom ROM --state S --frames 600 --stream /dev/fd/3 3>&1 >/dev/null 
 the reading of the stream. `follow` makes the calls of a stream that no main loop produced,
 as `refcore quirks` writes them.
 
-| Option of `replay` | Meaning |
+A run that uses the cartridge needs its ROM, named by `--rom`. The file is mapped read only.
+Without it a savestate still loads, and the first access of the cartridge in the state stops
+the run. With it, a savestate of another cartridge, or of none, is refused. `--save` names
+the save memory the cartridge holds when it goes in. A savestate replaces it. The core writes
+no file: after a load, a snapshot restore or a write of the guest it lists the ranges of save
+memory in `sys.host.cart.saved`, for a host to write to its save file.
+
+`follow` takes `--rom` and `--save`, `bench` also `--hooks` and `--rederive`, and `replay` all
+options.
+
+| Option | Meaning |
 |---|---|
+| `--rom FILE` | The ROM of the cartridge in slot 1 |
+| `--save FILE` | Its save memory at insertion |
 | `--no-trace` | Run without the instruction trace; its columns then count nothing |
 | `--hooks FILE` | Hook the addresses in `FILE`, lines of `x CPU HEXADDR` (CPU 9 or 7) |
 | `--print-hits` | Print the registers at every stop on stderr |
@@ -130,8 +143,9 @@ runs a loop that looks none of them up.
 | `nds replay` against `refcore run --hash` | Frames of a real program match the reference, call for call |
 | `nds follow` on the streams of `refcore quirks` | Nine of the ten rare scheduler cases. It cannot make the sleeping pass of `sleep` |
 | `nds follow` on the streams of `refcore cases` | DMA and timer cases match, call for call |
+| [tools/cart-vectors](../tools/cart-vectors/README.md) | The cartridge slot matches the reference's, call for call, with the save memory and the state |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
-| `blood test` | Stops, savestates, snapshots, the loop's scheduling rules and the sound unit's place in the console |
+| `blood test` | Stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit and the cartridge slots in the console |
 | [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
@@ -149,19 +163,21 @@ runs a loop that looks none of them up.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- IPC, the cartridge, 3D, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math registers, the keys
+- IPC, 3D, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math registers, the keys
   and the DMA fill registers are not in the loop: a run stops at its first call into one
   without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels are not
   kept. Their state loads and saves.
 - The sound unit has no interpolation, no 10-bit output and no output rate but 48000 Hz (see
   [its other limits](../tools/spu-vectors/README.md#known-limits)). The microphone hears silence.
 - A request for GBA mode ends the run with an error.
+- Only a retail cartridge goes in slot 1. A ROM that needs a homebrew, R4, NAND save, infrared
+  or Bluetooth cartridge is refused, as is a DSi-enhanced one. A savestate of a homebrew
+  cartridge loads and saves without a ROM.
 - A savestate with a slot-2 cartridge (`GBCS`) is refused.
 - A savestate holding a value this core would trap on, such as a timer shift of 3, is refused;
   melonDS loads it.
 - A savestate holds 16 MiB of main RAM and the console has 4 MiB: a load skips the rest and a
   save writes zeros.
-- A load does not check that the cartridge and firmware in the file are the ones the host
-  uses.
+- A load does not check that the firmware in the file is the one the host uses.
 - When the ARM9 takes an exception whose vector it may not execute, melonDS stops the
   emulator. Here the run ends with an error.

@@ -2,66 +2,12 @@
 // Ported from melonDS (NDSCart.cpp, GBACart.cpp). Copyright 2016-2026 melonDS
 // team.
 
-/// The cartridge's state and the `NDSC`, `NDCS` and `GBAC` sections. Save memory is in the
-/// arena.
+/// The `NDSC`, `NDCS` and `GBAC` sections of a savestate. The state itself is `Cart`
+/// (cart_slot.blood); save memory is in the arena.
 namespace nds;
 
-pub const CART_NONE: u32 = 0
-pub const CART_RETAIL: u32 = 0x101
 /// No save memory. Test programs are of this type.
 pub const CART_HOMEBREW: u32 = 0x201
-
-/// The ROM and SPI registers one CPU sees.
-@derive(Copy)
-pub struct CartInterface {
-    spi_cnt: u16 = 0,             // AUXSPICNT
-    spi_data: u8 = 0,
-    rom_cnt: u32 = 0,             // ROMCTRL
-    rom_command: [u8; 8] = [0u8; 8],
-    key2_seed0: u64 = 0,
-    key2_seed1: u64 = 0,
-    rom_transfer_pos: u32 = 0,
-    rom_transfer_len: u32 = 0,
-    rom_data: [u32; 2] = [0u32; 2],
-    rom_data_pos_cpu: u32 = 0,
-    rom_data_pos_cart: u32 = 0,
-    rom_data_count: u32 = 0,
-    rom_data_late: bool = false,
-    spi_selected: bool = false,
-}
-
-@derive(Copy)
-pub struct Cart {
-    // the slot
-    logical_num: u8 = 0,
-    key2_x: u64 = 0,
-    key2_y: u64 = 0,
-    cpu_select: u8 = 0,
-    power_state: u8 = 0,
-    cart_active: bool = false,
-    interface: [CartInterface; 2] = [CartInterface {}; 2],
-    /// The KEY1 table last built: by insertion, the secure area or the handshake. A
-    /// savestate does not hold it.
-    key1_buf: [u32; 1042] = [0u32; 1042],
-    // the cartridge
-    cart_type: u32 = 0,
-    cart_checksum: u32 = 0,
-    reset_state: bool = false,
-    cmd_enc_mode: u32 = 0,
-    data_enc_mode: u32 = 0,
-    dsi_mode: bool = false,
-    rom_cmd: [u8; 8] = [0u8; 8],
-    rom_addr: u32 = 0,
-    spi_selected: bool = false,   // the reference keeps it for this type but never sets it
-    // its save memory, `SRAM..SRAM + sram_length` in the arena
-    sram_length: u32 = 0,
-    sram_pos: u32 = 0,
-    sram_cmd: u8 = 0,
-    sram_addr: u32 = 0,
-    sram_status: u8 = 0,
-    sram_save_addr: u32 = 0,
-    sram_save_len: u32 = 0,
-}
 
 fn walk_interface(mut c: Codec, mut f: CartInterface) {
     c.u16(mut f.spi_cnt)
@@ -80,39 +26,61 @@ fn walk_interface(mut c: Codec, mut f: CartInterface) {
     c.b8(mut f.spi_selected)
 }
 
-fn walk_ndsc(mut c: Codec, mut s: Cart) {
-    c.u8(mut s.logical_num)
+/// `inserted`: a cartridge is in the slot, and `s` still holds its type, checksum and save
+/// length, which the file must have too. The reference loads `NDSC` of another cartridge's
+/// state and leaves the card as it was.
+fn walk_ndsc(mut c: Codec, mut s: Cart, inserted: bool) {
+    c.u8_max("LogicalNum", mut s.logical_num, 0u8)
     c.u64(mut s.key2_x)
     c.u64(mut s.key2_y)
     c.u8_max("CPUSelect", mut s.cpu_select, 1u8)
-    c.u8(mut s.power_state)
+    let at: u64 = c.pos
+    let power: u8 = c.raw8(s.power_state)
+    if c.mode == .Check && power != 2u8 { c.fail_at(at, "PowerState = $power is not 2, which a DS always has") }
+    if c.mode == .Load { s.power_state = power }
     c.b8(mut s.cart_active)
     for i in 0u64..2u64 { walk_interface(mut c, mut s.interface[i]) }
     let at: u64 = c.pos
     c.cart_type = c.raw32(s.cart_type)
-    if c.mode == .Check && c.cart_type != CART_NONE && c.cart_type != CART_RETAIL
-        && c.cart_type != CART_HOMEBREW {
-        c.fail_at(at, "cartridge type ${in_hex(c.cart_type.to_u64())} is not supported")
+    if c.mode == .Check {
+        if c.cart_type != CART_NONE && c.cart_type != CART_RETAIL && c.cart_type != CART_HOMEBREW {
+            c.fail_at(at, "cartridge type ${in_hex(c.cart_type.to_u64())} is not supported")
+        } else if inserted && c.cart_type == CART_NONE {
+            c.fail_at(at, "the state holds no cartridge, and one is in the slot")
+        } else if inserted && c.cart_type != s.cart_type {
+            c.fail_at(at, "the state's cartridge type is ${in_hex(c.cart_type.to_u64())}, the inserted cartridge's is ${in_hex(s.cart_type.to_u64())}")
+        }
     }
-    if c.mode == .Load {
-        s.cart_type = c.cart_type
-        if s.cart_type == CART_NONE { s.cart_active = false }
+    if c.mode == .Load { s.cart_type = c.cart_type }
+    let at: u64 = c.pos
+    let checksum: u32 = c.raw32(s.cart_checksum)
+    if c.mode == .Check && inserted && checksum != s.cart_checksum {
+        c.fail_at(at, "the state was made with another ROM: its cartridge checksum is ${in_hex(checksum.to_u64())}, the inserted ROM's is ${in_hex(s.cart_checksum.to_u64())}")
     }
-    c.u32(mut s.cart_checksum)
+    if c.mode == .Load { s.cart_checksum = checksum }
 }
 
-fn walk_ndcs(mut c: Codec, mut s: Cart, mut ar: Arena) {
+fn walk_ndcs(mut c: Codec, mut s: Cart, mut ar: Arena, inserted: bool) {
     c.b8(mut s.reset_state)
-    c.u32(mut s.cmd_enc_mode)
-    c.u32(mut s.data_enc_mode)
-    c.b8(mut s.dsi_mode)
+    c.u32_max("CmdEncMode", mut s.cmd_enc_mode, 2u32)
+    let at: u64 = c.pos
+    let data_mode: u32 = c.raw32(s.data_enc_mode)
+    if c.mode == .Check && data_mode != 0u32 && data_mode != 2u32 {
+        c.fail_at(at, "DataEncMode = $data_mode is not 0 or 2")
+    }
+    if c.mode == .Load { s.data_enc_mode = data_mode }
+    refuse_set(mut c, mut s.dsi_mode, true, "DSiMode is set, which a DS cartridge does not have")
     c.u8s(mut s.rom_cmd)
     c.u32(mut s.rom_addr)
-    c.b8(mut s.spi_selected)
+    // only a type without save memory selects the card itself
+    refuse_set(mut c, mut s.spi_selected, c.cart_type == CART_RETAIL,
+               "the card's SPISelected is set, which a retail cartridge does not do")
     if c.cart_type == CART_RETAIL {
         let at: u64 = c.pos
         let len: u32 = c.raw32(s.sram_length)
-        if c.mode == .Check && len.to_u64() > SRAM_LEN {
+        if c.mode == .Check && inserted && len != s.sram_length {
+            c.fail_at(at, "SRAMLength = $len is not the inserted cartridge's ${s.sram_length}")
+        } else if c.mode == .Check && len.to_u64() > SRAM_LEN {
             c.fail_at(at, "SRAMLength = $len is out of range (limit $SRAM_LEN)")
         }
         if c.mode == .Load { s.sram_length = len }
@@ -122,10 +90,24 @@ fn walk_ndcs(mut c: Codec, mut s: Cart, mut ar: Arena) {
         c.u32(mut s.sram_pos)
         c.u8(mut s.sram_cmd)
         c.u32(mut s.sram_addr)
-        c.u8(mut s.sram_status)
+        let at: u64 = c.pos
+        let status: u8 = c.raw8(s.sram_status)
+        // write enable and the two block protect bits
+        if c.mode == .Check && (status & 0xF1u8) != 0u8 {
+            c.fail_at(at, "SRAMStatus = ${in_hex(status.to_u64())} has bits outside 0xe")
+        }
+        if c.mode == .Load { s.sram_status = status }
         c.u32(mut s.sram_save_addr)
         c.u32(mut s.sram_save_len)
     }
+}
+
+/// A flag the console never sets where `never` holds.
+fn refuse_set(mut c: Codec, mut v: bool, never: bool, reason: str) {
+    let at: u64 = c.pos
+    let x: u8 = c.raw8(if v { 1u8 } else { 0u8 })
+    if c.mode == .Check && never && x != 0u8 { c.fail_at(at, reason) }
+    if c.mode == .Load { v = x != 0u8 }
 }
 
 /// Slot 2 is empty: the reference writes two zeros then. Given a file with a cartridge

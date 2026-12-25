@@ -110,6 +110,10 @@ fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
         if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
         sound_mix(mut sys, mut ar, e.param)
         if recording(sys) { close_call(mut sys) }
+    } else if tag == TAG_CART {
+        if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
+        cart_event(mut sys, mut ar, id, e.func)
+        if recording(sys) { close_call(mut sys) }
     } else {
         fire_unwritten(mut sys, mut ar, tag, id, e.func, e.param)
     }

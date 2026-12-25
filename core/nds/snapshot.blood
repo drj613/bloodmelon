@@ -62,4 +62,6 @@ pub fn restore_snapshot(s: Snapshot, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut
     forget_stop(mut sys.host.hooks[0u64])
     forget_stop(mut sys.host.hooks[1u64])
     rederive(mut c9, mut sys, mut ar)
+    // the save memory went back, so the host's file is behind it
+    cart_state_loaded(mut sys)
 }

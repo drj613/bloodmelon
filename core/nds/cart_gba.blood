@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, GBACart.cpp). Copyright 2016-2026 melonDS team.
+
+/// Slot 2 with nothing in it: 0x08000000..0x0AFFFFFF, which EXMEMCNT bit 7 gives to one CPU.
+/// The other CPU reads 0. Writes have no effect, so there is no write function.
+namespace nds;
+
+/// What a read of `width` bits at `addr`, which is aligned to it, returns to `cpu`.
+pub fn cart_gba_read(sys: Sys, cpu: u32, width: u32, addr: u32) -> u32 {
+    let owner: u32 = if (sys.guest.exmemcnt0 & 0x80) != 0 { 1u32 } else { 0u32 }
+    if cpu != owner { return 0u32 }
+    let ones: u32 = if width == 8u32 { 0xFFu32 } else if width == 16u32 { 0xFFFFu32 } else { 0xFFFF_FFFFu32 }
+    // the save area: no chip drives the bus
+    if addr >= 0x0A00_0000u32 { return ones }
+
+    // an open bus returns the address, over lines that decay with the owner's access time
+    let cnt: u32 = if owner == 1u32 { sys.guest.exmemcnt1 } else { sys.guest.exmemcnt0 }
+    let decays: [u32; 4] = [0xFE08u32, 0u32, 0u32, 0xFFFFu32]
+    let decay: u32 = decays[((cnt >> 2u32) & 3u32).to_u64()]
+    let half: u32 = ((addr >> 1u32) & 0xFFFFu32) | decay
+    if width == 8u32 { return (if (addr & 1u32) != 0u32 { half >> 8u32 } else { half }) & 0xFFu32 }
+    if width == 16u32 { return half }
+    half | ((((addr.wrapping_add(2u32) >> 1u32) & 0xFFFFu32) | decay) << 16u32)
+}

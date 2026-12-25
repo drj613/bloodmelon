@@ -9,12 +9,22 @@ pub struct Options {
     stream: str,
     frames: u64 = 0,
     bios: str,
+    rom: str = "",
+    save: str = "",
     trace: bool = true,
     hooks: str = "",
     print_hits: bool = false,
     churn: u64 = 0,
     rederive: u64 = 0,
     pause: u64 = 0,
+}
+
+/// Whether `command` has the option `name`. `replay` has them all, and names an unknown one
+/// itself.
+fn takes(command: str, name: str) -> bool {
+    if name == "--rom" || name == "--save" { return true }
+    if name == "--hooks" || name == "--rederive" { return command != "follow" }
+    command == "replay"
 }
 
 /// `args` from the command on. Nothing, with a message printed, when they do not parse.
@@ -30,12 +40,21 @@ pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
     let i: u64 = bios + 1u64
     while i < args.len() {
         let a: str = args[i].clone()
+        if !takes(args[0u64].clone(), a.clone()) {
+            std.sys.Stdio.eprintln("nds: ${args[0u64]} has no option $a")
+            return Option.None
+        }
         if a == "--no-trace" { o.trace = false }
         else if a == "--print-hits" { o.print_hits = true }
-        else if (a == "--hooks" || a == "--churn" || a == "--rederive" || a == "--pause") && i + 1u64 < args.len() {
+        else if (a == "--rom" || a == "--save" || a == "--hooks" || a == "--churn" || a == "--rederive" || a == "--pause")
+            && i + 1u64 < args.len() {
             i += 1u64
             if a == "--hooks" {
                 o.hooks = args[i].clone()
+            } else if a == "--rom" {
+                o.rom = args[i].clone()
+            } else if a == "--save" {
+                o.save = args[i].clone()
             } else {
                 let Option.Some(v) = number(args[i].clone()) else { return Option.None }
                 if a == "--churn" { o.churn = v }
@@ -47,6 +66,10 @@ pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
             return Option.None
         }
         i += 1u64
+    }
+    if o.save != "" && o.rom == "" {
+        std.sys.Stdio.eprintln("nds: --save names the save memory of a cartridge: give its ROM with --rom")
+        return Option.None
     }
     Option.Some(o)
 }
@@ -106,11 +129,37 @@ fn load_hooks(path: str, mut sys: Sys) -> bool needs { std.sys.Fs, std.sys.Stdio
     true
 }
 
+/// The ROM file mapped read only, or nothing without `--rom`.
+fn map_rom(path: str) -> std.ReadMap needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path == "" { return std.ReadMap.empty() }
+    std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+}
+
+/// The save file, which is only read: the core lists what changes and nothing writes it.
+fn read_save(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path == "" { return Vec.new() }
+    std.sys.Fs.read(path.clone())?
+}
+
+fn unmap(move m: std.ReadMap) {
+    try { std.ReadMap.close(move m)? } catch {
+        _ => {},
+    }
+}
+
 /// Fills the console from the files and opens the stream. Nothing, with a message printed,
 /// when a file is not what it should be.
-fn setup(o: Options, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<Feed> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// `rom` and `save` are the files of `--rom` and `--save`.
+fn setup(o: Options, rom: [u8], save: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<Feed> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return Option.None }
     if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return Option.None }
+    // the cartridge goes in before the state, as in a new console that loads it
+    if o.rom != "" {
+        if cart_insert(mut sys, mut ar, rom, save) is .Some(e) {
+            std.sys.Stdio.eprintln("nds: ${o.rom}: ${cart_error_text(e)}")
+            return Option.None
+        }
+    }
     let Option.Some(state) = read_state(o.state.clone())? else { return Option.None }
     match load_state(state, mut c9, mut c7, mut sys, mut ar) {
         Option.Some(e) => {
@@ -189,8 +238,11 @@ fn actions_of(o: Options) -> StopActions {
 pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
+    let rom: std.ReadMap = map_rom(o.rom.clone())?
+    defer unmap(move rom)
+    let save: Vec<u8> = read_save(o.save.clone())?
     let sys: Sys = Sys.new()
-    let Option.Some(feed) = setup(o, mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
+    let Option.Some(feed) = setup(o, rom.view_of(), save.view_of(), mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
     sys.host.tracing = o.trace
     let actions: StopActions = actions_of(o)
 
@@ -229,8 +281,11 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
 pub fn follow_stream(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
+    let rom: std.ReadMap = map_rom(o.rom.clone())?
+    defer unmap(move rom)
+    let save: Vec<u8> = read_save(o.save.clone())?
     let sys: Sys = Sys.new()
-    let Option.Some(feed) = setup(o, mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
+    let Option.Some(feed) = setup(o, rom.view_of(), save.view_of(), mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
     let ok: bool = follow_all(mut feed, mut sys, mut ar)?
     if !ok { return 4u8 }
     std.sys.Stdio.write_out("records=${sys.host.stream.taken}\n")?
@@ -242,8 +297,11 @@ pub fn follow_stream(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sy
 pub fn bench(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio, Perf } fails { std.sys.IoError } {
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
+    let rom: std.ReadMap = map_rom(o.rom.clone())?
+    defer unmap(move rom)
+    let save: Vec<u8> = read_save(o.save.clone())?
     let sys: Sys = Sys.new()
-    let Option.Some(feed) = setup(o, mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
+    let Option.Some(feed) = setup(o, rom.view_of(), save.view_of(), mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
     let actions: StopActions = StopActions {}
 
     let instr: i64 = open_counter(EV_INSTRUCTIONS)

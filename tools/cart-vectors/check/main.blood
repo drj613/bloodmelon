@@ -1,0 +1,745 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `cartcheck case DIR...` runs generated sequences: DIR holds rom.bin, save.bin, bios7.bin
+/// and stream.bin, and rom1.bin, save1.bin and so on for the cartridges put in later.
+/// `cartcheck replay ROM SAVE STATE STREAM` drives the slot with the calls of a recorded
+/// stream that starts at STATE.
+/// Both require every call the slot makes, every value it returns, the save ranges and the
+/// state to be the reference's.
+/// `cartcheck states ROM SAVE STATE...` loads savestates and reads their save memory back
+/// through the SPI registers.
+/// `cartcheck bench ROM SAVE STATE STREAM PASSES` drives the calls without comparing, for
+/// counting instructions and resident memory.
+namespace nds;
+
+const LIMIT: u64 = 0x1000_0000
+
+struct Cursor { at: u64 }
+
+fn Cursor.u8(mut c: Cursor, d: [u8]) -> u8 {
+    c.at += 1u64
+    d[c.at - 1u64]
+}
+fn Cursor.flag(mut c: Cursor, d: [u8]) -> bool { c.u8(d) != 0u8 }
+fn Cursor.u16(mut c: Cursor, d: [u8]) -> u16 {
+    c.at += 2u64
+    std.bytes.load_u16_le(d, c.at - 2u64)
+}
+fn Cursor.u32(mut c: Cursor, d: [u8]) -> u32 {
+    c.at += 4u64
+    std.bytes.load_u32_le(d, c.at - 4u64)
+}
+fn Cursor.u64(mut c: Cursor, d: [u8]) -> u64 {
+    let low: u64 = c.u32(d).to_u64()
+    low | (c.u32(d).to_u64() << 32u64)
+}
+
+/// The body of a savestate section, or 0.
+fn section_body(d: [u8], tag: u32) -> u64 {
+    let at: u64 = 16u64
+    while at + 16u64 <= d.len() {
+        let len: u64 = std.bytes.load_u32_le(d, at + 4u64).to_u64()
+        if len < 16u64 { return 0u64 }
+        if std.bytes.load_u32_le(d, at) == tag { return at + 16u64 }
+        at += len
+    }
+    0u64
+}
+
+const NDSG: u32 = 0x4753_444E
+const NDSC: u32 = 0x4353_444E
+const NDCS: u32 = 0x5343_444E
+
+/// What a load of `NDSC`, `NDCS` and EXMEMCNT gives the slot, as the reference loads them.
+fn load_cart_state(mut sys: Sys, mut ar: Arena, d: [u8]) -> bool {
+    let slot: u64 = section_body(d, NDSC)
+    let card: u64 = section_body(d, NDCS)
+    let console: u64 = section_body(d, NDSG)
+    if slot == 0u64 || card == 0u64 || console == 0u64 { return false }
+    sys.guest.exmemcnt0 = std.bytes.load_u16_le(d, console + 0x101_8004u64).to_u32()
+    sys.guest.exmemcnt1 = std.bytes.load_u16_le(d, console + 0x101_8006u64).to_u32()
+
+    let c: Cursor = Cursor { at: slot }
+    sys.guest.cart.logical_num = c.u8(d)
+    sys.guest.cart.key2_x = c.u64(d)
+    sys.guest.cart.key2_y = c.u64(d)
+    sys.guest.cart.cpu_select = c.u8(d)
+    sys.guest.cart.power_state = c.u8(d)
+    sys.guest.cart.cart_active = c.flag(d)
+    for n in 0u64..2u64 {
+        sys.guest.cart.interface[n].spi_cnt = c.u16(d)
+        sys.guest.cart.interface[n].spi_data = c.u8(d)
+        sys.guest.cart.interface[n].rom_cnt = c.u32(d)
+        for i in 0u64..8u64 { sys.guest.cart.interface[n].rom_command[i] = c.u8(d) }
+        sys.guest.cart.interface[n].key2_seed0 = c.u64(d)
+        sys.guest.cart.interface[n].key2_seed1 = c.u64(d)
+        sys.guest.cart.interface[n].rom_transfer_pos = c.u32(d)
+        sys.guest.cart.interface[n].rom_transfer_len = c.u32(d)
+        for i in 0u64..2u64 { sys.guest.cart.interface[n].rom_data[i] = c.u32(d) }
+        sys.guest.cart.interface[n].rom_data_pos_cpu = c.u32(d)
+        sys.guest.cart.interface[n].rom_data_pos_cart = c.u32(d)
+        sys.guest.cart.interface[n].rom_data_count = c.u32(d)
+        sys.guest.cart.interface[n].rom_data_late = c.flag(d)
+        sys.guest.cart.interface[n].spi_selected = c.flag(d)
+    }
+    let kind: u32 = c.u32(d)
+    let checksum: u32 = c.u32(d)
+    if kind != sys.guest.cart.cart_type || checksum != sys.guest.cart.cart_checksum { return false }
+
+    let c: Cursor = Cursor { at: card }
+    sys.guest.cart.reset_state = c.flag(d)
+    sys.guest.cart.cmd_enc_mode = c.u32(d)
+    sys.guest.cart.data_enc_mode = c.u32(d)
+    sys.guest.cart.dsi_mode = c.flag(d)
+    for i in 0u64..8u64 { sys.guest.cart.rom_cmd[i] = c.u8(d) }
+    sys.guest.cart.rom_addr = c.u32(d)
+    sys.guest.cart.spi_selected = c.flag(d)
+    let length: u32 = c.u32(d)
+    if length.to_u64() > ar.b.len() - SRAM { return false }
+    sys.guest.cart.sram_length = length
+    for i in 0u64..length.to_u64() { ar.b[SRAM + i] = d[c.at + i] }
+    c.at += length.to_u64()
+    sys.guest.cart.sram_pos = c.u32(d)
+    sys.guest.cart.sram_cmd = c.u8(d)
+    sys.guest.cart.sram_addr = c.u32(d)
+    sys.guest.cart.sram_status = c.u8(d)
+    sys.guest.cart.sram_save_addr = c.u32(d)
+    sys.guest.cart.sram_save_len = c.u32(d)
+    cart_state_loaded(mut sys)
+    true
+}
+
+fn pack(b: [u8; 8]) -> u64 {
+    let v: u64 = 0u64
+    for i in 0u64..8u64 { v |= b[i].to_u64() << (i * 8u64) }
+    v
+}
+
+fn bit(v: bool) -> u64 { if v { 1u64 } else { 0u64 } }
+
+/// Field `i` of the slot, numbered as the generator numbers them.
+fn state_field(sys: Sys, i: u64) -> u64 {
+    if i >= PORT_BASE {
+        let n: u64 = (i - PORT_BASE) / 16u64
+        let at: u64 = (i - PORT_BASE) % 16u64
+        if n >= 2u64 { return 0u64 }
+        return match at {
+            0u64 => sys.guest.cart.interface[n].spi_cnt.to_u64(),
+            1u64 => sys.guest.cart.interface[n].spi_data.to_u64(),
+            2u64 => sys.guest.cart.interface[n].rom_cnt.to_u64(),
+            3u64 => pack(sys.guest.cart.interface[n].rom_command),
+            4u64 => sys.guest.cart.interface[n].key2_seed0,
+            5u64 => sys.guest.cart.interface[n].key2_seed1,
+            6u64 => sys.guest.cart.interface[n].rom_transfer_pos.to_u64(),
+            7u64 => sys.guest.cart.interface[n].rom_transfer_len.to_u64(),
+            8u64 => sys.guest.cart.interface[n].rom_data[0u64].to_u64()
+                | (sys.guest.cart.interface[n].rom_data[1u64].to_u64() << 32u64),
+            9u64 => sys.guest.cart.interface[n].rom_data_pos_cpu.to_u64(),
+            10u64 => sys.guest.cart.interface[n].rom_data_pos_cart.to_u64(),
+            11u64 => sys.guest.cart.interface[n].rom_data_count.to_u64(),
+            12u64 => bit(sys.guest.cart.interface[n].rom_data_late),
+            13u64 => bit(sys.guest.cart.interface[n].spi_selected),
+            _ => 0u64,
+        }
+    }
+    match i {
+        0u64 => sys.guest.cart.logical_num.to_u64(),
+        1u64 => sys.guest.cart.key2_x,
+        2u64 => sys.guest.cart.key2_y,
+        3u64 => sys.guest.cart.cpu_select.to_u64(),
+        4u64 => sys.guest.cart.power_state.to_u64(),
+        5u64 => bit(sys.guest.cart.cart_active),
+        6u64 => bit(sys.guest.cart.reset_state),
+        7u64 => sys.guest.cart.cmd_enc_mode.to_u64(),
+        8u64 => sys.guest.cart.data_enc_mode.to_u64(),
+        9u64 => bit(sys.guest.cart.dsi_mode),
+        10u64 => pack(sys.guest.cart.rom_cmd),
+        11u64 => sys.guest.cart.rom_addr.to_u64(),
+        12u64 => bit(sys.guest.cart.spi_selected),
+        13u64 => sys.guest.cart.sram_length.to_u64(),
+        14u64 => sys.guest.cart.sram_pos.to_u64(),
+        15u64 => sys.guest.cart.sram_cmd.to_u64(),
+        16u64 => sys.guest.cart.sram_addr.to_u64(),
+        17u64 => sys.guest.cart.sram_status.to_u64(),
+        18u64 => sys.guest.cart.sram_save_addr.to_u64(),
+        19u64 => sys.guest.cart.sram_save_len.to_u64(),
+        20u64 => sys.guest.cart.cart_type.to_u64(),
+        21u64 => sys.guest.cart.cart_checksum.to_u64(),
+        _ => 0u64,
+    }
+}
+
+fn field_name(i: u64) -> str {
+    let shared: [str; 22] = ["logical slot number", "KEY2 X", "KEY2 Y", "owner CPU", "power state", "cart active",
+        "cartridge reset", "command encryption mode", "data encryption mode", "DSi mode", "cartridge command",
+        "ROM address", "cartridge SPI select", "save length", "save byte position", "save command", "save address",
+        "save status", "save range start", "save range length", "cartridge type", "cartridge checksum"]
+    let port: [str; 14] = ["AUXSPICNT", "AUXSPIDATA", "ROMCTRL", "command bytes", "KEY2 seed 0", "KEY2 seed 1",
+        "transfer position", "transfer length", "data words", "CPU word position", "cartridge word position",
+        "word count", "late flag", "SPI select"]
+    if i < SHARED_FIELDS { return shared[i].clone() }
+    if i >= PORT_BASE && i < PORT_BASE + 16u64 { return port[i - PORT_BASE].clone() }
+    port[i - PORT_BASE - 16u64].clone()
+}
+
+fn compare_fields(mut sys: Sys) {
+    sys.host.feed.checks += 1u64
+    for i in 0u64..FIELDS {
+        let used: bool = i < SHARED_FIELDS || (i >= PORT_BASE && (i - PORT_BASE) % 16u64 < PORT_FIELDS)
+        if !used { continue }
+        let ours: u64 = state_field(sys, i)
+        let reference: u64 = sys.host.feed.fields[i]
+        if ours != reference {
+            let what: str = field_name(i)
+            let which: u64 = if i < PORT_BASE + 16u64 { 9u64 } else { 7u64 }
+            if i >= PORT_BASE { sys.host.feed.differs("(next line is CPU)", which, which) }
+            sys.host.feed.differs(what, ours, reference)
+            // one report a check is enough; take the reference's value and go on
+            sys.host.feed.fields[i] = ours
+        }
+    }
+}
+
+fn marker(mut sys: Sys, mut ar: Arena, r: Record) {
+    if r.a == MARK_CHECK {
+        compare_fields(mut sys)
+    } else if r.a == MARK_SRAM_CRC {
+        let ours: u32 = std.hash.crc32(ar.b[SRAM..SRAM + sys.guest.cart.sram_length.to_u64()])
+        if ours != r.d { sys.host.feed.differs("the CRC of the save memory", ours.to_u64(), r.d.to_u64()) }
+    } else if r.a == MARK_KEY1_CRC {
+        let bytes: [u8; 4168] = [0u8; 4168]
+        for i in 0u64..1042u64 { std.bytes.store_u32_le_slice(mut bytes, i * 4u64, sys.guest.cart.key1_buf[i]) }
+        let ours: u32 = std.hash.crc32(bytes)
+        if ours != r.d { sys.host.feed.differs("the CRC of the KEY1 table", ours.to_u64(), r.d.to_u64()) }
+    } else if r.a == MARK_SECURE_CRC {
+        let out: [u8; 2048] = [0u8; 2048]
+        cart_secure_area(mut sys, ar, mut out)
+        let ours: u32 = std.hash.crc32(out)
+        if ours != r.d { sys.host.feed.differs("the CRC of the decrypted secure area", ours.to_u64(), r.d.to_u64()) }
+    } else if r.a == MARK_RESET {
+        cart_reset(mut sys)
+    } else if r.a == MARK_BOOT {
+        cart_direct_boot(mut sys)
+    } else if r.a == MARK_LOADED {
+        sys.guest.cart.cart_active = r.b != 0u32
+        cart_state_loaded(mut sys)
+    } else {
+        sys.host.feed.mark(r)
+    }
+}
+
+fn compare_saves(mut sys: Sys) {
+    if sys.host.feed.marked {
+        let ours: u64 = sys.host.cart.saved.len()
+        let reference: u64 = sys.host.feed.want_saves.len()
+        if ours != reference {
+            sys.host.feed.differs("the number of save ranges", ours, reference)
+        } else {
+            for i in 0u64..ours {
+                let a: SaveRange = sys.host.cart.saved[i]
+                let b: SaveRange = sys.host.feed.want_saves[i]
+                if a.at != b.at { sys.host.feed.differs("the start of a save range", a.at.to_u64(), b.at.to_u64()) }
+                if a.len != b.len { sys.host.feed.differs("the length of a save range", a.len.to_u64(), b.len.to_u64()) }
+            }
+        }
+    }
+    sys.host.feed.saves += sys.host.cart.saved.len()
+    sys.host.cart.saved.clear()
+    sys.host.feed.want_saves.clear()
+}
+
+fn drive(mut sys: Sys, mut ar: Arena, r: Record) {
+    sys.host.feed.calls += 1u64
+    if r.kind == K_WRITE {
+        cart_write(mut sys, mut ar, r.c, r.b, r.a, r.d)
+    } else if r.kind == K_READ {
+        let value: u32 = cart_read(mut sys, mut ar, r.c, r.b, r.a)
+        if value != r.d { sys.host.feed.differs("the value read", value.to_u64(), r.d.to_u64()) }
+    } else if r.kind == K_FIRE {
+        cart_event(mut sys, mut ar, r.a, r.b)
+    } else if r.kind == K_CART_DMA {
+        sys.host.feed.drives_dma = true
+        cart_check_dma(mut sys, r.a)
+        sys.host.feed.drives_dma = false
+    } else if r.kind == K_CART_SELECT {
+        cart_select(mut sys, r.a)
+    } else {
+        sys.host.feed.differs("an unknown call into the slot, kind", 0u64, r.kind.to_u64())
+    }
+}
+
+fn step(mut sys: Sys, mut ar: Arena) {
+    let index: u64 = sys.host.feed.next
+    let r: Record = sys.host.feed.record(index)
+    sys.host.feed.next = index + 1u64
+    sys.host.feed.at = index
+    sys.host.feed.depth = r.depth
+    if r.kind == K_NONE {
+        marker(mut sys, mut ar, r)
+        // the ranges of a load are marked after it
+        if r.a != MARK_LOADED && r.a != MARK_SAVE { compare_saves(mut sys) }
+    } else if r.to == TAG_MEMCTL && r.kind == K_WRITE && r.a == 0x0400_0204u32 && r.b == 16u32 {
+        // the owner's change of bit 11 follows as a CartSelect call
+        if r.c == 0u32 {
+            sys.guest.exmemcnt0 = (sys.guest.exmemcnt0 & 0x6000u32) | (r.d & 0x88FFu32)
+            sys.guest.exmemcnt1 = (sys.guest.exmemcnt0 & 0xFF80u32) | (sys.guest.exmemcnt1 & 0x7Fu32)
+        } else {
+            sys.guest.exmemcnt1 = (sys.guest.exmemcnt1 & 0xFF80u32) | (r.d & 0x7Fu32)
+        }
+    } else if r.to == TAG_GBA && r.kind == K_READ {
+        sys.host.feed.calls += 1u64
+        let value: u32 = cart_gba_read(sys, r.c, r.b, r.a)
+        if value != r.d { sys.host.feed.differs("the value read from slot 2", value.to_u64(), r.d.to_u64()) }
+    } else if r.to == TAG_CART && r.from != TAG_CART {
+        drive(mut sys, mut ar, r)
+        sys.host.feed.skip_below(r.depth)
+        compare_saves(mut sys)
+    } else if r.from == TAG_CART {
+        sys.host.feed.differs("a call the slot did not make, of kind", 0u64, r.kind.to_u64())
+    }
+}
+
+/// Reads a stream file into the feed. False if it is not one.
+fn open_stream(mut f: Feed, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    f.data = std.sys.Fs.read(path.clone())?
+    if f.data.len() < 24u64 || std.bytes.load_u64_le(f.data, 0u64) != 0x3130_4D52_5453_4352u64 {
+        std.sys.Stdio.eprintln("cartcheck: $path is not a boundary stream")
+        return false
+    }
+    f.first = 24u64 + std.bytes.load_u32_le(f.data, 12u64).to_u64()
+    f.count = (f.data.len() - f.first) / RECORD_BYTES
+    f.next = 0u64
+    true
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path.clone())?
+    if raw.len() < 2u64 || raw[0u64] != 0x1Fu8 || raw[1u64] != 0x8Bu8 { return raw }
+    try {
+        std.compress.gzip.decompress(raw, LIMIT)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("cartcheck: cannot decompress $path: $e")
+            Vec.new()
+        },
+    }
+}
+
+fn insert(mut sys: Sys, mut ar: Arena, rom: [u8], save: [u8]) -> bool needs { std.sys.Stdio } {
+    cart_reset(mut sys)
+    match cart_insert(mut sys, mut ar, rom, save) {
+        Option.Some(e) => {
+            let what: str = match e {
+                CartError.Size { .. } => "the size",
+                CartError.Header => "the header",
+                CartError.Unsupported { kind } => kind,
+            }
+            std.sys.Stdio.eprintln("cartcheck: the ROM is refused: $what")
+            false
+        }
+        Option.None => true,
+    }
+}
+
+fn report(mut sys: Sys, name: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let calls: u64 = sys.host.feed.calls
+    let made: u64 = sys.host.feed.made
+    let saves: u64 = sys.host.feed.saves
+    let checks: u64 = sys.host.feed.checks
+    let failures: u64 = sys.host.feed.failures
+    std.sys.Stdio.write_out("$name: $calls calls into the slot, $made made by it, $saves save ranges, $checks state checks, $failures differences\n")?
+    for i in 0u64..sys.host.feed.messages.len() {
+        let line: str = sys.host.feed.messages[i]
+        std.sys.Stdio.write_out("$line\n")?
+    }
+    failures == 0u64
+}
+
+/// The file, or nothing where the case has none.
+fn read_if_there(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        read_file(path.clone())?
+    } catch {
+        _ => Vec.new(),
+    }
+}
+
+/// Puts another cartridge in the slot, as `r` marks it.
+fn replace(mut sys: Sys, mut ar: Arena, r: Record, rom: [u8], save: [u8]) {
+    sys.host.feed.at = sys.host.feed.next
+    sys.host.feed.next += 1u64
+    sys.host.feed.depth = r.depth
+    let refused: bool = cart_insert(mut sys, mut ar, rom, save) is .Some
+    if refused == (r.c != 0u32) { sys.host.feed.differs("the insertion refused", bit(refused), bit(!(r.c != 0u32))) }
+}
+
+fn run_case(mut ar: Arena, rom: [u8], dir: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let rom1: Vec<u8> = read_if_there("$dir/rom1.bin")
+    let rom2: Vec<u8> = read_if_there("$dir/rom2.bin")
+    let save1: Vec<u8> = read_if_there("$dir/save1.bin")
+    let save2: Vec<u8> = read_if_there("$dir/save2.bin")
+    let save: Vec<u8> = read_file("$dir/save.bin")?
+    let bios: Vec<u8> = read_file("$dir/bios7.bin")?
+    ar.b = [0u8; 1064960]
+    for i in 0u64..BIOS7_LEN { ar.b[BIOS7 + i] = bios[i] }
+
+    // the views go into the slot, so they are made before it
+    let first: [u8] = rom1.view_of()
+    let first_save: [u8] = save1.view_of()
+    let second: [u8] = rom2.view_of()
+    let second_save: [u8] = save2.view_of()
+    let sys: Sys = Sys {}
+    if !open_stream(mut sys.host.feed, "$dir/stream.bin")? { return false }
+    let setup: Record = sys.host.feed.record(0u64)
+    sys.host.feed.next = 1u64
+    sys.host.feed.marked = true
+    if setup.kind != K_NONE || setup.a != MARK_CASE { return false }
+    // flags: bit 0 direct boot, bit 1 no cartridge
+    if (setup.b & 2u32) != 0u32 {
+        cart_reset(mut sys)
+    } else if !insert(mut sys, mut ar, rom, save.view_of()) {
+        return false
+    }
+    if (setup.b & 1u32) != 0u32 { cart_direct_boot(mut sys) }
+    sys.guest.exmemcnt0 = setup.c
+    sys.guest.exmemcnt1 = setup.d
+    // insertion lists nothing the reference writes
+    sys.host.cart.saved.clear()
+    while sys.host.feed.next < sys.host.feed.count {
+        let r: Record = sys.host.feed.record(sys.host.feed.next)
+        if r.kind != K_NONE || r.a != MARK_INSERT {
+            step(mut sys, mut ar)
+        } else if r.b == 1u32 {
+            replace(mut sys, mut ar, r, first, first_save)
+        } else {
+            replace(mut sys, mut ar, r, second, second_save)
+        }
+    }
+    report(mut sys, dir)?
+}
+
+/// The slot of a console that loaded STATE, or false.
+fn start_at(mut sys: Sys, mut ar: Arena, rom: [u8], save: [u8], state: [u8]) -> bool needs { std.sys.Stdio } {
+    if !insert(mut sys, mut ar, rom, save) { return false }
+    if !load_cart_state(mut sys, mut ar, state) {
+        std.sys.Stdio.eprintln("cartcheck: the state does not hold this cartridge")
+        return false
+    }
+    sys.host.cart.saved.clear()
+    true
+}
+
+fn run_replay(mut ar: Arena, rom: [u8], save_path: str, state_path: str, stream_path: str) -> bool
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let save: Vec<u8> = read_file(save_path)?
+    let state: Vec<u8> = read_file(state_path)?
+    let sys: Sys = Sys {}
+    if !open_stream(mut sys.host.feed, stream_path.clone())? { return false }
+    if !start_at(mut sys, mut ar, rom, save.view_of(), state.view_of()) { return false }
+    while sys.host.feed.next < sys.host.feed.count { step(mut sys, mut ar) }
+    report(mut sys, stream_path)?
+}
+
+/// Reads the whole save memory with the chip's read command and compares it with the
+/// state's bytes.
+fn read_back(mut sys: Sys, mut ar: Arena) -> u64 {
+    let length: u64 = sys.guest.cart.sram_length.to_u64()
+    let cpu: u32 = sys.guest.cart.cpu_select.to_u32()
+    let n: u64 = cpu.to_u64()
+    let copy: Vec<u8> = Vec.new()
+    for i in 0u64..length { copy.push(ar.b[SRAM + i]) }
+    // deselect, then select: the next byte is a command
+    cart_write(mut sys, mut ar, cpu, 16u32, 0x0400_01A0u32, 0u32)
+    sys.guest.cart.interface[n].spi_selected = false
+    sys.guest.cart.interface[n].spi_cnt = 0xA040u16
+    // the read command and address 0, whose length is the chip's
+    let kind: u32 = sys.host.cart.save_type
+    let address_bytes: u64 = if kind == SAVE_EEPROM_TINY { 1u64 }
+        else if kind == SAVE_EEPROM && length <= 65536u64 { 2u64 }
+        else { 3u64 }
+    for i in 0u64..address_bytes + 1u64 {
+        cart_write(mut sys, mut ar, cpu, 8u32, 0x0400_01A2u32, if i == 0u64 { 0x03u32 } else { 0u32 })
+        sys.guest.cart.interface[n].spi_cnt &= 0xFF7Fu16
+    }
+    let wrong: u64 = 0u64
+    for i in 0u64..length {
+        cart_write(mut sys, mut ar, cpu, 8u32, 0x0400_01A2u32, 0u32)
+        sys.guest.cart.interface[n].spi_cnt &= 0xFF7Fu16
+        let got: u32 = cart_read(mut sys, mut ar, cpu, 8u32, 0x0400_01A2u32)
+        if got != copy[i].to_u32() { wrong += 1u64 }
+    }
+    wrong
+}
+
+fn run_states(mut ar: Arena, rom: [u8], args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let save: Vec<u8> = read_file(args[2u64].clone())?
+    let good: u64 = 0u64
+    let bytes: u64 = 0u64
+    for i in 3u64..args.len() {
+        let path: str = args[i].clone()
+        let state: Vec<u8> = read_file(path.clone())?
+        let sys: Sys = Sys {}
+        if start_at(mut sys, mut ar, rom, save.view_of(), state.view_of()) {
+            let wrong: u64 = read_back(mut sys, mut ar)
+            if wrong == 0u64 {
+                good += 1u64
+                bytes += sys.guest.cart.sram_length.to_u64()
+            } else {
+                std.sys.Stdio.write_out("$path: $wrong bytes of save memory read back wrong\n")?
+            }
+        } else {
+            std.sys.Stdio.write_out("$path: not loaded\n")?
+        }
+    }
+    let total: u64 = args.len() - 3u64
+    std.sys.Stdio.write_out("states: $good of $total loaded and read back, $bytes bytes of save memory\n")?
+    good == total && total > 0u64
+}
+
+/// The anonymous resident memory of the process, in KiB.
+fn anonymous_kib() -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let text: Vec<u8> = std.sys.Fs.read("/proc/self/status")?
+    let key: [u8; 8] = b"RssAnon:"
+    let at: u64 = 0u64
+    while at + 8u64 < text.len() {
+        let same: bool = true
+        for i in 0u64..8u64 {
+            if text[at + i] != key[i] { same = false }
+        }
+        if same {
+            let value: u64 = 0u64
+            let i: u64 = at + 8u64
+            while i < text.len() && text[i] != 0x0Au8 {
+                if text[i] >= 0x30u8 && text[i] <= 0x39u8 { value = value * 10u64 + (text[i] - 0x30u8).to_u64() }
+                i += 1u64
+            }
+            return value
+        }
+        at += 1u64
+    }
+    0u64
+}
+
+fn run_bench(mut ar: Arena, rom: [u8], args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let save: Vec<u8> = read_file(args[2u64].clone())?
+    let state: Vec<u8> = read_file(args[3u64].clone())?
+    let passes: u64 = if args[5u64].clone() == "0" { 0u64 } else if args[5u64].clone() == "1" { 1u64 } else { 10u64 }
+    let sys: Sys = Sys {}
+    let ok: bool = open_stream(mut sys.host.feed, args[4u64].clone())?
+    // the calls into the slot, taken out of the stream first
+    let calls: Vec<Record> = Vec.new()
+    if ok {
+        while sys.host.feed.next < sys.host.feed.count {
+            let r: Record = sys.host.feed.record(sys.host.feed.next)
+            sys.host.feed.next += 1u64
+            if (r.to == TAG_CART && r.from != TAG_CART) || (r.to == TAG_GBA && r.kind == K_READ) { calls.push(r) }
+        }
+    }
+    sys.host.feed.data = Vec.new()
+    sys.host.feed.bench = true
+    let before: u64 = anonymous_kib()?
+    ok = ok && start_at(mut sys, mut ar, rom, save.view_of(), state.view_of())
+    if ok {
+        let start: Cart = sys.guest.cart
+        let sum: u32 = 0u32
+        for _ in 0u64..passes {
+            sys.guest.cart = start
+            for i in 0u64..calls.len() {
+                let r: Record = calls[i]
+                if r.to == TAG_GBA { sum ^= cart_gba_read(sys, r.c, r.b, r.a) }
+                else if r.kind == K_WRITE { cart_write(mut sys, mut ar, r.c, r.b, r.a, r.d) }
+                else if r.kind == K_READ { sum ^= cart_read(mut sys, mut ar, r.c, r.b, r.a) }
+                else if r.kind == K_FIRE { cart_event(mut sys, mut ar, r.a, r.b) }
+                else if r.kind == K_CART_DMA { cart_check_dma(mut sys, r.a) }
+                else { cart_select(mut sys, r.a) }
+            }
+            sys.host.cart.saved.clear()
+        }
+        let after: u64 = anonymous_kib()?
+        let n: u64 = calls.len()
+        std.sys.Stdio.write_out("bench: $n calls, $passes passes, anonymous memory $before KiB before insertion and $after KiB after, check $sum\n")?
+    }
+    ok
+}
+
+/// Where field `n` of a comma-separated line starts and ends.
+fn column(line: [u8], n: u64) -> (u64, u64) {
+    let from: u64 = 0u64
+    let seen: u64 = 0u64
+    for i in 0u64..line.len() {
+        if line[i] != 0x2Cu8 { continue }
+        if seen == n { return (from, i) }
+        seen += 1u64
+        from = i + 1u64
+    }
+    (from, line.len())
+}
+
+fn column_number(line: [u8], n: u64) -> u64 {
+    let (from, to) = column(line, n)
+    let value: u64 = 0u64
+    for i in from..to { value = value * 10u64 + (line[i] - 0x30u8).to_u64() }
+    value
+}
+
+fn column_text(line: [u8], n: u64) -> str {
+    let (from, to) = column(line, n)
+    (std.text.from_utf8_slice(line[from..to]) ?? "").clone()
+}
+
+/// The CRC-32 of the 2 KiB at the ARM9 program as the cartridge holds them, or 0 where the
+/// list has none.
+fn secure_area_crc(sys: Sys) -> u32 {
+    let arm9: u32 = cart_rom_word(sys, 0x20u32)
+    if arm9 < 0x4000u32 || arm9 >= 0x8000u32 || arm9 + 0x800u32 > sys.host.cart.rom_mask + 1u32 { return 0u32 }
+    let out: [u8; 2048] = [0u8; 2048]
+    for i in 0u32..2048u32 { out[i.to_u64()] = cart_rom_byte(sys, arm9 + i).to_u8() }
+    std.hash.crc32(out)
+}
+
+fn differs_at(name: str, what: str, ours: u64, reference: u64) -> u64 needs { std.sys.Stdio } {
+    if ours == reference { return 0u64 }
+    std.sys.Stdio.eprintln("  insert $name: $what is $ours, reference $reference")
+    1u64
+}
+
+/// Inserts one ROM of the list and returns the number of differences.
+fn check_insertion(mut ar: Arena, rom: [u8], line: [u8]) -> u64 needs { std.sys.Stdio } {
+    let name: str = column_text(line, 0u64)
+    let what: str = column_text(line, 7u64)
+    let want: str = column_text(line, 1u64)
+    let sys: Sys = Sys {}
+    cart_reset(mut sys)
+    let save: Vec<u8> = Vec.new()
+    let kind: str = match cart_insert(mut sys, mut ar, rom, save.view_of()) {
+        Option.Some(e) => match e {
+            CartError.Size { .. } => "size",
+            CartError.Header => "header",
+            CartError.Unsupported { kind } => kind.clone(),
+        },
+        Option.None => "retail",
+    }
+    if kind != want {
+        std.sys.Stdio.eprintln("  insert $name ($what): taken as $kind, reference $want")
+        return 1u64
+    }
+    if kind != "retail" { return 0u64 }
+    differs_at(name, "the chip id", cart_chip_id(sys).to_u64(), column_number(line, 2u64))
+        + differs_at(name, "the checksum", sys.guest.cart.cart_checksum.to_u64(), column_number(line, 3u64))
+        + differs_at(name, "the save type", sys.host.cart.save_type.to_u64(), column_number(line, 4u64))
+        + differs_at(name, "the save length", sys.guest.cart.sram_length.to_u64(), column_number(line, 5u64))
+        + differs_at(name, "the secure area CRC", secure_area_crc(sys).to_u64(), column_number(line, 6u64))
+}
+
+/// DIR/list.csv: the reference's answer to each ROM beside it. DIR/types.bin: pairs of a
+/// game code and the save type the reference gives it.
+fn run_insert(mut ar: Arena, dir: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let list: Vec<u8> = std.sys.Fs.read("$dir/list.csv")?
+    ar.b = [0u8; 1064960]
+    let roms: u64 = 0u64
+    let wrong: u64 = 0u64
+    let from: u64 = 0u64
+    for i in 0u64..list.len() {
+        if list[i] != 0x0Au8 { continue }
+        let line: [u8] = list[from..i]
+        from = i + 1u64
+        let name: str = column_text(line, 0u64)
+        let rom: std.ReadMap = std.os.mmap_ro("$dir/$name")?
+        wrong += check_insertion(mut ar, rom.view_of(), line)
+        std.ReadMap.close(move rom)?
+        roms += 1u64
+    }
+
+    let types: Vec<u8> = std.sys.Fs.read("$dir/types.bin")?
+    let codes: u64 = types.len() / 8u64
+    for i in 0u64..codes {
+        let code: u32 = std.bytes.load_u32_le(types, i * 8u64)
+        let want: u32 = std.bytes.load_u32_le(types, i * 8u64 + 4u64)
+        let ours: u32 = rom_save_type(code)
+        if ours != want {
+            std.sys.Stdio.eprintln("  the save type of code $code is $ours, reference $want")
+            wrong += 1u64
+        }
+    }
+    std.sys.Stdio.write_out("$dir: $roms ROMs inserted, $codes game codes, $wrong differences\n")?
+    wrong == 0u64 && roms > 0u64 && codes > 0u64
+}
+
+const USAGE: str = "usage: cartcheck case DIR...
+       cartcheck insert DIR
+       cartcheck replay ROM SAVE STATE STREAM
+       cartcheck states ROM SAVE STATE...
+       cartcheck bench ROM SAVE STATE STREAM 0|1|10"
+
+/// Maps the ROM at `path` and runs `args` on it.
+fn with_rom(mut ar: Arena, path: str, args: Vec<str>) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
+    let rom: std.ReadMap = std.os.mmap_ro(path.clone())?
+    let ok: bool = try {
+        let command: str = args[0u64].clone()
+        if command == "case" {
+            run_case(mut ar, rom.view_of(), args[1u64].clone())?
+        } else if command == "replay" {
+            run_replay(mut ar, rom.view_of(), args[2u64].clone(), args[3u64].clone(), args[4u64].clone())?
+        } else if command == "states" {
+            run_states(mut ar, rom.view_of(), args)?
+        } else {
+            run_bench(mut ar, rom.view_of(), args)?
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("cartcheck: a file cannot be read: $e")
+            false
+        },
+    }
+    std.ReadMap.close(move rom)?
+    ok
+}
+
+fn start(mut ar: Arena) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
+    let args: Vec<str> = std.os.args()
+    let n: u64 = args.len()
+    let command: str = if n > 0u64 { args[0u64].clone() } else { "" }
+    if command == "case" && n > 1u64 {
+        let ok: bool = true
+        for i in 1u64..n {
+            let dir: str = args[i].clone()
+            let one: Vec<str> = Vec.new()
+            one.push("case")
+            one.push(dir.clone())
+            ok = with_rom(mut ar, "$dir/rom.bin", one)? && ok
+        }
+        ok
+    } else if command == "insert" && n == 2u64 {
+        try {
+            run_insert(mut ar, args[1u64].clone())?
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("cartcheck: a file of the insertion list cannot be read")
+                false
+            },
+        }
+    } else if (command == "replay" && n == 5u64) || (command == "states" && n > 3u64) || (command == "bench" && n == 6u64) {
+        let path: str = args[1u64].clone()
+        with_rom(mut ar, path, args)?
+    } else {
+        std.sys.Stdio.eprintln(USAGE)
+        false
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc } {
+            let ar: Arena = Arena { b: [0u8; 1064960] }
+            try {
+                if start(mut ar)? { 0u8 } else { 1u8 }
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("cartcheck: the ROM cannot be mapped: $e")
+                    2u8
+                },
+            }
+        }
+    }
+}

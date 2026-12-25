@@ -22,6 +22,7 @@ pub const STOP_GX_STALL: u32 = 0x8000_0000
 pub const ERROR_BAD_VECTOR: u32 = 1
 pub const ERROR_GBA_MODE: u32 = 2
 pub const ERROR_STREAM: u32 = 3
+pub const ERROR_NO_CART: u32 = 4
 /// Added to the TAG_* of a part that is not written and was called with the stream off.
 pub const ERROR_UNWRITTEN: u32 = 0x100
 
