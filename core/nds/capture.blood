@@ -2,7 +2,8 @@
 // Ported from melonDS (GPU_Soft.cpp). Copyright 2016-2026 melonDS team.
 
 /// Display capture's writes to VRAM (`SoftRenderer::DoCapture`). Where a line goes is here.
-/// Its pixels are the 2D engine's, which is not written: they come from the stream.
+/// Its pixels are those the 2D engines compose, which is not written: they come from the
+/// stream.
 namespace nds;
 
 /// Line `line`, 0 to 191, of a frame that captures.
@@ -16,7 +17,7 @@ pub fn capture_line(mut sys: Sys, mut ar: Arena, line: u32) {
     let bank: u32 = (cnt >> 16u32) & 3u32
     if (sys.guest.vram.maps[MAP_LCDC.to_u64()] & (1u32 << bank)) == 0u32 { return }
     if !recording(sys) {
-        unwritten(mut sys, TAG_GPU2D)
+        unwritten(mut sys, TAG_LINES2D)
         return
     }
     // in pixels from the start of the bank; the line stays inside it

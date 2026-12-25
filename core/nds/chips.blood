@@ -1,20 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from melonDS (NDS.cpp, SPI.cpp, RTC.cpp). Copyright 2016-2026 melonDS team.
+// Ported from melonDS (NDS.cpp, SPI.cpp, RTC.cpp, Wifi.cpp). Copyright 2016-2026 melonDS team.
 
 /// The chips on the ARM7's serial ports (the SPI bus with the microphone behind it, and the
-/// real-time clock): their reset, and what they call in the rest of the console.
+/// real-time clock) and the Wi-Fi unit: their reset, the unit's power switch, and what they
+/// call in the rest of the console.
 namespace nds;
 
 const IRQ_RTC: u32 = 7
 const IRQ_SPI: u32 = 23
+const IRQ_WIFI: u32 = 24
 
 /// The chips' part of `NDS::Reset`, in its order. The firmware image is in the arena before
-/// this: the SPI bus's reset patches it.
+/// this: the SPI bus's reset patches it, and the Wi-Fi unit's reads its radio tables.
 pub fn chips_reset(mut sys: Sys, mut ar: Arena) {
     mic_reset(mut sys)
     spi_reset(mut sys, mut ar)
     rtc_reset(mut sys)
+    // a copy: the unit's reset writes the arena that holds the image
+    let header: [u8; 512] = [0u8; 512]
+    let _ = std.slice.copy_bytes(mut header[0..512], ar.b[FIRMWARE..FIRMWARE + 512u64])
+    wifi_reset(mut sys, mut ar, header[0..512])
 }
+
+/// `Wifi::SetPowerCnt`, with bit 1 of what was written to POWCNT2.
+pub fn wifi_power(mut sys: Sys, powcnt2: u32) {
+    if recording(sys) { record_wifi_power(mut sys, powcnt2) }
+    wifi_set_power(mut sys, powcnt2)
+    if recording(sys) { close_call(mut sys) }
+}
+
+fn wifi_schedule(mut sys: Sys, periodic: bool, delay: u32) {
+    schedule_event(mut sys, EVENT_WIFI, periodic, delay, 0u32, 0u32)
+}
+
+fn wifi_cancel(mut sys: Sys) { cancel_event(mut sys, EVENT_WIFI) }
+
+fn wifi_raise_irq(mut sys: Sys, mut ar: Arena) { set_irq(mut sys, mut ar, ARM7, IRQ_WIFI) }
 
 fn spi_schedule(mut sys: Sys, delay: u32) { schedule_event(mut sys, EVENT_SPI, false, delay, 0u32, 0u32) }
 

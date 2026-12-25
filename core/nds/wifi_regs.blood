@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Wifi.cpp, NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// The unit's registers, its RAM window, and the baseband and RF chips behind
+/// them. The window repeats every 32 KiB; only its first 4 KiB have side effects
+/// and the other mirrors of the I/O block read and write the values as they are.
+namespace nds;
+
+/// The first address past the unit on the ARM7's bus.
+const WIFI_END: u32 = 0x0481_0000
+
+/// An ARM7 read at or above 0x04800000, `width` 8, 16 or 32 bits.
+/// Out of line: the bus's other register accesses do not pay for it.
+@inline(never)
+pub fn wifi_read(mut sys: Sys, mut ar: Arena, width: u32, addr: u32) -> u32 {
+    if addr >= WIFI_END || !sys.guest.wifi.enabled { return 0 }
+    if width == 8 {
+        // the reference reads the halfword, with its side effects
+        return ((wifi_read16(mut sys, mut ar, addr & ~1u32) >> ((addr & 1) * 8).to_u16()) & 0xFF).to_u32()
+    }
+    let low: u32 = wifi_read16(mut sys, mut ar, addr).to_u32()
+    if width == 16 { return low }
+    low | (wifi_read16(mut sys, mut ar, addr.wrapping_add(2)).to_u32() << 16)
+}
+
+/// An ARM7 write. The unit ignores bytes. Out of line, as `wifi_read`.
+@inline(never)
+pub fn wifi_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, value: u32) {
+    if addr >= WIFI_END || !sys.guest.wifi.enabled || width == 8 { return }
+    wifi_write16(mut sys, mut ar, addr, value.to_u16())
+    if width == 32 { wifi_write16(mut sys, mut ar, addr.wrapping_add(2), (value >> 16).to_u16()) }
+}
+
+/// Halfword `half` of a 64-bit counter.
+@inline
+fn wifi_half(value: u64, half: u32) -> u16 { (value >> ((half & 3) * 16).to_u64()).to_u16() }
+
+@inline
+fn wifi_with_half(value: u64, half: u32, new: u16) -> u64 {
+    let shift: u64 = ((half & 3) * 16).to_u64()
+    (value & ~(0xFFFFu64 << shift)) | (new.to_u64() << shift)
+}
+
+fn wifi_count_rx_read(mut sys: Sys, mut ar: Arena) {
+    if wifi_reg(sys, W_RX_BUF_COUNT) > 0 {
+        wifi_set_reg(mut sys, W_RX_BUF_COUNT, wifi_reg(sys, W_RX_BUF_COUNT) - 1)
+        if wifi_reg(sys, W_RX_BUF_COUNT) == 0 { wifi_irq(mut sys, mut ar, WIFI_IRQ_RX_COUNT) }
+    }
+}
+
+/// `W_RX_BUF_DATA_READ`: the next halfword of the receive buffer, stepping over
+/// its end and over the gap.
+fn wifi_read_rx_data(mut sys: Sys, mut ar: Arena) {
+    let at: u32 = wifi_reg(sys, W_RX_BUF_READ_ADDR).to_u32()
+    let value: u16 = wifi_ram16(sys, ar, at)
+    let begin: u32 = wifi_reg(sys, W_RX_BUF_BEGIN).to_u32() & 0x1FFE
+    let end: u32 = wifi_reg(sys, W_RX_BUF_END).to_u32() & 0x1FFE
+    let next: u32 = at + 2
+    if next == end { next = begin }
+    if next == wifi_reg(sys, W_RX_BUF_GAP_ADDR).to_u32() {
+        next += wifi_reg(sys, W_RX_BUF_GAP_SIZE).to_u32() << 1
+        if next >= end { next = next.wrapping_add(begin).wrapping_sub(end) }
+        // the DS Lite's chip skips the gap once
+        if wifi_reg(sys, W_ID) == 0xC340 { wifi_set_reg(mut sys, W_RX_BUF_GAP_SIZE, 0) }
+    }
+    wifi_set_reg(mut sys, W_RX_BUF_READ_ADDR, (next & 0x1FFE).to_u16())
+    wifi_set_reg(mut sys, W_RX_BUF_DATA_READ, value)
+    wifi_count_rx_read(mut sys, mut ar)
+}
+
+fn wifi_read16(mut sys: Sys, mut ar: Arena, address: u32) -> u16 {
+    let addr: u32 = address & 0x7FFE
+    if addr >= 0x4000 && addr < 0x6000 { return wifi_ram16(sys, ar, addr & 0x1FFE) }
+    if addr >= 0x2000 && addr < 0x4000 { return 0xFFFF }
+
+    match addr {
+        W_RANDOM => {
+            let r: u16 = sys.guest.wifi.random
+            sys.guest.wifi.random = (r & 1) ^ (((r & 0x3FF) << 1u16) | (r >> 10u16))
+            return sys.guest.wifi.random
+        },
+        W_PREAMBLE => return wifi_reg(sys, W_PREAMBLE) & 3,
+        0x0F0u32 | 0x0F2u32 | 0x0F4u32 | 0x0F6u32 => return wifi_half(sys.guest.wifi.us_compare, (addr - W_US_COMPARE) >> 1),
+        0x0F8u32 | 0x0FAu32 | 0x0FCu32 | 0x0FEu32 => return wifi_half(sys.guest.wifi.us_counter, (addr - W_US_COUNT) >> 1),
+        W_CMD_COUNT => return (sys.guest.wifi.cmd_counter.wrapping_add(9) / 10).to_u16(),
+        W_BB_READ => {
+            let control: u16 = wifi_reg(sys, W_BB_CNT)
+            if (control & 0xF000) != 0x6000 { return 0 }
+            return sys.guest.wifi.bb_regs[(control & 0xFF).to_u64()].to_u16()
+        },
+        W_BB_BUSY | W_RF_BUSY => return 0,
+        W_RX_BUF_DATA_READ => wifi_read_rx_data(mut sys, mut ar),
+        W_TX_BUSY => return wifi_reg(sys, W_TX_BUSY) & 0x001F,
+        0x1D0u32 | 0x1D2u32 | 0x1D4u32 | 0x1D6u32 | 0x1D8u32 | 0x1DAu32 | 0x1DCu32 | 0x1DEu32 => {
+            let count: u16 = wifi_reg(sys, addr)
+            wifi_set_reg(mut sys, addr, 0)
+            return count
+        },
+        _ => {},
+    }
+    wifi_reg(sys, addr & 0xFFF)
+}
+
+/// What `W_MODE_RESET` bits 13 and 14 put back.
+fn wifi_reset_registers(mut sys: Sys, value: u16) {
+    if (value & 0x2000) != 0 {
+        wifi_set_reg(mut sys, W_RX_BUF_WRITE_ADDR, 0)
+        wifi_set_reg(mut sys, W_CMD_TOTAL_TIME, 0)
+        wifi_set_reg(mut sys, W_CMD_REPLY_TIME, 0)
+        wifi_set_reg(mut sys, 0x1A4, 0)
+        wifi_set_reg(mut sys, 0x278, 0x000F)
+    }
+    if (value & 0x4000) != 0 {
+        wifi_set_reg(mut sys, W_MODE_WEP, 0)
+        wifi_set_reg(mut sys, W_TX_STAT_CNT, 0)
+        wifi_set_reg(mut sys, 0x00A, 0)
+        for half in 0u32..3u32 {
+            wifi_set_reg(mut sys, W_MAC + half * 2, 0)
+            wifi_set_reg(mut sys, W_BSSID + half * 2, 0)
+        }
+        wifi_set_reg(mut sys, W_AID_LOW, 0)
+        wifi_set_reg(mut sys, W_AID_FULL, 0)
+        wifi_set_reg(mut sys, W_TX_RETRY_LIMIT, 0x0707)
+        wifi_set_reg(mut sys, 0x02E, 0)
+        wifi_set_reg(mut sys, W_RX_BUF_BEGIN, 0x4000)
+        wifi_set_reg(mut sys, W_RX_BUF_END, 0x4800)
+        wifi_set_reg(mut sys, W_TX_BEACON_TIM, 0)
+        wifi_set_reg(mut sys, W_PREAMBLE, 0x0001)
+        wifi_set_reg(mut sys, W_RX_FILTER, 0x0401)
+        wifi_set_reg(mut sys, 0x0D4, 0x0001)
+        wifi_set_reg(mut sys, W_RX_FILTER2, 0x0008)
+        wifi_set_reg(mut sys, 0x0EC, 0x3F03)
+        wifi_set_reg(mut sys, W_TX_HEADER_CNT, 0)
+        wifi_set_reg(mut sys, 0x198, 0)
+        wifi_set_reg(mut sys, 0x1A2, 0x0001)
+        wifi_set_reg(mut sys, 0x224, 0x0003)
+        wifi_set_reg(mut sys, 0x230, 0x0047)
+    }
+}
+
+/// In power-save modes 1 and 2 with `W_POWER_TX` bit 1, the mode decides
+/// `W_POWER_DOWN_CTRL`.
+fn wifi_force_power_down_ctrl(mut sys: Sys) {
+    let mode: u16 = wifi_reg(sys, W_MODE_WEP) & 7
+    if mode == 1 { wifi_or_reg(mut sys, W_POWER_DOWN_CTRL, 2) }
+    else if mode == 2 { wifi_set_reg(mut sys, W_POWER_DOWN_CTRL, 3) }
+}
+
+fn wifi_write_mode_reset(mut sys: Sys, mut ar: Arena, value: u16) {
+    let was_on: bool = (wifi_reg(sys, W_MODE_RESET) & 1) != 0
+    let on: bool = (value & 1) != 0
+    wifi_set_reg(mut sys, W_MODE_RESET, value & 1)
+    if on != was_on {
+        wifi_set_reg(mut sys, 0x27C, if on { 0x0005u16 } else { 0x000Au16 })
+        wifi_update_power_status(mut sys, mut ar, 0i32)
+    }
+    wifi_reset_registers(mut sys, value)
+}
+
+/// The power registers, which write their own value and never reach the plain
+/// store. True when `addr` is one of them.
+fn wifi_write_power(mut sys: Sys, mut ar: Arena, addr: u32, value: u16) -> bool {
+    match addr {
+        W_MODE_RESET => wifi_write_mode_reset(mut sys, mut ar, value),
+        W_MODE_WEP => {
+            let mode: u16 = value & 0x007F
+            wifi_set_reg(mut sys, W_MODE_WEP, mode)
+            if (wifi_reg(sys, W_POWER_TX) & 2) != 0 {
+                wifi_force_power_down_ctrl(mut sys)
+                if (mode & 7) != 3 { wifi_and_reg(mut sys, W_POWER_STATE, 0x0300) }
+                wifi_update_power_status(mut sys, mut ar, 0i32)
+            }
+        },
+        W_POWER_US => {
+            wifi_set_reg(mut sys, W_POWER_US, value & 3)
+            wifi_update_power(mut sys)
+        },
+        W_POWER_TX => {
+            wifi_set_reg(mut sys, W_POWER_TX, value & 3)
+            if (value & 2) != 0 {
+                wifi_force_power_down_ctrl(mut sys)
+                wifi_update_power_status(mut sys, mut ar, 0i32)
+            }
+        },
+        W_POWER_STATE => {
+            if (wifi_reg(sys, W_MODE_WEP) & 7) == 3 {
+                let state: u16 = (wifi_reg(sys, W_POWER_STATE) & 0x0300) | (value & 0x0003)
+                state &= if (state & 0x0300) == 0x0200 { 0xFFFEu16 } else { 0xFFFDu16 }
+                if (state & 0x200) == 0 { state &= 0xFEFF }
+                wifi_set_reg(mut sys, W_POWER_STATE, state)
+                wifi_update_power_status(mut sys, mut ar, 0i32)
+            }
+        },
+        W_POWER_FORCE => {
+            wifi_set_reg(mut sys, W_POWER_FORCE, value & 0x8001)
+            wifi_update_power_status(mut sys, mut ar, 0i32)
+        },
+        W_POWER_DOWN_CTRL => {
+            wifi_set_reg(mut sys, W_POWER_DOWN_CTRL, value & 3)
+            if (wifi_reg(sys, W_POWER_TX) & 2) != 0 { wifi_force_power_down_ctrl(mut sys) }
+            wifi_update_power_status(mut sys, mut ar, 0i32)
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn wifi_write_interrupts(mut sys: Sys, mut ar: Arena, addr: u32, value: u16) -> bool {
+    let before: u16 = wifi_reg(sys, W_IF) & wifi_reg(sys, W_IE)
+    if addr == W_IE {
+        wifi_set_reg(mut sys, W_IE, value)
+        wifi_check_irq(mut sys, mut ar, before)
+    } else if addr == W_IF {
+        wifi_and_reg(mut sys, W_IF, ~value)
+    } else if addr == W_IF_SET {
+        wifi_or_reg(mut sys, W_IF, value & 0xFBFF)
+        wifi_check_irq(mut sys, mut ar, before)
+    } else {
+        return false
+    }
+    true
+}
+
+/// `W_TX_BUF_DATA_WRITE`: a halfword into Wi-Fi RAM, stepping over the gap.
+fn wifi_write_tx_data(mut sys: Sys, mut ar: Arena, value: u16) {
+    let at: u32 = wifi_reg(sys, W_TX_BUF_WRITE_ADDR).to_u32()
+    wifi_set_ram16(mut sys, mut ar, at, value)
+    let next: u32 = at + 2
+    if next == wifi_reg(sys, W_TX_BUF_GAP_ADDR).to_u32() { next += wifi_reg(sys, W_TX_BUF_GAP_SIZE).to_u32() << 1 }
+    wifi_set_reg(mut sys, W_TX_BUF_WRITE_ADDR, (next & 0x1FFE).to_u16())
+    if wifi_reg(sys, W_TX_BUF_COUNT) > 0 {
+        wifi_set_reg(mut sys, W_TX_BUF_COUNT, wifi_reg(sys, W_TX_BUF_COUNT) - 1)
+        if wifi_reg(sys, W_TX_BUF_COUNT) == 0 { wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_BUF_COUNT) }
+    }
+}
+
+/// `W_RX_CNT`: takes the write address, queues the reply, and starts whatever
+/// is requested, which still sees the old value.
+fn wifi_write_rx_cnt(mut sys: Sys, mut ar: Arena, value: u16) {
+    if (value & 0x0001) != 0 { wifi_set_reg(mut sys, W_RX_BUF_WRITE_CURSOR, wifi_reg(sys, W_RX_BUF_WRITE_ADDR)) }
+    if (value & 0x0080) != 0 {
+        wifi_set_reg(mut sys, W_TX_SLOT_REPLY2, wifi_reg(sys, W_TX_SLOT_REPLY1))
+        wifi_set_reg(mut sys, W_TX_SLOT_REPLY1, 0)
+    }
+    if (value & 0x8000) != 0 { wifi_fire_tx(mut sys, mut ar) }
+    wifi_set_reg(mut sys, W_RX_CNT, value & 0xFF0E)
+}
+
+fn wifi_write_tx_slot_reset(mut sys: Sys, value: u16) {
+    if (value & 0x0001) != 0 { wifi_and_reg(mut sys, W_TX_SLOT_LOC1, 0x7FFF) }
+    if (value & 0x0002) != 0 { wifi_and_reg(mut sys, W_TX_SLOT_CMD, 0x7FFF) }
+    if (value & 0x0004) != 0 { wifi_and_reg(mut sys, W_TX_SLOT_LOC2, 0x7FFF) }
+    if (value & 0x0008) != 0 { wifi_and_reg(mut sys, W_TX_SLOT_LOC3, 0x7FFF) }
+    if (value & 0x0040) != 0 { wifi_and_reg(mut sys, W_TX_SLOT_REPLY2, 0x7FFF) }
+    if (value & 0x0080) != 0 { wifi_and_reg(mut sys, W_TX_SLOT_REPLY1, 0x7FFF) }
+    wifi_set_reg(mut sys, W_TX_SLOT_RESET, 0)
+}
+
+fn wifi_write_us_compare(mut sys: Sys, half: u32, value: u16) {
+    if half == 0 {
+        sys.guest.wifi.us_compare = wifi_with_half(sys.guest.wifi.us_compare, 0, value & 0xFC00)
+        if (value & 1) != 0 { sys.guest.wifi.block_beacon_irq = true }
+    } else {
+        sys.guest.wifi.us_compare = wifi_with_half(sys.guest.wifi.us_compare, half, value)
+    }
+}
+
+fn wifi_write16(mut sys: Sys, mut ar: Arena, address: u32, value: u16) {
+    let addr: u32 = address & 0x7FFE
+    if addr >= 0x4000 && addr < 0x6000 {
+        wifi_set_ram16(mut sys, mut ar, addr & 0x1FFE, value)
+        return
+    }
+    if addr >= 0x2000 && addr < 0x4000 { return }
+    if wifi_write_power(mut sys, mut ar, addr, value) || wifi_write_interrupts(mut sys, mut ar, addr, value) { return }
+
+    // what the plain store at the end takes
+    let store: u16 = value
+    match addr {
+        W_AID_LOW => store = value & 0x000F,
+        W_AID_FULL => store = value & 0x07FF,
+        W_US_COUNT_CNT => store = value & 0x0001,
+        W_US_COMPARE_CNT => {
+            if (value & 0x0002) != 0 { wifi_beacon_irq(mut sys, mut ar, BEACON_FORCED) }
+            store = value & 0x0001
+        },
+        0x0F8u32 | 0x0FAu32 | 0x0FCu32 | 0x0FEu32 => {
+            sys.guest.wifi.us_counter = wifi_with_half(sys.guest.wifi.us_counter, (addr - W_US_COUNT) >> 1, value)
+            return
+        },
+        0x0F0u32 | 0x0F2u32 | 0x0F4u32 | 0x0F6u32 => {
+            wifi_write_us_compare(mut sys, (addr - W_US_COMPARE) >> 1, value)
+            return
+        },
+        W_CMD_COUNT => {
+            sys.guest.wifi.cmd_counter = value.to_u32() * 10
+            return
+        },
+        W_BB_CNT => {
+            if (value & 0xF000) == 0x5000 {
+                let id: u64 = (value & 0xFF).to_u64()
+                if sys.guest.wifi.bb_read_only[id] == 0 {
+                    sys.guest.wifi.bb_regs[id] = wifi_reg(sys, W_BB_WRITE).to_u8()
+                }
+            }
+        },
+        W_RF_DATA2 => {
+            wifi_set_reg(mut sys, W_RF_DATA2, value)
+            wifi_rf_transfer(mut sys)
+            return
+        },
+        W_RF_CNT => store = value & 0x413F,
+        W_RX_CNT => {
+            wifi_write_rx_cnt(mut sys, mut ar, value)
+            return
+        },
+        W_RX_BUF_DATA_READ => {
+            wifi_count_rx_read(mut sys, mut ar)
+            return
+        },
+        W_RX_BUF_READ_ADDR | W_RX_BUF_GAP_ADDR | W_TX_BUF_WRITE_ADDR | W_TX_BUF_GAP_ADDR => store = value & 0x1FFE,
+        W_RX_BUF_GAP_SIZE | W_RX_BUF_COUNT | W_RX_BUF_WRITE_ADDR | W_RX_BUF_READ_CURSOR | W_TX_BUF_GAP_SIZE | W_TX_BUF_COUNT => {
+            store = value & 0x0FFF
+        },
+        W_TX_REQ_RESET => {
+            wifi_and_reg(mut sys, W_TX_REQ_READ, ~value)
+            return
+        },
+        W_TX_REQ_SET => {
+            wifi_or_reg(mut sys, W_TX_REQ_READ, value)
+            wifi_fire_tx(mut sys, mut ar)
+            return
+        },
+        W_TX_SLOT_RESET => {
+            wifi_write_tx_slot_reset(mut sys, value)
+            return
+        },
+        W_TX_BUF_DATA_WRITE => {
+            wifi_write_tx_data(mut sys, mut ar, value)
+            return
+        },
+        W_TX_SLOT_BEACON => sys.guest.wifi.is_mp = (value & 0x8000) != 0,
+        W_TX_SLOT_CMD | W_TX_SLOT_LOC1 | W_TX_SLOT_LOC2 | W_TX_SLOT_LOC3 => {
+            // a command cannot be armed while its counter is zero
+            if addr == W_TX_SLOT_CMD && sys.guest.wifi.cmd_counter == 0 {
+                store = (value & 0x7FFF) | (wifi_reg(sys, W_TX_SLOT_CMD) & 0x8000)
+            }
+            wifi_set_reg(mut sys, addr, store)
+            wifi_fire_tx(mut sys, mut ar)
+            return
+        },
+        // read only
+        W_ID | W_TRX_POWER | W_RANDOM | W_RX_BUF_WRITE_CURSOR | W_TX_SLOT_REPLY2 | W_TX_REQ_READ | W_TX_BUSY | W_TX_STAT
+        | W_BB_READ | W_BB_BUSY | W_RF_BUSY | W_RF_PINS | 0x1A8u32 | 0x1ACu32 | 0x1C4u32 | W_TX_SEQ_NO | W_RF_STATUS
+        | W_RX_TX_ADDR => return,
+        _ => {},
+    }
+    wifi_set_reg(mut sys, addr & 0xFFF, store)
+}
+
+/// A write to `W_RF_DATA2` moves one RF register, in the form the chip takes.
+fn wifi_rf_transfer(mut sys: Sys) {
+    let data2: u16 = wifi_reg(sys, W_RF_DATA2)
+    if sys.guest.wifi.rf_version == 3 {
+        let data1: u16 = wifi_reg(sys, W_RF_DATA1)
+        let id: u32 = ((data1 >> 8u16) & 0x3F).to_u32()
+        let command: u16 = data2 & 0xF
+        if command == 6 {
+            wifi_set_reg(mut sys, W_RF_DATA1, (data1 & 0xFF00) | (sys.guest.wifi.rf_regs[id.to_u64()].to_u16() & 0xFF))
+        } else if command == 5 {
+            wifi_set_rf(mut sys, id, (data1 & 0xFF).to_u32())
+        }
+    } else {
+        let id: u32 = ((data2 >> 2u16) & 0x1F).to_u32()
+        if (data2 & 0x0080) != 0 {
+            let data: u32 = sys.guest.wifi.rf_regs[id.to_u64()]
+            wifi_set_reg(mut sys, W_RF_DATA1, data.to_u16())
+            wifi_set_reg(mut sys, W_RF_DATA2, (data2 & 0xFFFC) | ((data >> 16).to_u16() & 3))
+        } else {
+            wifi_set_rf(mut sys, id, wifi_reg(sys, W_RF_DATA1).to_u32() | ((data2 & 3).to_u32() << 16))
+        }
+    }
+}
+
+/// Writes an RF register and, for the two that select it, finds the channel.
+fn wifi_set_rf(mut sys: Sys, id: u32, value: u32) {
+    sys.guest.wifi.rf_regs[id.to_u64()] = value
+    let first: u32 = sys.guest.wifi.rf_index[0u64]
+    let second: u32 = sys.guest.wifi.rf_index[1u64]
+    if id != first && id != second { return }
+    // the reference reads past its registers for an index above 63
+    let a: u32 = sys.guest.wifi.rf_regs[(first & 63).to_u64()]
+    let b: u32 = sys.guest.wifi.rf_regs[(second & 63).to_u64()]
+    sys.guest.wifi.channel = 0
+    for ch in 0u32..14u32 {
+        if a == sys.guest.wifi.rf_data[(ch * 2).to_u64()] && b == sys.guest.wifi.rf_data[(ch * 2 + 1).to_u64()] {
+            sys.guest.wifi.channel = ch + 1
+            break
+        }
+    }
+}

@@ -47,6 +47,7 @@ fn power_on(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     sys.host.audio.clear()
     if sys.host.picture.len() != 0u64 { clear_picture(mut sys.host.picture[0u64]) }
     clear_views(mut ar)
+    wifi_link_clear(mut sys.host.wifi_link)
     // a run value no page has: the protection maps in the arena are written again in full
     sys.guest.runs.val[0u64] = 0xFFFF_FFFFu32
     forget_stop(mut sys.host.hooks[0u64])

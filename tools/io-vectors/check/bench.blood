@@ -125,6 +125,10 @@ pub fn stop_run(mut sys: Sys, why: u32) {}
 pub fn lcd_read(sys: Sys, cpu: u32, width: u32, addr: u32) -> u32 { 0u32 }
 pub fn lcd_write(mut sys: Sys, cpu: u32, width: u32, addr: u32, val: u32) {}
 pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {}
+pub fn engine_read(sys: Sys, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn engine_write(mut sys: Sys, width: u32, addr: u32, val: u32) {}
+pub fn brightness_read(sys: Sys, width: u32, addr: u32) -> u32 { 0u32 }
+pub fn brightness_write(mut sys: Sys, width: u32, addr: u32, val: u32) {}
 pub fn dma_read_register(sys: Sys, num: u32, width: u32, at: u32) -> u32 { 0u32 }
 pub fn dma_write_register(mut sys: Sys, mut ar: Arena, num: u32, width: u32, at: u32, val: u32) {}
 pub fn other_read(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32) -> u32 { 0u32 }
@@ -146,6 +150,6 @@ pub fn spi_release_touch(mut sys: Sys) -> bool { false }
 pub fn rtc_read(sys: Sys, width: u32, addr: u32) -> u32 { 0u32 }
 pub fn rtc_write(mut sys: Sys, mut ar: Arena, width: u32, addr: u32, val: u32) {}
 pub fn spu_power(mut sys: Sys, val: u32) {}
-pub fn wifi_power(mut sys: Sys, mut ar: Arena, val: u32) {}
+pub fn wifi_power(mut sys: Sys, val: u32) {}
 pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 { 0u32 }
 pub fn io_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 { 0u32 }

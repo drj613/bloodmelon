@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The records of a vector file (src/rig.h).
+namespace nds;
+
+const K_CASE: u8 = 1
+const K_RESET: u8 = 2
+const K_POWCNT: u8 = 3
+const K_READ: u8 = 4
+const K_WRITE: u8 = 5
+const K_TICK: u8 = 6
+const K_ASK: u8 = 7
+const K_FRAME: u8 = 8
+const K_REPLY: u8 = 9
+const K_HOST_GONE: u8 = 10
+const K_LAN: u8 = 11
+const K_CHECK: u8 = 12
+const K_IRQ: u8 = 13
+const K_SCHEDULE: u8 = 14
+const K_CANCEL: u8 = 15
+const K_SEND: u8 = 16
+const K_LOAD: u8 = 17
+const K_PAIR_RUN: u8 = 18
+
+const KIND_NAMES: [str; 19] = [
+    "?", "case", "reset", "POWCNT2", "read", "write", "tick", "ask", "frame", "reply", "host gone", "LAN frame",
+    "state check", "interrupt", "schedule", "cancel", "send", "load", "pair run",
+]
+
+const RECORD_HEADER: u64 = 24
+
+struct Record {
+    kind: u8,
+    side: u8,
+    aux: u16,
+    a: u32,
+    b: u32,
+    length: u64,
+    timestamp: u64,
+    at: u64,             // of the data
+}
+
+fn is_vector_file(file: Vec<u8>) -> bool {
+    file.len() >= 8 && std.bytes.load_u64_le(file, 0) == 0x3130_4345_5646_4957u64     // WIFVEC01
+}
+
+fn record_at(file: Vec<u8>, at: u64) -> Record {
+    Record {
+        kind: file[at],
+        side: file[at + 1],
+        aux: std.bytes.load_u16_le(file, at + 2),
+        a: std.bytes.load_u32_le(file, at + 4),
+        b: std.bytes.load_u32_le(file, at + 8),
+        length: std.bytes.load_u32_le(file, at + 12).to_u64(),
+        timestamp: std.bytes.load_u64_le(file, at + 16),
+        at: at + RECORD_HEADER,
+    }
+}
+
+fn data_of(file: Vec<u8>, r: Record) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(r.length)
+    for i in 0u64..r.length { out.push(file[r.at + i]) }
+    out
+}
+
+fn is_effect(kind: u8) -> bool { kind == K_IRQ || kind == K_SCHEDULE || kind == K_CANCEL || kind == K_SEND }

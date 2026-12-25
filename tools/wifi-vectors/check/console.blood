@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The console around the Wi-Fi unit, as the checker provides it: the unit's
+/// state and RAM, a connected host's queues, and the three calls the unit makes.
+/// Those calls and what the unit sends go into one list, in the order they happen.
+namespace nds;
+
+pub const WIFI_RAM: u64 = 0
+pub const WIFI_RAM_LEN: u64 = 0x2000
+
+pub struct Guest { wifi: Wifi = Wifi {} }
+
+pub struct Host {
+    wifi_link: WifiLink,
+    effects: std.VecDeque<Effect>,
+    delays: u64 = 0,                  // cycles the periodic schedules asked for
+}
+
+pub struct Sys {
+    guest: Guest = Guest {},
+    host: Host,
+}
+
+pub struct Arena { b: [u8; 8192] = [0u8; 8192] }
+
+fn Sys.new() -> Sys {
+    let link: WifiLink = WifiLink.new()
+    link.connected = true
+    Sys { host: Host { wifi_link: move link, effects: std.VecDeque.new<Effect>() } }
+}
+
+/// The unit's savestate section as it stands.
+fn saved_state(mut sys: Sys, mut ar: Arena) -> Vec<u8> {
+    let c: Codec = Codec { mode: .Save, src: Vec.new(), out: std.bytes.Bytes.new() }
+    wifi_state(mut c, mut sys, mut ar)
+    let out: Vec<u8> = Vec.with_capacity(c.pos)
+    for b in c.out.view_of() { out.push(b) }
+    out
+}
+
+/// One call of the unit on its console or its host, with a vector file's record
+/// kind and fields.
+pub struct Effect {
+    kind: u8,
+    aux: u16,
+    a: u32,
+    timestamp: u64,
+    data: Vec<u8>,
+}
+
+/// Moves what the unit has sent behind the calls made before it.
+fn drain_sent(mut sys: Sys) {
+    loop {
+        match sys.host.wifi_link.sent.pop_front() {
+            .None => return,
+            .Some(packet) => {
+                let aux: u16 = packet.kind.to_u16()
+                let aid: u32 = packet.aid.to_u32()
+                let timestamp: u64 = packet.timestamp
+                sys.host.effects.push_back(Effect {
+                    kind: K_SEND, aux: aux, a: aid, timestamp: timestamp, data: packet.data,
+                })
+            },
+        }
+    }
+}
+
+fn record_call(mut sys: Sys, kind: u8, aux: u16, a: u32) {
+    drain_sent(mut sys)
+    sys.host.effects.push_back(Effect { kind: kind, aux: aux, a: a, timestamp: 0, data: Vec.new() })
+}
+
+fn wifi_schedule(mut sys: Sys, periodic: bool, delay: u32) {
+    if periodic {
+        drain_sent(mut sys)
+        sys.host.delays += delay.to_u64()
+    } else {
+        record_call(mut sys, K_SCHEDULE, 0, delay)
+    }
+}
+
+fn wifi_cancel(mut sys: Sys) { record_call(mut sys, K_CANCEL, 0, 0) }
+
+fn wifi_raise_irq(mut sys: Sys, mut ar: Arena) { record_call(mut sys, K_IRQ, 0, 0) }

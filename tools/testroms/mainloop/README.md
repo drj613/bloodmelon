@@ -30,6 +30,7 @@ The exit status is 0 when every column of every program agrees with the referenc
 | `gxfifo` | a full geometry FIFO under CPU and DMA writes |
 | `dma_unaligned` | DMA to and from I/O registers at unaligned addresses |
 | `spi_rtc` | power management, the firmware flash, the touch screen controller and the clock chip through their registers, their interrupts and the clock's ticks |
+| `wifi` | the Wi-Fi unit's registers and RAM in every width, by the CPU and by DMA, its power switches, microsecond counter and interrupt, and a probe request that the built-in access point answers |
 | `power_off` | the ARM7 turns the power off while both CPUs count; the run ends with that frame |
 
 `cases/mainloop.h` has the macros the programs share, on top of
@@ -66,7 +67,7 @@ error.
 | `fifo-any-source` | a capture that reads VRAM feeds the display FIFO | `lcd_fifo` |
 | `fifo-without-source` | a capture that takes only source A feeds the display FIFO | `lcd_registers` |
 | `gx-power-swapped` | `POWCNT1` gives each half of the 3D engine the other's power bit | `memctl` |
-| `io-not-aligned` | registers see an unaligned address | `dma_unaligned` |
+| `io-not-aligned` | registers see an unaligned address | `dma_unaligned`, `wifi` |
 | `bios-not-memory` | a BIOS access is not recorded as memory | `bios_write` |
 | `bios7-on-arm9` | the ARM9 takes the ARM7's BIOS addresses for a BIOS | `bios_write` |
 | `bios9-on-arm7` | the ARM7 takes the ARM9's BIOS addresses for a BIOS | `bios_write` |
@@ -78,7 +79,7 @@ error.
 | `arm7-needs-ime` | the ARM7 wakes only with `IME` on | `halt`, `sleep` |
 | `arm9-wakes-without-ime` | the ARM9 wakes with `IME` off | `halt` |
 | `prescaler-256` | the 256 prescaler counts by 128 | `sleep` |
-| `dma7-no-timers` | no timer run after an ARM7 DMA turn | `dma_unaligned` |
+| `dma7-no-timers` | no timer run after an ARM7 DMA turn | `dma_unaligned`, `wifi` |
 | `timer3-unread` | timer 3 reads as 0 | `irq_regs` |
 | `postflg9-bits` | the ARM9's `POSTFLG` keeps every bit written | `memctl` |
 | `exmem7-bits` | the ARM7 writes all 16 bits of `EXMEMCNT` | `memctl` |
@@ -114,11 +115,26 @@ error.
 | `rtc-no-irq` | the clock raises no interrupt | `sleep`, `spi_rtc` |
 | `rcnt-ignored` | the clock does not look at `RCNT` | `spi_rtc` |
 | `spi-periodic` | a transfer is timed from the last one's end | `power_off`, `spi_rtc` |
-| `rtc-one-shot` | the clock is timed from the CPU, not from its last tick | `bios_write`, `dma_unaligned`, `gxfifo`, `halt`, `irq_regs`, `lcd_fifo`, `lcd_lines`, `lcd_registers`, `memctl`, `sleep`, `spi_rtc` |
-| `no-firmware` | the recorder's console starts with no firmware | `spi_rtc` |
+| `rtc-one-shot` | the clock is timed from the CPU, not from its last tick | `bios_write`, `dma_unaligned`, `gxfifo`, `halt`, `irq_regs`, `lcd_fifo`, `lcd_lines`, `lcd_registers`, `memctl`, `sleep`, `spi_rtc`, `wifi` |
+| `no-firmware` | the recorder's console starts with no firmware | `spi_rtc`, `wifi` |
 | `power-stays-on` | the power bit does not stop the console | `power_off` |
 | `power-off-cuts-slice` | the slice ends at the write that stops the console | `power_off` |
 | `power-off-frame-goes-on` | the frame goes on after the console stops | `power_off` |
+| `wifi-no-reset` | the Wi-Fi unit is not reset | `wifi` |
+| `wifi-power-ignored` | a `POWCNT2` write does not switch the unit | `wifi` |
+| `wifi-power-bit` | the unit takes bit 0 of `POWCNT2` | `memctl`, `wifi` |
+| `wifi-power-unrecorded` | the unit's power switch is not recorded | `memctl`, `wifi` |
+| `wifi-not-ticked` | the unit's event does nothing | `wifi` |
+| `wifi-one-shot` | the unit is timed from the CPU, not from its last tick | `wifi` |
+| `wifi-not-cancelled` | the unit cannot cancel its event | `wifi` |
+| `wifi-irq-23` | the unit raises the SPI bus's interrupt | `wifi` |
+| `wifi-irq-arm9` | the unit raises its interrupt on the ARM9 | `wifi` |
+| `wifi-read8` | an 8-bit read of the unit is a 16-bit one | `wifi` |
+| `wifi-read-unaligned` | the unit is read at an unaligned address | `wifi` |
+| `wifi-write-unaligned` | the unit is written at an unaligned address | `wifi` |
+| `wifi-write8` | an 8-bit write of the unit is a 16-bit one | `wifi` |
+| `wifi-write32` | a 32-bit write of the unit is a 16-bit one | `wifi` |
+| `wifi-on-arm9` | the ARM9 reaches the unit | `wifi` |
 
 ## Limits
 
@@ -133,4 +149,4 @@ error.
   covered, and `conductor_tests.blood` checks that an interrupt `IE` leaves off does not.
 - No program here exercises a timer cascade or a control write to a running timer. The
   `timer-cascade`, `timer-prescalers` and `timer-reloads` streams of `refcore cases` do.
-- Devices the core does not have are answered by the stream.
+- The 2D and 3D engines, which the core does not have, are answered by the stream.

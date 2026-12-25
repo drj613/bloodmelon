@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Wifi.cpp). Copyright 2016-2026 melonDS team.
+
+/// Receiving: a frame comes from the host or the access point into the unit's
+/// buffer, is copied to Wi-Fi RAM a halfword at a time while it is on air, and
+/// is then filtered and announced.
+namespace nds;
+
+// The destinations of the frames of a host's command cycle, as the six bytes
+// read little-endian: 03:09:BF:00:00:00, ...:10 and ...:03.
+const MAC_COMMAND: u64 = 0x0000_00BF_0903
+const MAC_REPLY: u64 = 0x1000_00BF_0903
+const MAC_ACK: u64 = 0x0300_00BF_0903
+
+/// The six bytes of an address in the receive buffer.
+@inline
+fn wifi_rx_mac(sys: Sys, at: u64) -> u64 {
+    std.bytes.load_u64_le(sys.guest.wifi.rx_buffer, at) & 0xFFFF_FFFF_FFFF
+}
+
+/// The address the three registers from `reg` hold.
+@inline
+fn wifi_own_mac(sys: Sys, reg: u32) -> u64 {
+    wifi_reg(sys, reg).to_u64() | (wifi_reg(sys, reg + 2).to_u64() << 16)
+        | (wifi_reg(sys, reg + 4).to_u64() << 32)
+}
+
+@inline
+fn wifi_rx16(sys: Sys, at: u64) -> u16 { std.bytes.load_u16_le(sys.guest.wifi.rx_buffer, at) }
+
+fn wifi_set_rx16(mut sys: Sys, at: u64, value: u16) {
+    std.bytes.store_u16_le_slice(mut sys.guest.wifi.rx_buffer, at, value)
+}
+
+/// The receive buffer and, past its 2048 bytes, the fields that follow it in the
+/// reference's object. Removing the initialisation vector of a protected frame longer
+/// than 2008 bytes runs into them.
+fn wifi_rx_byte(sys: Sys, at: u64) -> u8 {
+    if at < 2048 { return sys.guest.wifi.rx_buffer[at] }
+    let word: u32 = match (at - 2048) >> 2 {
+        0u64 => sys.guest.wifi.rx_buffer_ptr,
+        1u64 => sys.guest.wifi.rx_time.to_u32(),
+        2u64 => sys.guest.wifi.rx_halfword_time_mask,
+        3u64 => sys.guest.wifi.com_status,
+        4u64 => sys.guest.wifi.tx_cur_slot,
+        5u64 => sys.guest.wifi.rx_counter,
+        _ => sys.guest.wifi.mp_reply_timer.to_u32(),
+    }
+    (word >> (((at & 3) * 8).to_u32())).to_u8()
+}
+
+fn wifi_set_rx_byte(mut sys: Sys, at: u64, value: u8) {
+    if at < 2048 {
+        sys.guest.wifi.rx_buffer[at] = value
+        return
+    }
+    let word: u64 = (at - 2048) >> 2
+    let shift: u32 = ((at & 3) * 8).to_u32()
+    let old: u32 = wifi_rx_byte(sys, at & ~3u64).to_u32() | (wifi_rx_byte(sys, (at & ~3u64) + 1).to_u32() << 8)
+        | (wifi_rx_byte(sys, (at & ~3u64) + 2).to_u32() << 16) | (wifi_rx_byte(sys, (at & ~3u64) + 3).to_u32() << 24)
+    let new: u32 = (old & ~(0xFFu32 << shift)) | (value.to_u32() << shift)
+    match word {
+        0u64 => sys.guest.wifi.rx_buffer_ptr = new,
+        1u64 => sys.guest.wifi.rx_time = new.to_i32(),
+        2u64 => sys.guest.wifi.rx_halfword_time_mask = new,
+        3u64 => sys.guest.wifi.com_status = new,
+        4u64 => sys.guest.wifi.tx_cur_slot = new,
+        5u64 => sys.guest.wifi.rx_counter = new,
+        _ => sys.guest.wifi.mp_reply_timer = new.to_i32(),
+    }
+}
+
+/// The frame length after `W_RX_LEN_CROP`. For a protected frame it also removes
+/// the four bytes of the initialisation vector from what the buffer holds.
+fn wifi_crop(mut sys: Sys, control: u16, length: i32) -> i32 {
+    let crop: u16 = wifi_reg(sys, W_RX_LEN_CROP)
+    let left: i32 = length
+    if (control & 0x4000) != 0 {
+        left -= ((crop >> 7u16) & 0x1FE).to_i32()
+        if left > 24 {
+            // the reference moves up to 64 KiB here; the unit stops at the last field it models
+            let count: u64 = std.num.min(left, 2036i32).to_u64()
+            for i in 0u64..count { wifi_set_rx_byte(mut sys, 36 + i, wifi_rx_byte(sys, 40 + i)) }
+        }
+    } else {
+        left -= ((crop << 1u16) & 0x1FE).to_i32()
+    }
+    std.num.max(left, 0i32)
+}
+
+/// The next halfword of the receive buffer, which wraps from its end to its
+/// beginning.
+@inline
+fn wifi_rx_next(sys: Sys, addr: u16) -> u16 {
+    let next: u16 = addr.wrapping_add(2) & 0x1FFE
+    if next == (wifi_reg(sys, W_RX_BUF_END) & 0x1FFE) { wifi_reg(sys, W_RX_BUF_BEGIN) & 0x1FFE } else { next }
+}
+
+fn wifi_start_rx(mut sys: Sys, mut ar: Arena) {
+    let length: i32 = wifi_rx16(sys, 8).to_i32()
+    let fast: bool = wifi_rx16(sys, 6) == 0x14
+    sys.guest.wifi.rx_time = length * (if fast { 4i32 } else { 8i32 })
+    sys.guest.wifi.rx_halfword_time_mask = wifi_halfword_mask(fast)
+
+    // the frame goes in after the 12 bytes of its RX header
+    let addr: u16 = wifi_reg(sys, W_RX_BUF_WRITE_CURSOR) << 1u16
+    for _ in 0u32..6u32 { addr = wifi_rx_next(sys, addr) }
+    wifi_set_reg(mut sys, W_RX_TX_ADDR, addr >> 1u16)
+    sys.guest.wifi.rx_buffer_ptr = 12
+
+    wifi_irq(mut sys, mut ar, WIFI_IRQ_RX_START)
+    wifi_set_status(mut sys, 6)
+    sys.guest.wifi.com_status |= COM_RX
+}
+
+/// What the receive filters make of the frame in the buffer: the RX header's
+/// flags, or nothing when they drop it.
+fn wifi_filter(mut sys: Sys) -> Option<(u16, bool)> {
+    let control: u16 = wifi_rx16(sys, 12)
+    // the first address is the destination; group addresses pass
+    if (sys.guest.wifi.rx_buffer[16u64] & 1) == 0 && wifi_rx_mac(sys, 16) != wifi_own_mac(sys, W_MAC) {
+        return .None
+    }
+    if (control & 0x4000) != 0 && (wifi_reg(sys, W_WEP_CNT) & 0x8000) == 0 { return .None }
+
+    let flags: u16 = 0x0010
+    let duplicate: bool = false
+    let filter: u16 = wifi_reg(sys, W_RX_FILTER)
+    let subtype: u16 = (control >> 4u16) & 0xF
+    let type_bits: u16 = (control >> 2u16) & 3
+    if type_bits == 0 {
+        // management
+        if wifi_rx_mac(sys, 28) == wifi_own_mac(sys, W_BSSID) { flags |= 0x8000 }
+        if subtype == 8 {
+            if (flags & 0x8000) == 0 && (filter & 1) == 0 { return .None }
+            flags |= 0x0001
+        } else if subtype <= 5 || (subtype >= 0xA && subtype <= 0xC) {
+            if (flags & 0x8000) == 0 && (filter & 0x600) == 0 { return .None }
+        }
+    } else if type_bits == 1 {
+        // control: only PS-Poll
+        if (control & 0xF0) != 0xA0 { return .None }
+        if wifi_rx_mac(sys, 16) == wifi_own_mac(sys, W_BSSID) { flags |= 0x8000 }
+        if (flags & 0x8000) == 0 && (filter & 0x800) == 0 { return .None }
+        flags |= 0x0005
+    } else if type_bits == 2 {
+        // data
+        let from_to: u16 = (control >> 8u16) & 3
+        if (wifi_reg(sys, W_RX_FILTER2) & (1u16 << from_to)) != 0 { return .None }
+        let bssid_at: u64 = if from_to == 0 { 16u64 } else if from_to == 1 { 4u64 } else if from_to == 2 { 10u64 } else { 0u64 }
+        if bssid_at != 0 && wifi_rx_mac(sys, 12 + bssid_at) == wifi_own_mac(sys, W_BSSID) { flags |= 0x8000 }
+        if (flags & 0x8000) == 0 && (filter & 0x800) == 0 { return .None }
+        if (control & 0x800) != 0 && (filter & 1) == 0 { return .None }
+
+        // the hardware tells the command cycle's frames by their addresses
+        if wifi_rx_mac(sys, 28) == MAC_REPLY {
+            flags |= if (control & 0xF0) == 0x50 { 0x000Fu16 } else { 0x000Eu16 }
+        } else if wifi_rx_mac(sys, 16) == MAC_COMMAND {
+            let seqno: u16 = wifi_rx16(sys, 34)
+            if seqno == sys.guest.wifi.mp_last_seqno { duplicate = true }
+            sys.guest.wifi.mp_last_seqno = seqno
+            flags |= 0x000C
+        } else if wifi_rx_mac(sys, 16) == MAC_ACK {
+            flags |= 0x000D
+        } else {
+            flags |= 0x0008
+        }
+
+        let kind: u16 = flags & 0xF
+        let needed: u16 = match subtype {
+            0u16 => 0u16,
+            1u16 => if kind == 0xD { 0x80u16 } else if kind != 0xE { 0x02u16 } else { 0u16 },
+            2u16 => if kind != 0xC { 0x04u16 } else { 0u16 },
+            3u16 => 0x08u16,
+            4u16 => 0u16,
+            5u16 => if kind == 0xF { 0x100u16 } else { 0x10u16 },
+            6u16 => 0x20u16,
+            7u16 => 0x40u16,
+            _ => { return .None },
+        }
+        if needed != 0 && (filter & needed) == 0 { return .None }
+    }
+    .Some((flags, duplicate))
+}
+
+/// Writes one halfword of the RX header and advances past `bytes` of it.
+fn wifi_put_rx_header(mut sys: Sys, mut ar: Arena, addr: u16, value: u16, bytes: u32) -> u16 {
+    wifi_set_ram16(mut sys, mut ar, addr.to_u32(), value)
+    let next: u16 = wifi_rx_next(sys, addr)
+    if bytes == 4 { wifi_rx_next(sys, next) } else { next }
+}
+
+/// The last halfword of a frame has arrived.
+fn wifi_finish_rx(mut sys: Sys, mut ar: Arena) {
+    sys.guest.wifi.com_status &= ~COM_RX
+    sys.guest.wifi.rx_counter = 0
+    if sys.guest.wifi.com_status == 0 {
+        if wifi_asleep(sys) {
+            wifi_set_reg(mut sys, W_TRX_POWER, 0)
+            wifi_set_status(mut sys, 9)
+        } else {
+            wifi_set_status(mut sys, 1)
+        }
+    }
+
+    match wifi_filter(mut sys) {
+        .None => {},
+        .Some((flags, duplicate)) => {
+            if !duplicate {
+                let at: u16 = wifi_reg(sys, W_RX_BUF_WRITE_CURSOR) << 1u16
+                at = wifi_put_rx_header(mut sys, mut ar, at, flags, 2)
+                at = wifi_put_rx_header(mut sys, mut ar, at, 0x0040, 4)
+                at = wifi_put_rx_header(mut sys, mut ar, at, wifi_rx16(sys, 6), 2)
+                at = wifi_put_rx_header(mut sys, mut ar, at, wifi_rx16(sys, 8), 2)
+                wifi_set_ram16(mut sys, mut ar, at.to_u32(), 0x4080)     // the signal strength
+
+                // the next frame starts at the next word
+                let end: u16 = wifi_reg(sys, W_RX_TX_ADDR) << 1u16
+                if (end & 2) != 0 { end = wifi_rx_next(sys, end) }
+                wifi_set_reg(mut sys, W_RX_BUF_WRITE_CURSOR, (end & 0xFFFC) >> 1u16)
+                wifi_irq(mut sys, mut ar, WIFI_IRQ_RX_DONE)
+            }
+            if (flags & 0x800F) == 0x800C {
+                wifi_answer_command(mut sys, mut ar)
+            } else if (flags & 0x800F) == 0x8001 {
+                wifi_take_beacon_time(mut sys)
+            }
+        },
+    }
+}
+
+/// A client answers a command that names it, and otherwise sends nothing but
+/// says so, so that the host does not wait for it.
+fn wifi_answer_command(mut sys: Sys, mut ar: Arena) {
+    let client_time: u16 = wifi_rx16(sys, 0xC + 24)
+    let mask: u16 = wifi_rx16(sys, 0xC + 26)
+    let aid: u16 = wifi_reg(sys, W_AID_LOW)
+    if aid != 0 && (mask.to_u32() & (1u32 << (aid.to_u32() & 31))) != 0 {
+        wifi_send_reply(mut sys, mut ar, client_time, mask)
+    } else {
+        let nothing: [u8; 1] = [0u8]
+        wifi_send_bytes(mut sys, WIFI_SENT_REPLY, 0, nothing[0..0])
+    }
+}
+
+/// A beacon of our network sets the microsecond counter to its timestamp plus
+/// its own time on air.
+fn wifi_take_beacon_time(mut sys: Sys) {
+    let per_byte: u32 = if wifi_rx16(sys, 6) == 0x14 { 4u32 } else { 8u32 }
+    let on_air: u32 = (wifi_rx16(sys, 8).to_u32() * per_byte).wrapping_sub(76)
+    sys.guest.wifi.us_counter = std.bytes.load_u64_le(sys.guest.wifi.rx_buffer, 12 + 24).wrapping_add(on_air.to_u64())
+}
+
+/// 8 microseconds of a frame on air: a halfword into the receive buffer.
+fn wifi_receive_step(mut sys: Sys, mut ar: Arena) {
+    sys.guest.wifi.rx_time = sys.guest.wifi.rx_time.wrapping_sub(8)
+    if (sys.guest.wifi.rx_time.to_u32() & sys.guest.wifi.rx_halfword_time_mask) != 0 { return }
+
+    let addr: u16 = wifi_reg(sys, W_RX_TX_ADDR) << 1u16
+    let from: u64 = sys.guest.wifi.rx_buffer_ptr.to_u64()
+    let half: u16 = if from < 2047 {
+        wifi_rx16(sys, from)
+    } else {
+        // only a frame whose length field lies gets here
+        let at: u64 = std.num.min(from, 2074u64)
+        wifi_rx_byte(sys, at).to_u16() | (wifi_rx_byte(sys, at + 1).to_u16() << 8u16)
+    }
+    if addr < 0x1FFF {
+        std.bytes.store_u16_le_slice(mut ar.b[WIFI_RAM..WIFI_RAM + WIFI_RAM_LEN], addr.to_u64(), half)
+    }
+    let next: u16 = wifi_rx_next(sys, addr)
+    wifi_set_reg(mut sys, W_RX_TX_ADDR, next >> 1u16)
+    sys.guest.wifi.rx_buffer_ptr = sys.guest.wifi.rx_buffer_ptr.wrapping_add(2)
+
+    if sys.guest.wifi.rx_time <= 0 {
+        wifi_finish_rx(mut sys, mut ar)
+    } else if next.to_u32() == wifi_reg(sys, W_RX_BUF_READ_CURSOR).to_u32() << 1 {
+        // the buffer is full
+        sys.guest.wifi.rx_time = 0
+        wifi_set_status(mut sys, 1)
+        if sys.guest.wifi.tx_cur_slot == NO_SLOT {
+            sys.guest.wifi.com_status &= ~COM_RX
+            sys.guest.wifi.rx_counter = 0
+        }
+        if sys.guest.wifi.com_status == 0 && wifi_asleep(sys) {
+            wifi_set_reg(mut sys, W_TRX_POWER, 0)
+            wifi_set_status(mut sys, 9)
+        }
+    }
+}
+
+/// The host has taken the client's reply: it arrives at the host's unit.
+fn wifi_client_reply_rx(mut sys: Sys, mut ar: Arena, client: u32) {
+    if wifi_asleep(sys) { return }
+    if (wifi_reg(sys, W_RX_CNT) & 0x8000) == 0 { return }
+    if wifi_reg(sys, W_RX_BUF_BEGIN) == wifi_reg(sys, W_RX_BUF_END) { return }
+
+    let at: u64 = (client - 1).to_u64() * 1024
+    let rate: u8 = sys.guest.wifi.mp_client_replies[at + 8]
+    let control: u16 = std.bytes.load_u16_le(sys.guest.wifi.mp_client_replies, at + 12)
+    let length: i32 = wifi_crop(mut sys, control, std.bytes.load_u16_le(sys.guest.wifi.mp_client_replies, at + 10).to_i32())
+
+    // a reply that claims more than it holds reads on into the next client's
+    let count: u64 = std.num.min(std.num.min((12 + length).to_u32().to_u64(), 2048u64), 15360 - at)
+    let _ = std.slice.copy_bytes(mut sys.guest.wifi.rx_buffer[0..count], sys.guest.wifi.mp_client_replies[at..at + count])
+    wifi_set_rx16(mut sys, 6, rate.to_u16())
+    wifi_set_rx16(mut sys, 8, length.to_u32().to_u16())
+    sys.guest.wifi.rx_timestamp = 0
+    wifi_start_rx(mut sys, mut ar)
+}
+
+/// The next frame the unit hears: from the host of a client if `from_host`,
+/// otherwise from the peers and then the access point. False when there is none.
+fn wifi_check_rx(mut sys: Sys, mut ar: Arena, from_host: bool) -> bool {
+    if wifi_asleep(sys) { return false }
+    if (wifi_reg(sys, W_RX_CNT) & 0x8000) == 0 { return false }
+    if wifi_reg(sys, W_RX_BUF_BEGIN) == wifi_reg(sys, W_RX_BUF_END) { return false }
+
+    let timestamp: u64 = 0
+    let length: i32 = 0
+    let control: u16 = 0
+    let rate: u8 = 0
+    loop {
+        timestamp = 0
+        let got: i64 = 0
+        if from_host {
+            match wifi_take_frame(mut sys) {
+                .Some((ts, len)) => {
+                    timestamp = ts
+                    got = len.to_i64()
+                },
+                .None => got = if wifi_take_host_gone(mut sys) { -1i64 } else { 0i64 },
+            }
+            if got < 0 {
+                sys.guest.wifi.is_mp = false
+                sys.guest.wifi.is_mp_client = false
+            }
+        } else {
+            match wifi_take_frame(mut sys) {
+                .Some((ts, len)) => {
+                    timestamp = ts
+                    got = len.to_i64()
+                },
+                .None => {},
+            }
+            if got <= 0 && !sys.guest.wifi.is_mp { got = ap_send(mut sys).to_i64() }
+        }
+        if got <= 0 { return false }
+        if got < 36 { continue }
+
+        length = wifi_rx16(sys, 10).to_i32()
+        if length.to_i64() != got - 12 { continue }
+        let channel: u32 = sys.guest.wifi.rx_buffer[9u64].to_u32()
+        if channel != sys.guest.wifi.channel || sys.guest.wifi.channel == 0 { continue }
+        // frames of a command cycle are dropped outside one
+        if !from_host && !sys.guest.wifi.is_mp
+            && (wifi_rx_mac(sys, 28) == MAC_REPLY || wifi_rx_mac(sys, 16) == MAC_COMMAND || wifi_rx_mac(sys, 16) == MAC_REPLY) {
+            continue
+        }
+        control = wifi_rx16(sys, 12)
+        rate = sys.guest.wifi.rx_buffer[8u64]
+        length = wifi_crop(mut sys, control, length)
+        break
+    }
+
+    wifi_set_rx16(mut sys, 6, rate.to_u16())
+    wifi_set_rx16(mut sys, 8, length.to_u32().to_u16())
+
+    let kind: u16 = control & 0x00FF
+    let ours: bool = (sys.guest.wifi.rx_buffer[16u64] & 1) != 0 || wifi_rx_mac(sys, 16) == wifi_own_mac(sys, W_MAC)
+    let per_byte: u32 = if rate == 0x14 { 4u32 } else { 8u32 }
+    let on_air: u64 = (length.to_u32() * per_byte).to_u64()
+
+    // a peer that asks to join keeps the host awake past its beacon
+    if (kind == 0x00B0 || kind == 0x0010 || kind == 0x0000) && timestamp != 0 && ours {
+        if wifi_reg(sys, W_BEACON_COUNT2) != 0 {
+            wifi_set_reg(mut sys, W_BEACON_COUNT2, wifi_reg(sys, W_BEACON_COUNT2).wrapping_add(10))
+        }
+    }
+
+    if kind == 0x0010 && timestamp != 0 && ours {
+        // an association response with an AID puts the client on the host's clock
+        if wifi_rx16(sys, 12 + 24 + 4) != 0 {
+            sys.guest.wifi.is_mp = true
+            sys.guest.wifi.is_mp_client = true
+            sys.guest.wifi.us_timestamp = timestamp
+            sys.guest.wifi.next_sync = sys.guest.wifi.rx_timestamp.wrapping_add(on_air)
+        }
+        sys.guest.wifi.rx_timestamp = 0
+        wifi_start_rx(mut sys, mut ar)
+    } else if kind == 0x00C0 && timestamp != 0 && ours && sys.guest.wifi.is_mp_client {
+        sys.guest.wifi.is_mp = false
+        sys.guest.wifi.is_mp_client = false
+        sys.guest.wifi.next_sync = 0
+        sys.guest.wifi.rx_timestamp = 0
+        wifi_start_rx(mut sys, mut ar)
+    } else if ours && sys.guest.wifi.is_mp_client {
+        // a client receives it when its clock reaches the time it was sent
+        sys.guest.wifi.rx_timestamp = std.num.max(timestamp, sys.guest.wifi.us_timestamp)
+        sys.guest.wifi.next_sync = sys.guest.wifi.rx_timestamp.wrapping_add(on_air)
+        if wifi_rx_mac(sys, 16) == MAC_COMMAND {
+            let client_time: u32 = wifi_rx16(sys, 12 + 24).to_u32()
+            let clients: u32 = wifi_client_count(wifi_rx16(sys, 12 + 26))
+            let window: u32 = 112 + (client_time + 10) * clients
+            sys.guest.wifi.next_sync = sys.guest.wifi.next_sync.wrapping_add(window.to_u64())
+        } else if wifi_rx_mac(sys, 16) == MAC_ACK {
+            let run_ahead: u32 = std.bytes.load_u32_le(sys.guest.wifi.rx_buffer, 0)
+            sys.guest.wifi.next_sync = sys.guest.wifi.next_sync.wrapping_add(run_ahead.to_u64())
+        }
+    } else {
+        sys.guest.wifi.rx_timestamp = 0
+        wifi_start_rx(mut sys, mut ar)
+    }
+    true
+}

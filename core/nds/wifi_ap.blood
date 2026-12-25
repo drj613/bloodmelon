@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (WifiAP.h, WifiAP.cpp). Copyright 2016-2026 melonDS team.
+
+/// The built-in access point: an open network "melonAP" on channel 6 that keeps
+/// one client. It sends a beacon every 128 ms, answers management frames, and
+/// carries data frames to and from the host's network as Ethernet frames.
+namespace nds;
+
+pub const AP_CHANNEL: u8 = 6
+/// 00:F0:77:77:77:77, read little-endian.
+const AP_MAC: u64 = 0x0000_7777_7777_F000
+const BROADCAST_MAC: u64 = 0x0000_FFFF_FFFF_FFFF
+
+const AP_IDLE: i32 = 0
+const AP_AUTHENTICATED: i32 = 1
+const AP_ASSOCIATED: i32 = 2
+
+/// Every 1024 microseconds.
+@inline
+fn ap_millisecond(mut ap: AccessPoint) {
+    ap.us_counter = ap.us_counter.wrapping_add(0x400)
+    if (ap.us_counter & 0x1FC00) == 0 { ap.beacon_due = true }
+}
+
+fn ap_put_mac(mut out: [u8], at: u64, mac: u64) {
+    for i in 0u64..6u64 { out[at + i] = (mac >> (i * 8)).to_u8() }
+}
+
+fn ap_mac_at(data: [u8], at: u64) -> u64 {
+    std.bytes.load_u16_le(data, at).to_u64() | (std.bytes.load_u32_le(data, at + 2).to_u64() << 16)
+}
+
+/// The 24 bytes of an 802.11 header with the next sequence number.
+fn ap_header(mut ap: AccessPoint, mut out: [u8], control: u16, to: u64, from: u64, third: u64) {
+    std.bytes.store_u16_le_slice(mut out, 0, control)
+    std.bytes.store_u16_le_slice(mut out, 2, 0)
+    ap_put_mac(mut out, 4, to)
+    ap_put_mac(mut out, 10, from)
+    ap_put_mac(mut out, 16, third)
+    std.bytes.store_u16_le_slice(mut out, 22, ap.seqno)
+    ap.seqno = ap.seqno.wrapping_add(0x10)
+}
+
+/// What a beacon and a probe response share after the header: timestamp,
+/// interval, capability, rates and channel. Returns where it ends.
+fn ap_network(ap: AccessPoint, mut out: [u8]) -> u64 {
+    std.bytes.store_u64_le_slice(mut out, 24, ap.us_counter)
+    std.bytes.store_u16_le_slice(mut out, 32, 128)       // beacon interval
+    std.bytes.store_u16_le_slice(mut out, 34, 0x0021)    // capability
+    std.bytes.store_u32_le_slice(mut out, 36, 0x8482_0201u32)   // rates: 1 and 2 Mbit/s
+    out[40u64] = 0x03
+    out[41u64] = 0x01
+    out[42u64] = AP_CHANNEL
+    43
+}
+
+/// The network's name as an information element at `at`.
+fn ap_name(mut out: [u8], at: u64) -> u64 {
+    let name: [u8; 7] = [0x6Du8, 0x65, 0x6C, 0x6F, 0x6E, 0x41, 0x50]     // melonAP
+    out[at] = 0x00
+    out[at + 1] = 7
+    for i in 0u64..7u64 { out[at + 2 + i] = name[i] }
+    at + 9
+}
+
+/// Answers a management frame in `sys.guest.wifi.tx_buffer`. Nothing is taken
+/// while an answer waits.
+fn ap_management(mut sys: Sys, control: u16) {
+    if sys.guest.wifi.ap.reply_due { return }
+    let subtype: u16 = (control >> 4u16) & 0xF
+    let from: u64 = ap_mac_at(sys.guest.wifi.tx_buffer, 12 + 10)
+    let for_us: bool = ap_mac_at(sys.guest.wifi.tx_buffer, 12 + 16) == AP_MAC
+    let out: [u8; 64] = [0u8; 64]
+    let length: u64 = 24
+    let response: u16 = 0
+    match subtype {
+        0x0u16 => {
+            // association request
+            if !for_us || sys.guest.wifi.ap.client != AP_AUTHENTICATED { return }
+            sys.guest.wifi.ap.client = AP_ASSOCIATED
+            response = 0x0010
+            std.bytes.store_u16_le_slice(mut out, 24, 0x0021)     // capability
+            std.bytes.store_u16_le_slice(mut out, 28, 0xC001)     // association ID
+            std.bytes.store_u32_le_slice(mut out, 30, 0x8482_0201u32)
+            length = 34
+        },
+        0x4u16 => {
+            // probe request
+            response = 0x0050
+            let at: u64 = ap_network(sys.guest.wifi.ap, mut out)
+            length = ap_name(mut out, at)
+        },
+        0xAu16 => {
+            // disassociation
+            if !for_us { return }
+            sys.guest.wifi.ap.client = AP_AUTHENTICATED
+            response = 0x00A0
+            std.bytes.store_u16_le_slice(mut out, 24, 3)          // reason
+            length = 26
+        },
+        0xBu16 => {
+            // authentication
+            if !for_us { return }
+            sys.guest.wifi.ap.client = AP_AUTHENTICATED
+            response = 0x00B0
+            std.bytes.store_u16_le_slice(mut out, 26, 2)          // sequence: open system, success
+            length = 30
+        },
+        0xCu16 => {
+            // deauthentication
+            if !for_us { return }
+            sys.guest.wifi.ap.client = AP_IDLE
+            response = 0x00C0
+            std.bytes.store_u16_le_slice(mut out, 24, 3)          // reason
+            length = 26
+        },
+        _ => return,
+    }
+    ap_header(mut sys.guest.wifi.ap, mut out, response, from, AP_MAC, AP_MAC)
+    for i in 0u64..length { sys.guest.wifi.ap.reply[i] = out[i] }
+    sys.guest.wifi.ap.reply_length = length
+    sys.guest.wifi.ap.reply_due = true
+}
+
+/// A data frame to the network goes out as an Ethernet frame.
+fn ap_to_network(mut sys: Sys, control: u16, bytes: u64) {
+    if (control & 0x0300) != 0x0100 { return }
+    // only LLC/SNAP encapsulation is carried
+    if std.bytes.load_u32_le(sys.guest.wifi.tx_buffer, 12 + 24) != 0x0003_AAAA
+        || std.bytes.load_u16_le(sys.guest.wifi.tx_buffer, 12 + 28) != 0 {
+        return
+    }
+    if sys.guest.wifi.ap.client != AP_ASSOCIATED { return }
+    // the reference dies on a shorter frame
+    if bytes < 34 { return }
+    let length: u64 = bytes - 30 - 4 + 14
+
+    // the reference's network drivers refuse a longer frame, but its last bytes have
+    // by then overwritten the client state, which follows the reference's buffer
+    if length > 2048 {
+        let state: u32 = sys.guest.wifi.ap.client.to_u32()
+        let k: u64 = 0
+        while k < 4 && 2048 + k < length {
+            let shift: u32 = (k * 8).to_u32()
+            state = (state & ~(0xFFu32 << shift)) | (sys.guest.wifi.tx_buffer[2078 + k].to_u32() << shift)
+            k += 1
+        }
+        sys.guest.wifi.ap.client = state.to_i32()
+        return
+    }
+    let frame: [u8; 2048] = [0u8; 2048]
+    for i in 0u64..6u64 {
+        frame[i] = sys.guest.wifi.tx_buffer[12 + 16 + i]
+        frame[6 + i] = sys.guest.wifi.tx_buffer[12 + 10 + i]
+    }
+    frame[12u64] = sys.guest.wifi.tx_buffer[12u64 + 30]
+    frame[13u64] = sys.guest.wifi.tx_buffer[12u64 + 31]
+    for i in 14u64..length { frame[i] = sys.guest.wifi.tx_buffer[i + 30] }
+    wifi_send_bytes(mut sys, WIFI_SENT_LAN, 0, frame[0..length])
+}
+
+/// A frame the unit sent: the TX header and the 802.11 frame in the first
+/// `bytes` of the TX buffer.
+fn ap_receive(mut sys: Sys, bytes: u64) {
+    if sys.guest.wifi.tx_buffer[9u64] != AP_CHANNEL { return }
+    let control: u16 = std.bytes.load_u16_le(sys.guest.wifi.tx_buffer, 12)
+    let type_bits: u16 = (control >> 2u16) & 3
+    if type_bits == 0 {
+        ap_management(mut sys, control)
+    } else if type_bits == 2 {
+        ap_to_network(mut sys, control, bytes)
+    }
+}
+
+/// Pads the frame in the receive buffer to a word, adds a check word nobody
+/// reads, and puts the TX header in front. Returns the length with the header.
+fn ap_seal(mut sys: Sys, length: u64) -> u64 {
+    let end: u64 = length
+    while (end & 3) != 0 {
+        sys.guest.wifi.rx_buffer[12 + end] = 0xFF
+        end += 1
+    }
+    std.bytes.store_u32_le_slice(mut sys.guest.wifi.rx_buffer, 12 + end, 0xDEAD_BEEFu32)
+    end += 4
+    std.bytes.store_u64_le_slice(mut sys.guest.wifi.rx_buffer, 0, 0)
+    sys.guest.wifi.rx_buffer[8u64] = 20                  // 2 Mbit/s
+    sys.guest.wifi.rx_buffer[9u64] = AP_CHANNEL
+    std.bytes.store_u16_le_slice(mut sys.guest.wifi.rx_buffer, 10, end.to_u16())
+    end + 12
+}
+
+fn ap_beacon(mut sys: Sys) -> u64 {
+    let out: [u8; 64] = [0u8; 64]
+    ap_header(mut sys.guest.wifi.ap, mut out, 0x0080, BROADCAST_MAC, AP_MAC, AP_MAC)
+    let at: u64 = ap_network(sys.guest.wifi.ap, mut out)
+    out[at] = 0x05                                       // traffic indication map
+    out[at + 1] = 0x04
+    let length: u64 = ap_name(mut out, at + 6)
+    for i in 0u64..length { sys.guest.wifi.rx_buffer[12 + i] = out[i] }
+    ap_seal(mut sys, length)
+}
+
+/// The next Ethernet frame the host has for this console, as a data frame.
+fn ap_from_network(mut sys: Sys) -> u64 {
+    let own: u64 = wifi_own_mac(sys, W_MAC)
+    loop {
+        match wifi_take_lan(mut sys) {
+            .None => return 0,
+            .Some(frame) => {
+                let size: u64 = frame.len()
+                let to: u64 = ap_mac_at(frame.view_of(), 0)
+                let from: u64 = ap_mac_at(frame.view_of(), 6)
+                if (to != BROADCAST_MAC && to != own) || from == own { continue }
+
+                let head: [u8; 32] = [0u8; 32]
+                ap_header(mut sys.guest.wifi.ap, mut head, 0x0208, to, AP_MAC, from)
+                std.bytes.store_u32_le_slice(mut head, 24, 0x0003_AAAAu32)
+                head[30u64] = frame[12u64]
+                head[31u64] = frame[13u64]
+                for i in 0u64..32u64 { sys.guest.wifi.rx_buffer[12 + i] = head[i] }
+                for i in 14u64..size { sys.guest.wifi.rx_buffer[12 + 32 + i - 14] = frame[i] }
+                return ap_seal(mut sys, 32 + size - 14)
+            },
+        }
+    }
+}
+
+/// Puts the access point's next frame into the receive buffer and returns its
+/// length, or 0.
+fn ap_send(mut sys: Sys) -> u64 {
+    if sys.guest.wifi.ap.beacon_due {
+        sys.guest.wifi.ap.beacon_due = false
+        return ap_beacon(mut sys)
+    }
+    if sys.guest.wifi.ap.reply_due {
+        sys.guest.wifi.ap.reply_due = false
+        let length: u64 = sys.guest.wifi.ap.reply_length
+        for i in 0u64..length { sys.guest.wifi.rx_buffer[12 + i] = sys.guest.wifi.ap.reply[i] }
+        return ap_seal(mut sys, length)
+    }
+    if sys.guest.wifi.ap.client < AP_ASSOCIATED { return 0 }
+    ap_from_network(mut sys)
+}

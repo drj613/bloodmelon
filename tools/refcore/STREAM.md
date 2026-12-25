@@ -166,8 +166,9 @@ A polygon is hashed as words of 32 bits: `NumVertices`, `Attr`, `TexParam`,
 A core passes over a picture record when the part that makes it is not in the
 core. The `to` names the part. `GXCommand` and `GXFinishWork` are also made when
 the command FIFO is in the core, which needs a command's cycles. `VRAMFlat` is
-also made when the renderer that reads the view is in the core. Every other
-record must match.
+also made when the renderer that reads the view is in the core, and for a 2D
+engine's view (0 to 7) when the 2D engines' registers are. Every other record
+must match.
 
 A core states for each frame whether it draws it (`draws` in
 `core/nds/stream.blood`), before it runs the frame. In a frame that is drawn,

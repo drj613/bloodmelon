@@ -316,9 +316,21 @@ pub fn lcd_write(mut sys: Sys, cpu: u32, width: u32, addr: u32, val: u32) {
 pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {
     let _ = expect(mut sys, "display power", REC_LCD_POWER, val)
 }
+pub fn engine_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    viewed(sys, U_GPU2D, ARM9, width, addr)
+}
+pub fn engine_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+    handed_write(mut sys, U_GPU2D, ARM9, width, addr, val)
+}
+pub fn brightness_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    viewed(sys, U_GPU2D, ARM9, width, addr)
+}
+pub fn brightness_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+    handed_write(mut sys, U_GPU2D, ARM9, width, addr, val)
+}
 
 
-/// The package reads the interrupt, DMA, sound, display, SPI and clock registers through a view, which
+/// The package reads the interrupt, DMA, sound, display, 2D engine, SPI and clock registers through a view, which
 /// cannot note the call. `replay_access` gives the value a key, so a read that does not come
 /// here, or comes with other arguments, returns something else.
 fn viewed(sys: Sys, unit: u32, cpu: u32, width: u32, addr: u32) -> u32 {
@@ -439,7 +451,7 @@ pub fn spi_release_touch(mut sys: Sys) -> bool {
 pub fn spu_power(mut sys: Sys, val: u32) {
     let _ = expect(mut sys, "sound power", REC_SPU_POWER, val)
 }
-pub fn wifi_power(mut sys: Sys, mut ar: Arena, val: u32) {
+pub fn wifi_power(mut sys: Sys, val: u32) {
     let _ = expect(mut sys, "Wi-Fi power", REC_WIFI_POWER, val)
 }
 

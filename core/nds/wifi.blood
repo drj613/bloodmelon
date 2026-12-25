@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Wifi.h, Wifi.cpp). Copyright 2016-2026 melonDS team.
+
+/// The Wi-Fi unit: its state, power, interrupts and microsecond timer.
+/// `wifi_tick` runs on the Wi-Fi event, about every 8 microseconds while the
+/// unit is powered. Registers are in wifi_regs.blood, sending in wifi_tx.blood,
+/// receiving in wifi_rx.blood, the built-in access point in wifi_ap.blood and
+/// the host's queues in wifi_link.blood.
+///
+/// The console that holds the unit keeps `sys.guest.wifi`, `sys.host.wifi_link`
+/// and the 8 KiB of Wi-Fi RAM at `WIFI_RAM` in the arena, and defines what the
+/// unit calls:
+///   wifi_schedule(sys, periodic, delay)    the Wi-Fi event
+///   wifi_cancel(sys)
+///   wifi_raise_irq(sys, ar)                the ARM7's Wi-Fi interrupt
+namespace nds;
+
+// Registers, by their offset in the unit's I/O block (melonDS's names).
+const W_ID: u32 = 0x000
+const W_MODE_RESET: u32 = 0x004
+const W_MODE_WEP: u32 = 0x006
+const W_TX_STAT_CNT: u32 = 0x008
+const W_IF: u32 = 0x010
+const W_IE: u32 = 0x012
+const W_MAC: u32 = 0x018              // three halfwords
+const W_BSSID: u32 = 0x020            // three halfwords
+const W_AID_LOW: u32 = 0x028
+const W_AID_FULL: u32 = 0x02A
+const W_TX_RETRY_LIMIT: u32 = 0x02C
+const W_RX_CNT: u32 = 0x030
+const W_WEP_CNT: u32 = 0x032
+const W_TRX_POWER: u32 = 0x034
+const W_POWER_US: u32 = 0x036
+const W_POWER_TX: u32 = 0x038
+const W_POWER_STATE: u32 = 0x03C
+const W_POWER_FORCE: u32 = 0x040
+const W_RANDOM: u32 = 0x044
+const W_POWER_DOWN_CTRL: u32 = 0x048
+const W_RX_BUF_BEGIN: u32 = 0x050
+const W_RX_BUF_END: u32 = 0x052
+const W_RX_BUF_WRITE_CURSOR: u32 = 0x054
+const W_RX_BUF_WRITE_ADDR: u32 = 0x056
+const W_RX_BUF_READ_ADDR: u32 = 0x058
+const W_RX_BUF_READ_CURSOR: u32 = 0x05A
+const W_RX_BUF_COUNT: u32 = 0x05C
+const W_RX_BUF_DATA_READ: u32 = 0x060
+const W_RX_BUF_GAP_ADDR: u32 = 0x062
+const W_RX_BUF_GAP_SIZE: u32 = 0x064
+const W_TX_BUF_WRITE_ADDR: u32 = 0x068
+const W_TX_BUF_COUNT: u32 = 0x06C
+const W_TX_BUF_DATA_WRITE: u32 = 0x070
+const W_TX_BUF_GAP_ADDR: u32 = 0x074
+const W_TX_BUF_GAP_SIZE: u32 = 0x076
+const W_TX_SLOT_BEACON: u32 = 0x080
+const W_TX_BEACON_TIM: u32 = 0x084
+const W_LISTEN_COUNT: u32 = 0x088
+const W_BEACON_INTERVAL: u32 = 0x08C
+const W_LISTEN_INTERVAL: u32 = 0x08E
+const W_TX_SLOT_CMD: u32 = 0x090
+const W_TX_SLOT_REPLY1: u32 = 0x094
+const W_TX_SLOT_REPLY2: u32 = 0x098
+const W_TX_SLOT_LOC1: u32 = 0x0A0
+const W_TX_SLOT_LOC2: u32 = 0x0A4
+const W_TX_SLOT_LOC3: u32 = 0x0A8
+const W_TX_REQ_RESET: u32 = 0x0AC
+const W_TX_REQ_SET: u32 = 0x0AE
+const W_TX_REQ_READ: u32 = 0x0B0
+const W_TX_SLOT_RESET: u32 = 0x0B4
+const W_TX_BUSY: u32 = 0x0B6
+const W_TX_STAT: u32 = 0x0B8
+const W_PREAMBLE: u32 = 0x0BC
+const W_CMD_TOTAL_TIME: u32 = 0x0C0
+const W_CMD_REPLY_TIME: u32 = 0x0C4
+const W_RX_FILTER: u32 = 0x0D0
+const W_RX_LEN_CROP: u32 = 0x0DA
+const W_RX_FILTER2: u32 = 0x0E0
+const W_US_COUNT_CNT: u32 = 0x0E8
+const W_US_COMPARE_CNT: u32 = 0x0EA
+const W_CMD_COUNT_CNT: u32 = 0x0EE
+const W_US_COMPARE: u32 = 0x0F0       // four halfwords
+const W_US_COUNT: u32 = 0x0F8         // four halfwords
+const W_CONTENT_FREE: u32 = 0x10C
+const W_PRE_BEACON: u32 = 0x110
+const W_CMD_COUNT: u32 = 0x118
+const W_BEACON_COUNT1: u32 = 0x11C
+const W_BEACON_COUNT2: u32 = 0x134
+const W_BB_CNT: u32 = 0x158
+const W_BB_WRITE: u32 = 0x15A
+const W_BB_READ: u32 = 0x15C
+const W_BB_BUSY: u32 = 0x15E
+const W_RF_DATA2: u32 = 0x17C
+const W_RF_DATA1: u32 = 0x17E
+const W_RF_BUSY: u32 = 0x180
+const W_RF_CNT: u32 = 0x184
+const W_TX_HEADER_CNT: u32 = 0x194
+const W_RF_PINS: u32 = 0x19C
+const W_CMD_STAT: u32 = 0x1D0         // one byte per client, 0x1D0..0x1DF
+const W_TX_SEQ_NO: u32 = 0x210
+const W_RF_STATUS: u32 = 0x214
+const W_IF_SET: u32 = 0x21C
+const W_RX_TX_ADDR: u32 = 0x268
+
+const WIFI_IRQ_RX_DONE: u16 = 0
+const WIFI_IRQ_TX_DONE: u16 = 1
+const WIFI_IRQ_RX_COUNT: u16 = 9
+const WIFI_IRQ_TX_BUF_COUNT: u16 = 8
+const WIFI_IRQ_RX_START: u16 = 6
+const WIFI_IRQ_TX_START: u16 = 7
+const WIFI_IRQ_TRX_ON: u16 = 11
+const WIFI_IRQ_CMD_DONE: u16 = 12
+const WIFI_IRQ_POST_BEACON: u16 = 13
+const WIFI_IRQ_BEACON: u16 = 14
+const WIFI_IRQ_PRE_BEACON: u16 = 15
+
+/// `ComStatus`: bit 0 while a frame is received, bit 1 while one is sent.
+const COM_RX: u32 = 1
+const COM_TX: u32 = 2
+
+/// No slot is being sent.
+const NO_SLOT: u32 = 0xFFFF_FFFF
+
+// ---- registers and RAM
+
+@inline
+fn wifi_reg(sys: Sys, reg: u32) -> u16 { sys.guest.wifi.io[((reg >> 1) & 0x7FF).to_u64()] }
+
+@inline
+fn wifi_set_reg(mut sys: Sys, reg: u32, value: u16) { sys.guest.wifi.io[((reg >> 1) & 0x7FF).to_u64()] = value }
+
+@inline
+fn wifi_or_reg(mut sys: Sys, reg: u32, bits: u16) { sys.guest.wifi.io[((reg >> 1) & 0x7FF).to_u64()] |= bits }
+
+@inline
+fn wifi_and_reg(mut sys: Sys, reg: u32, mask: u16) { sys.guest.wifi.io[((reg >> 1) & 0x7FF).to_u64()] &= mask }
+
+/// A byte at an offset into Wi-Fi RAM. A transmit header can put an access past
+/// the end of the 8 KiB, where the reference has its I/O array; further out it
+/// has other members, which read as zero here and ignore writes.
+fn wifi_ram8(sys: Sys, ar: Arena, at: u32) -> u8 {
+    if at < 0x2000 { return ar.b[WIFI_RAM + at.to_u64()] }
+    if at >= 0x3000 { return 0 }
+    (wifi_reg(sys, at & 0xFFE) >> ((at & 1) * 8).to_u16()).to_u8()
+}
+
+fn wifi_set_ram8(mut sys: Sys, mut ar: Arena, at: u32, value: u8) {
+    if at < 0x2000 {
+        ar.b[WIFI_RAM + at.to_u64()] = value
+    } else if at < 0x3000 {
+        let old: u16 = wifi_reg(sys, at & 0xFFE)
+        let new: u16 = if (at & 1) == 0 { (old & 0xFF00) | value.to_u16() } else { (old & 0x00FF) | (value.to_u16() << 8u16) }
+        wifi_set_reg(mut sys, at & 0xFFE, new)
+    }
+}
+
+@inline
+fn wifi_ram16(sys: Sys, ar: Arena, at: u32) -> u16 {
+    if at < 0x1FFF { return std.bytes.load_u16_le(ar.b[WIFI_RAM..WIFI_RAM + WIFI_RAM_LEN], at.to_u64()) }
+    wifi_ram8(sys, ar, at).to_u16() | (wifi_ram8(sys, ar, at + 1).to_u16() << 8u16)
+}
+
+@inline
+fn wifi_set_ram16(mut sys: Sys, mut ar: Arena, at: u32, value: u16) {
+    if at < 0x1FFF {
+        std.bytes.store_u16_le_slice(mut ar.b[WIFI_RAM..WIFI_RAM + WIFI_RAM_LEN], at.to_u64(), value)
+    } else {
+        wifi_set_ram8(mut sys, mut ar, at, value.to_u8())
+        wifi_set_ram8(mut sys, mut ar, at + 1, (value >> 8u16).to_u8())
+    }
+}
+
+// ---- reset and power
+
+/// The console type and RF chip in the firmware header.
+const FIRMWARE_CONSOLE_TYPE: u64 = 29
+const FIRMWARE_RF_CHIP: u64 = 64
+
+/// Loads what the unit takes from the firmware: the chip's identity and, for
+/// each channel, the two RF register values that tune to it.
+fn wifi_read_firmware(mut sys: Sys, firmware: [u8]) {
+    let console_type: u8 = firmware[FIRMWARE_CONSOLE_TYPE]
+    sys.guest.wifi.rf_version = firmware[FIRMWARE_RF_CHIP]
+    if firmware[FIRMWARE_RF_CHIP] == 3 {
+        sys.guest.wifi.rf_index[0u64] = firmware[278u64].to_u32()
+        sys.guest.wifi.rf_index[1u64] = firmware[293u64].to_u32()
+        for ch in 0u64..14u64 {
+            sys.guest.wifi.rf_data[ch * 2] = firmware[279 + ch].to_u32()
+            sys.guest.wifi.rf_data[ch * 2 + 1] = firmware[294 + ch].to_u32()
+        }
+    } else {
+        sys.guest.wifi.rf_index[0u64] = (firmware[244u64] >> 2u8).to_u32()
+        sys.guest.wifi.rf_index[1u64] = (firmware[247u64] >> 2u8).to_u32()
+        for half in 0u64..28u64 {
+            let at: u64 = 242 + half * 3
+            sys.guest.wifi.rf_data[half] = firmware[at].to_u32() | (firmware[at + 1].to_u32() << 8)
+                | ((firmware[at + 2].to_u32() & 3) << 16)
+        }
+    }
+    // the DS Lite's chip, by console type; every other type has the first one
+    let id: u16 = if console_type == 0x20 || console_type == 0x63 { 0xC340u16 } else { 0x1440u16 }
+    wifi_set_reg(mut sys, W_ID, id)
+}
+
+/// The unit as it is when the console starts. `firmware` is the firmware image,
+/// at least its first 512 bytes.
+pub fn wifi_reset(mut sys: Sys, mut ar: Arena, firmware: [u8]) {
+    let late: i32 = sys.guest.wifi.timer_error
+    sys.guest.wifi = Wifi { random: 1, tx_cur_slot: NO_SLOT, rx_halfword_time_mask: 0xFFFF_FFFF, mp_last_seqno: 0xFFFF }
+    sys.guest.wifi.timer_error = late
+    for i in 0u64..WIFI_RAM_LEN { ar.b[WIFI_RAM + i] = 0 }
+
+    // the baseband registers the chip fixes
+    sys.guest.wifi.bb_regs[0x00u64] = 0x6D
+    sys.guest.wifi.bb_read_only[0x00u64] = 1
+    sys.guest.wifi.bb_regs[0x5Du64] = 0x01
+    sys.guest.wifi.bb_regs[0x64u64] = 0xFF
+    for id in 0x0Du64..0x13u64 { sys.guest.wifi.bb_read_only[id] = 1 }
+    for id in 0x16u64..0x1Bu64 { sys.guest.wifi.bb_read_only[id] = 1 }
+    for id in 0x5Du64..0x62u64 { sys.guest.wifi.bb_read_only[id] = 1 }
+    sys.guest.wifi.bb_read_only[0x27u64] = 1
+    sys.guest.wifi.bb_read_only[0x4Du64] = 1
+    sys.guest.wifi.bb_read_only[0x64u64] = 1
+    sys.guest.wifi.bb_read_only[0x66u64] = 1
+    for id in 0x69u64..0x100u64 { sys.guest.wifi.bb_read_only[id] = 1 }
+
+    wifi_read_firmware(mut sys, firmware)
+    for half in 0u32..3u32 {
+        wifi_set_reg(mut sys, W_MAC + half * 2, 0xFFFF)
+        wifi_set_reg(mut sys, W_BSSID + half * 2, 0xFFFF)
+    }
+    wifi_set_reg(mut sys, W_POWER_US, 1)
+    ap_reset(mut sys.guest.wifi.ap)
+}
+
+/// Schedules the next timer event, 8 microseconds on in system cycles. The
+/// remainder of the division carries into the next delay.
+@inline
+fn wifi_schedule_timer(mut sys: Sys, first: bool) {
+    if first { sys.guest.wifi.timer_error = 0 }
+    let cycles: i32 = 33513982i32 * 8i32 - sys.guest.wifi.timer_error
+    let delay: i32 = (cycles + 999999) / 1000000
+    sys.guest.wifi.timer_error = delay * 1000000 - cycles
+    wifi_schedule(mut sys, !first, delay.to_u32())
+}
+
+/// The unit runs while POWCNT2 enables it and `W_POWER_US` bit 0 is clear.
+fn wifi_update_power(mut sys: Sys) {
+    let on: bool = sys.guest.wifi.enabled && (wifi_reg(sys, W_POWER_US) & 1) == 0
+    if on == sys.guest.wifi.powered { return }
+    sys.guest.wifi.powered = on
+    if on {
+        wifi_schedule_timer(mut sys, true)
+        wifi_send_signal(mut sys, WIFI_SENT_BEGIN)
+    } else {
+        wifi_cancel(mut sys)
+        wifi_send_signal(mut sys, WIFI_SENT_END)
+    }
+}
+
+/// POWCNT2 was written, or a savestate load brought it.
+pub fn wifi_set_power(mut sys: Sys, powcnt2: u32) {
+    sys.guest.wifi.enabled = (powcnt2 & 2) != 0
+    wifi_update_power(mut sys)
+}
+
+// ---- interrupts and transceiver power
+
+/// Raises the ARM7's interrupt when the first enabled flag appears.
+fn wifi_check_irq(mut sys: Sys, mut ar: Arena, before: u16) {
+    if before == 0 && (wifi_reg(sys, W_IF) & wifi_reg(sys, W_IE)) != 0 { wifi_raise_irq(mut sys, mut ar) }
+}
+
+fn wifi_irq(mut sys: Sys, mut ar: Arena, irq: u16) {
+    let before: u16 = wifi_reg(sys, W_IF) & wifi_reg(sys, W_IE)
+    wifi_or_reg(mut sys, W_IF, 1u16 << irq)
+    wifi_check_irq(mut sys, mut ar, before)
+}
+
+/// The end of the post-beacon interval.
+fn wifi_post_beacon_irq(mut sys: Sys, mut ar: Arena) {
+    wifi_irq(mut sys, mut ar, WIFI_IRQ_POST_BEACON)
+    if (wifi_reg(sys, W_MODE_WEP) & 7) != 3 && (wifi_reg(sys, W_POWER_TX) & 2) == 0 {
+        wifi_update_power_status(mut sys, mut ar, -1i32)
+    }
+}
+
+/// What raises the beacon interrupt.
+const BEACON_BY_COMPARE: u32 = 0
+const BEACON_BY_COUNT: u32 = 1
+const BEACON_FORCED: u32 = 2
+
+fn wifi_beacon_irq(mut sys: Sys, mut ar: Arena, source: u32) {
+    if source != BEACON_FORCED { wifi_set_reg(mut sys, W_BEACON_COUNT1, wifi_reg(sys, W_BEACON_INTERVAL)) }
+    if sys.guest.wifi.block_beacon_irq && source == BEACON_BY_COUNT { return }
+    if (wifi_reg(sys, W_US_COMPARE_CNT) & 1) == 0 { return }
+
+    wifi_irq(mut sys, mut ar, WIFI_IRQ_BEACON)
+    wifi_set_reg(mut sys, W_BEACON_COUNT2, 0xFFFF)
+    wifi_and_reg(mut sys, W_TX_REQ_READ, 0xFFF2)
+    if (wifi_reg(sys, W_TX_SLOT_BEACON) & 0x8000) != 0 { wifi_start_beacon(mut sys, ar) }
+    if wifi_reg(sys, W_LISTEN_COUNT) == 0 { wifi_set_reg(mut sys, W_LISTEN_COUNT, wifi_reg(sys, W_LISTEN_INTERVAL)) }
+    wifi_set_reg(mut sys, W_LISTEN_COUNT, wifi_reg(sys, W_LISTEN_COUNT).wrapping_sub(1))
+}
+
+/// The pre-beacon interrupt, which also wakes the transceiver.
+fn wifi_pre_beacon_irq(mut sys: Sys, mut ar: Arena) {
+    wifi_irq(mut sys, mut ar, WIFI_IRQ_PRE_BEACON)
+    if (wifi_reg(sys, W_POWER_TX) & 1) != 0 { wifi_update_power_status(mut sys, mut ar, 1i32) }
+}
+
+/// What `W_RF_PINS` reads in each RF status.
+const RF_PINS: [u16; 10] = [0x04u16, 0x84, 0, 0x46, 0, 0x84, 0x87, 0, 0x46, 0x04]
+
+fn wifi_set_status(mut sys: Sys, status: u16) {
+    wifi_set_reg(mut sys, W_RF_STATUS, status)
+    wifi_set_reg(mut sys, W_RF_PINS, RF_PINS[status.to_u64()])
+}
+
+/// Turns the transceiver on (`power` 1), off (-1), or to what the registers now
+/// ask for (0). `W_POWER_FORCE` overrides everything, and reset mode keeps the
+/// transceiver off.
+fn wifi_update_power_status(mut sys: Sys, mut ar: Arena, power: i32) {
+    let receiver_on: bool = wifi_reg(sys, W_TRX_POWER) == 1
+    let awake: bool = (wifi_reg(sys, W_POWER_STATE) & 0x200) == 0
+    let current: u32 = (if receiver_on { 1u32 } else { 0u32 }) | (if awake { 2u32 } else { 0u32 })
+    let wanted: u32 = current
+    let force: u16 = wifi_reg(sys, W_POWER_FORCE)
+    if (force & 0x8000) != 0 {
+        wanted = if (force & 1) != 0 { 0u32 } else { 3u32 }
+    } else if (wifi_reg(sys, W_MODE_RESET) & 1) == 0 {
+        wanted = 0
+    } else {
+        let change: i32 = power
+        if change == 0 {
+            if (wifi_reg(sys, W_POWER_STATE) & 0x0202) == 0x0202 { change = 1 }
+            else if (wifi_reg(sys, W_POWER_STATE) & 0x0201) == 0x0001 { change = -1 }
+        }
+        let down_ctrl: u16 = wifi_reg(sys, W_POWER_DOWN_CTRL)
+        if change == -1 && (down_ctrl & 1) != 0 { change = 0 }
+        if change == 1 { wanted = 3 }
+        else if change == -1 { wanted = if down_ctrl != 0 { 3u32 } else { 0u32 } }
+        else if (down_ctrl & 2) != 0 { wanted = 3 }
+    }
+    if wanted == current { return }
+
+    if (wanted & 1) != 0 {
+        if (current & 1) == 0 {
+            wifi_set_reg(mut sys, W_TRX_POWER, 1)
+            wifi_set_status(mut sys, 1)
+        }
+    } else {
+        wifi_set_reg(mut sys, W_TRX_POWER, 2)
+        if sys.guest.wifi.com_status == 0 {
+            wifi_set_reg(mut sys, W_TRX_POWER, 0)
+            wifi_set_status(mut sys, 9)
+        }
+    }
+
+    if (wanted & 2) != 0 {
+        wifi_or_reg(mut sys, W_POWER_STATE, 0x100)
+        if (current & 2) == 0 && sys.guest.wifi.us_until_power_on == 0 {
+            sys.guest.wifi.us_until_power_on = -2048
+            wifi_irq(mut sys, mut ar, WIFI_IRQ_TRX_ON)
+        }
+    } else {
+        wifi_and_reg(mut sys, W_POWER_STATE, 0xFEFE)
+        wifi_or_reg(mut sys, W_POWER_STATE, 0x200)
+        sys.guest.wifi.us_until_power_on = 0
+    }
+}
+
+/// The transceiver is powered down (`W_POWER_STATE` bit 9).
+@inline
+fn wifi_asleep(sys: Sys) -> bool { (wifi_reg(sys, W_POWER_STATE) & 0x200) != 0 }
+
+// ---- the timer
+
+/// Once per 1024 microseconds of the microsecond counter.
+fn wifi_millisecond(mut sys: Sys, mut ar: Arena) {
+    if wifi_reg(sys, W_US_COMPARE_CNT) != 0 {
+        if (sys.guest.wifi.us_counter & ~0x3FFu64) == sys.guest.wifi.us_compare {
+            sys.guest.wifi.block_beacon_irq = false
+            wifi_beacon_irq(mut sys, mut ar, BEACON_BY_COMPARE)
+        }
+    }
+    if wifi_reg(sys, W_BEACON_COUNT1) != 0 {
+        wifi_set_reg(mut sys, W_BEACON_COUNT1, wifi_reg(sys, W_BEACON_COUNT1) - 1)
+        if wifi_reg(sys, W_BEACON_COUNT1) == 0 { wifi_beacon_irq(mut sys, mut ar, BEACON_BY_COUNT) }
+    }
+    if wifi_reg(sys, W_BEACON_COUNT1) == 0 { wifi_set_reg(mut sys, W_BEACON_COUNT1, wifi_reg(sys, W_BEACON_INTERVAL)) }
+    if wifi_reg(sys, W_BEACON_COUNT2) != 0 {
+        wifi_set_reg(mut sys, W_BEACON_COUNT2, wifi_reg(sys, W_BEACON_COUNT2) - 1)
+        if wifi_reg(sys, W_BEACON_COUNT2) == 0 { wifi_post_beacon_irq(mut sys, mut ar) }
+    }
+}
+
+/// The slot to send next, by priority: reply, beacon, LOC3, LOC2, command, LOC1.
+/// `keep` when none of them is busy.
+fn wifi_next_slot(busy: u16, keep: u32) -> u32 {
+    if (busy & 0x80) != 0 { 5u32 }
+    else if (busy & 0x10) != 0 { 4u32 }
+    else if (busy & 0x08) != 0 { 3u32 }
+    else if (busy & 0x04) != 0 { 2u32 }
+    else if (busy & 0x02) != 0 { 1u32 }
+    else if (busy & 0x01) != 0 { 0u32 }
+    else { keep }
+}
+
+/// The Wi-Fi event: 8 microseconds have passed.
+pub fn wifi_tick(mut sys: Sys, mut ar: Arena) {
+    sys.guest.wifi.us_timestamp = sys.guest.wifi.us_timestamp.wrapping_add(8)
+
+    if sys.guest.wifi.is_mp_client && sys.guest.wifi.com_status == 0 {
+        if sys.guest.wifi.rx_timestamp != 0 && sys.guest.wifi.us_timestamp >= sys.guest.wifi.rx_timestamp {
+            sys.guest.wifi.rx_timestamp = 0
+            wifi_start_rx(mut sys, mut ar)
+        }
+        if sys.guest.wifi.us_timestamp >= sys.guest.wifi.next_sync { wifi_check_rx(mut sys, mut ar, true) }
+    }
+
+    if (sys.guest.wifi.us_timestamp & 0x3F8) == 0 { ap_millisecond(mut sys.guest.wifi.ap) }
+
+    if sys.guest.wifi.us_until_power_on < 0 {
+        sys.guest.wifi.us_until_power_on += 8
+        if sys.guest.wifi.us_until_power_on >= 0 {
+            sys.guest.wifi.us_until_power_on = 0
+            wifi_set_reg(mut sys, W_POWER_STATE, 0)
+            wifi_set_status(mut sys, 1)
+            wifi_update_power_status(mut sys, mut ar, 0i32)
+        }
+    }
+
+    if wifi_reg(sys, W_US_COUNT_CNT) != 0 {
+        sys.guest.wifi.us_counter = sys.guest.wifi.us_counter.wrapping_add(8)
+        let part: u32 = (sys.guest.wifi.us_counter & 0x3FF).to_u32()
+        if wifi_reg(sys, W_US_COMPARE_CNT) != 0 {
+            let to_beacon: u32 = (wifi_reg(sys, W_BEACON_COUNT1).to_u32() << 10) | (0x3FF - part)
+            if (to_beacon & ~7u32) == (wifi_reg(sys, W_PRE_BEACON).to_u32() & ~7u32) { wifi_pre_beacon_irq(mut sys, mut ar) }
+        }
+        if (part & ~7u32) == 0 { wifi_millisecond(mut sys, mut ar) }
+    }
+
+    if (wifi_reg(sys, W_CMD_COUNT_CNT) & 1) != 0 {
+        let left: u32 = sys.guest.wifi.cmd_counter
+        sys.guest.wifi.cmd_counter = left - std.num.min(left, 8u32)
+    }
+    if wifi_reg(sys, W_CONTENT_FREE) != 0 {
+        let free: u16 = wifi_reg(sys, W_CONTENT_FREE)
+        wifi_set_reg(mut sys, W_CONTENT_FREE, free - std.num.min(free, 8u16))
+    }
+
+    if sys.guest.wifi.com_status == 0 {
+        let busy: u16 = wifi_reg(sys, W_TX_BUSY)
+        if busy != 0 {
+            if wifi_asleep(sys) {
+                sys.guest.wifi.tx_cur_slot = NO_SLOT
+            } else {
+                sys.guest.wifi.com_status = COM_TX
+                sys.guest.wifi.tx_cur_slot = wifi_next_slot(busy, sys.guest.wifi.tx_cur_slot)
+            }
+        } else {
+            if !sys.guest.wifi.is_mp_client || sys.guest.wifi.us_timestamp > sys.guest.wifi.next_sync {
+                if (sys.guest.wifi.rx_counter & 0x1F8) == 0 { wifi_check_rx(mut sys, mut ar, false) }
+            }
+            sys.guest.wifi.rx_counter = sys.guest.wifi.rx_counter.wrapping_add(8)
+        }
+    }
+
+    // the reference crashes when a mirror write marks a slot busy that does not exist
+    if (sys.guest.wifi.com_status & COM_TX) != 0 && sys.guest.wifi.tx_cur_slot < 6 {
+        if wifi_process_tx(mut sys, mut ar, sys.guest.wifi.tx_cur_slot) {
+            if wifi_asleep(sys) {
+                wifi_set_reg(mut sys, W_TX_BUSY, 0)
+                wifi_set_reg(mut sys, W_TRX_POWER, 0)
+                wifi_set_status(mut sys, 9)
+            }
+            let next: u32 = wifi_next_slot(wifi_reg(sys, W_TX_BUSY), NO_SLOT)
+            sys.guest.wifi.tx_cur_slot = next
+            if next == NO_SLOT {
+                sys.guest.wifi.com_status = 0
+                sys.guest.wifi.rx_counter = 0
+            }
+        }
+    }
+    if (sys.guest.wifi.com_status & COM_RX) != 0 { wifi_receive_step(mut sys, mut ar) }
+
+    wifi_schedule_timer(mut sys, false)
+}

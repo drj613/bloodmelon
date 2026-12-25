@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Names for the offsets of the unit's savestate section, in the order of
+/// `wifi_state`, so that a difference says which field and both its values.
+namespace nds;
+
+struct Field {
+    name: str,
+    start: u64,
+    length: u64,
+    width: u64,          // of one element
+}
+
+const FIELD_COUNT: u64 = 40
+
+const FIELD_NAMES: [str; 40] = [
+    "RAM", "IO", "Enabled", "PowerOn", "Random", "TimerError", "BBRegs", "BBRegsRO", "RFVersion", "RFRegs",
+    "CurChannel", "USCounter", "USCompare", "BlockBeaconIRQ14", "CmdCounter", "USTimestamp", "TXSlots", "TXBuffer",
+    "RXBuffer", "RXBufferPtr", "RXTime", "RXHalfwordTimeMask", "ComStatus", "TXCurSlot", "RXCounter", "MPReplyTimer",
+    "MPClientMask", "MPClientFail", "MPClientReplies", "MPLastSeqno", "USUntilPowerOn", "IsMP", "IsMPClient",
+    "NextSync", "RXTimestamp", "", "", "", "", "",
+]
+
+const FIELD_LENGTHS: [u64; 40] = [
+    0x2000u64, 0x1000, 4, 4, 2, 4, 0x100, 0x100, 1, 0x100,
+    4, 8, 8, 4, 4, 8, 108, 0x2000,
+    0x800, 4, 4, 4, 4, 4, 4, 4,
+    2, 2, 15360, 2, 4, 4, 4,
+    8, 8, 0, 0, 0, 0, 0,
+]
+
+const FIELD_WIDTHS: [u64; 40] = [
+    2u64, 2, 4, 4, 2, 4, 1, 1, 1, 4,
+    4, 8, 8, 4, 4, 8, 1, 2,
+    2, 4, 4, 4, 4, 4, 4, 4,
+    2, 2, 2, 2, 4, 4, 4,
+    8, 8, 1, 1, 1, 1, 1,
+]
+
+fn field_at(offset: u64) -> Field {
+    let start: u64 = 0
+    for i in 0u64..FIELD_COUNT {
+        if offset < start + FIELD_LENGTHS[i] {
+            return Field { name: FIELD_NAMES[i], start: start, length: FIELD_LENGTHS[i], width: FIELD_WIDTHS[i] }
+        }
+        start += FIELD_LENGTHS[i]
+    }
+    Field { name: "past the end", start: start, length: 1, width: 1 }
+}
+
+const SLOT_FIELDS: [str; 18] = [
+    "valid", "valid", "valid", "valid", "address", "address", "length", "length", "rate", "phase",
+    "phase time", "phase time", "phase time", "phase time", "time mask", "time mask", "time mask", "time mask",
+]
+
+/// The field and element at `offset`, as text.
+fn field_name(offset: u64) -> str {
+    let f: Field = field_at(offset)
+    let inside: u64 = offset - f.start
+    if f.length == 108 {
+        let slot: u64 = inside / 18
+        let part: str = SLOT_FIELDS[inside % 18]
+        return "TXSlots[$slot] $part (byte $inside of the slots)"
+    }
+    let name: str = f.name
+    if f.length == f.width { return name }
+    let index: u64 = inside / f.width
+    "$name[$index] (byte $inside)"
+}
+
+fn value_at(data: [u8], offset: u64) -> u64 {
+    let f: Field = field_at(offset)
+    let at: u64 = f.start + (offset - f.start) / f.width * f.width
+    let value: u64 = 0
+    for i in 0u64..f.width { value |= data[at + i].to_u64() << (i * 8) }
+    value
+}

@@ -44,6 +44,8 @@ def line_test(line, extra=""):
 
 
 SHOWS = "((cnt & (1u32 << 25u32)) != 0u32 && ((cnt >> 29u32) & 3u32) != 0u32)"
+WIFI_READ = "wifi_read(mut sys, mut ar, width, at)"
+WIFI_WRITE = "wifi_write(mut sys, mut ar, width, at, val)"
 BIOS7 = "(num == ARM7 && addr < 0x4000u32)"
 BIOS9 = "(num == ARM9 && (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32)"
 
@@ -157,6 +159,22 @@ PLANTS = {
                                 "ts < sys.guest.conductor.slice_end && !sys.guest.conductor.off {"),
     "power-off-frame-goes-on": one("conductor.blood", " || sys.guest.conductor.off { return end_frame(mut sys) }",
                                    " { return end_frame(mut sys) }"),
+    # the Wi-Fi unit in the console
+    "wifi-no-reset": one("chips.blood", "    wifi_reset(mut sys, mut ar, header[0..512])\n"),
+    "wifi-power-ignored": one("chips.blood", "    wifi_set_power(mut sys, powcnt2)\n"),
+    "wifi-power-bit": one("io7.blood", "wifi_power(mut sys, val & 2u32)", "wifi_power(mut sys, (val & 1u32) << 1u32)"),
+    "wifi-power-unrecorded": one("chips.blood", "    if recording(sys) { record_wifi_power(mut sys, powcnt2) }\n"),
+    "wifi-not-ticked": one("events.blood", "        wifi_tick(mut sys, mut ar)\n"),
+    "wifi-one-shot": one("chips.blood", "EVENT_WIFI, periodic,", "EVENT_WIFI, false,"),
+    "wifi-not-cancelled": one("chips.blood", "{ cancel_event(mut sys, EVENT_WIFI) }", "{ }"),
+    "wifi-irq-23": one("chips.blood", "IRQ_WIFI: u32 = 24", "IRQ_WIFI: u32 = 23"),
+    "wifi-irq-arm9": one("chips.blood", "ARM7, IRQ_WIFI)", "ARM9, IRQ_WIFI)"),
+    "wifi-read8": one("io.blood", WIFI_READ, "wifi_read(mut sys, mut ar, std.num.max(width, 16u32), at)"),
+    "wifi-read-unaligned": one("io.blood", WIFI_READ, "wifi_read(mut sys, mut ar, width, addr)"),
+    "wifi-write-unaligned": one("io.blood", WIFI_WRITE, "wifi_write(mut sys, mut ar, width, addr, val)"),
+    "wifi-write8": one("io.blood", WIFI_WRITE, "wifi_write(mut sys, mut ar, std.num.max(width, 16u32), at, val)"),
+    "wifi-write32": one("io.blood", WIFI_WRITE, "wifi_write(mut sys, mut ar, std.num.min(width, 16u32), at, val)"),
+    "wifi-on-arm9": [Edit("io.blood", "(num == ARM7 && at >= 0x0480_0000u32)", "at >= 0x0480_0000u32", 2)],
 }
 
 if __name__ == "__main__":

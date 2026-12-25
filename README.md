@@ -3,14 +3,14 @@
 A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emulator core to
 [Blood](https://github.com/anomalyco/blood).
 
-It does not run a game yet. The CPUs, the main loop, the I/O registers, video memory, the
-sound unit, the cartridge slots, the SPI bus with its firmware and touch screen, the clock chip,
-the 3D geometry engine and both renderers are written and match melonDS on recorded input. A
-console starts from a melonDS savestate or straight from a ROM. The `bloodmelon` program runs a
-savestate and answers in JSON with the values, lists, breakpoint hits and writes it was asked
-for. Until the last devices are connected it needs a recording of the same run from the
-reference. Runs can be recorded in a compact capture format and searched. Next are the Wi-Fi unit
-and connecting the geometry engine and the renderers.
+It does not run a game yet. The CPUs, the main loop, the I/O registers, video memory, the sound
+unit, the cartridge slots, the SPI bus with its firmware and touch screen, the clock chip, the
+Wi-Fi unit, the 3D geometry engine and both renderers are written and match melonDS on recorded
+input. A console starts from a melonDS savestate or straight from a ROM. The `bloodmelon`
+program runs a savestate and answers in JSON with the values, lists, breakpoint hits and writes
+it was asked for. Until the 3D engine is connected it needs a recording of the same run from the
+reference. Runs can be recorded in a compact capture format and searched. Next is connecting the
+geometry engine and the renderers.
 
 | Path | What it is |
 |---|---|
@@ -24,6 +24,7 @@ and connecting the geometry engine and the renderers.
 | [tools/io-vectors](tools/io-vectors/README.md) | Test vectors for the I/O registers, IPC, the divider and the keys from the reference, and the checker for them |
 | [tools/vram-vectors](tools/vram-vectors/README.md) | Test vectors for the VRAM banks, their mappings and the renderers' views from the reference, and the checker for them |
 | [tools/spi-rtc-vectors](tools/spi-rtc-vectors/README.md) | Test vectors for the SPI bus, the firmware and the clock chip from the reference, and the checker for them |
+| [tools/wifi-vectors](tools/wifi-vectors/README.md) | Test vectors for the Wi-Fi unit from the reference, and the checker for them |
 | [tools/linkcore](tools/linkcore/README.md) | Two linked consoles with repeatable results, the reference for linked play |
 | [tools/blood-check](tools/blood-check/README.md) | Finds writes that Blood silently drops |
 | [docs/port](docs/port) | How the melonDS core behaves, checked against its source |

@@ -21,6 +21,129 @@ pub struct Video {
     sprites: [render2d.SpriteLine; 2] = [render2d.SpriteLine {}; 2],
 }
 
+/// What `SetPowerCnt` does to the video state.
+fn power_video(mut v: Video, powcnt1: u32) {
+    v.engine[0u64].enabled = (powcnt1 & 0x0002u32) != 0u32
+    v.engine[1u64].enabled = (powcnt1 & 0x0200u32) != 0u32
+    v.screen_swap = (powcnt1 & 0x8000u32) != 0u32
+}
+
+/// The engine whose registers hold `addr`: 0x040000xx is A's, 0x040010xx B's.
+@inline
+fn engine_of(addr: u32) -> u64 { ((addr >> 12u32) & 1u32).to_u64() }
+
+/// A read of a 2D engine's registers by the ARM9 or its DMA.
+pub fn engine_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    let n: u64 = engine_of(addr)
+    match width {
+        8u32 => render2d.read8(sys.guest.video.engine[n], addr).to_u32(),
+        16u32 => render2d.read16(sys.guest.video.engine[n], addr).to_u32(),
+        _ => render2d.read32(sys.guest.video.engine[n], addr),
+    }
+}
+
+pub fn engine_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+    // engine A's BG0HOFS is also the 3D picture's, with the engine off too
+    if width == 8u32 {
+        if addr == 0x0400_0010u32 { set_render_xpos(mut sys, val & 0xFFu32, 0x00FFu32) }
+        else if addr == 0x0400_0011u32 { set_render_xpos(mut sys, (val & 0xFFu32) << 8u32, 0xFF00u32) }
+    } else if addr == 0x0400_0010u32 {
+        set_render_xpos(mut sys, val & 0xFFFFu32, 0xFFFFu32)
+    }
+    let n: u64 = engine_of(addr)
+    match width {
+        8u32 => render2d.write8(mut sys.guest.video.engine[n], addr, val.to_u8()),
+        16u32 => render2d.write16(mut sys.guest.video.engine[n], addr, val.to_u16()),
+        _ => render2d.write32(mut sys.guest.video.engine[n], addr, val),
+    }
+}
+
+/// `GPU3D::SetRenderXPos`. The 3D engine takes it while rendering is powered.
+fn set_render_xpos(mut sys: Sys, val: u32, mask: u32) {
+    if recording(sys) { record_render_xpos(mut sys, val, mask) }
+    if (sys.guest.io9.powcnt1 & 0x0004u32) == 0u32 { return }
+    let kept: u32 = sys.guest.gx.render_xpos.to_u32() & ~mask
+    sys.guest.gx.render_xpos = (kept | (val & mask & 0x01FFu32)).to_u16()
+}
+
+/// MASTER_BRIGHT of the two screens (0x0400006C and 0x0400106C), which are the GPU's.
+pub fn brightness_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    let v: u16 = if engine_of(addr) == 0u64 { sys.guest.video.master_brightness_a } else { sys.guest.video.master_brightness_b }
+    (v.to_u32() >> ((addr & 1u32) * 8u32)) & (0xFFFF_FFFFu32 >> (32u32 - width))
+}
+
+pub fn brightness_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+    let old: u32 = brightness_read(sys, 16u32, addr & ~1u32)
+    let new: u32 = if width != 8u32 { val & 0xC01Fu32 }
+        else if (addr & 1u32) == 0u32 { (old & 0xFF00u32) | (val & 0x1Fu32) }
+        else { (old & 0x00FFu32) | ((val & 0xC0u32) << 8u32) }
+    if engine_of(addr) == 0u64 { sys.guest.video.master_brightness_a = new.to_u16() }
+    else { sys.guest.video.master_brightness_b = new.to_u16() }
+}
+
+/// A write to the display FIFO's port, 0x04000068 to 0x0400006B. The write of its last
+/// byte moves the FIFO on by the two pixels of the port.
+fn fifo_write(mut v: Video, width: u32, addr: u32, val: u32) {
+    // even: only a write moves the pointer, by two, and a load refuses an odd one
+    let at: u64 = v.disp_fifo_write_ptr.to_u64()
+    let half: u64 = ((addr >> 1u32) & 1u32).to_u64()
+    if width == 32u32 {
+        v.disp_fifo[at] = val.to_u16()
+        v.disp_fifo[at + 1u64] = (val >> 16u32).to_u16()
+    } else if (addr & 1u32) == 0u32 {
+        v.disp_fifo[at + half] = if width == 8u32 { ((val & 0xFFu32) * 0x0101u32).to_u16() } else { val.to_u16() }
+    }
+    if (addr & 3u32) + width / 8u32 == 4u32 { v.disp_fifo_write_ptr = ((at + 2u64) & 15u64).to_u8() }
+}
+
+/// `SampleDisplayFIFO`: `count` pixels from the FIFO to the line it delivers, at `offset`.
+fn sample_fifo(mut v: Video, offset: u32, count: u32) {
+    for i in 0u32..count {
+        v.disp_fifo_buffer[(offset + i).to_u64()] = v.disp_fifo[v.disp_fifo_read_ptr.to_u64()]
+        v.disp_fifo_read_ptr = (v.disp_fifo_read_ptr + 1u8) & 15u8
+    }
+}
+
+/// What composing a line does to state: each engine looks at its background views and
+/// its extended palettes, and its windows' columns move. Nothing is drawn.
+fn skip_composing(mut sys: Sys, mut ar: Arena) {
+    for n in 0u64..2u64 {
+        if !sys.guest.video.engine[n].enabled || sys.guest.video.engine[n].forced_blank != 0u8 { continue }
+        if n == 0u64 {
+            look_at(mut sys, mut ar, VIEW_ABG)
+            look_at(mut sys, mut ar, VIEW_ABG_EXT_PAL)
+            look_at(mut sys, mut ar, VIEW_AOBJ_EXT_PAL)
+        } else {
+            look_at(mut sys, mut ar, VIEW_BBG)
+            look_at(mut sys, mut ar, VIEW_BBG_EXT_PAL)
+            look_at(mut sys, mut ar, VIEW_BOBJ_EXT_PAL)
+        }
+        render2d.window_columns(mut sys.guest.video.engine[n])
+    }
+}
+
+/// What drawing the sprites ahead of a line does to state: each engine looks at its
+/// sprite view, whether DISPCNT shows sprites or not.
+fn skip_sprites(mut sys: Sys, mut ar: Arena) {
+    if sys.guest.video.engine[0u64].enabled { look_at(mut sys, mut ar, VIEW_AOBJ) }
+    if sys.guest.video.engine[1u64].enabled { look_at(mut sys, mut ar, VIEW_BOBJ) }
+}
+
+/// Brings one of the 2D engines' views up to date, as its reader does before a line.
+fn look_at(mut sys: Sys, mut ar: Arena, view: u32) {
+    let changed: bool = match view {
+        0u32 => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_a.bg),
+        1u32 => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_a.obj),
+        2u32 => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_b.bg),
+        3u32 => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_b.obj),
+        4u32 => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_a.bg_ext_pal),
+        5u32 => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_a.obj_ext_pal),
+        6u32 => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_b.bg_ext_pal),
+        _ => vram_refresh(mut sys.guest.vram, ar.b, view, mut ar.vram_b.obj_ext_pal),
+    }
+    if recording(sys) { record_vram_flat(mut sys, view, changed) }
+}
+
 /// The `GPUG` section: the LCD, the display FIFO and the video memories.
 fn walk_gpug(mut c: Codec, mut v: Video, mut lcd: Lcd, mut vr: Vram, mut ar: Arena) {
     c.b8(mut v.screens_enabled)
@@ -32,8 +155,8 @@ fn walk_gpug(mut c: Codec, mut v: Video, mut lcd: Lcd, mut vr: Vram, mut ar: Are
     for n in 0u64..2u64 { c.half_in_u32(mut lcd.stat[n]) }
     for n in 0u64..2u64 { c.half_in_u32(mut lcd.vmatch[n]) }
     c.u16s(mut v.disp_fifo)
-    c.u8(mut v.disp_fifo_read_ptr)
-    c.u8(mut v.disp_fifo_write_ptr)
+    walk_fifo_pointer(mut c, "DispFIFOReadPtr", mut v.disp_fifo_read_ptr, 1u8)
+    walk_fifo_pointer(mut c, "DispFIFOWritePtr", mut v.disp_fifo_write_ptr, 2u8)
     c.u16s(mut v.disp_fifo_buffer)
     c.u16(mut v.master_brightness_a)
     c.u16(mut v.master_brightness_b)
@@ -49,6 +172,17 @@ fn walk_gpug(mut c: Codec, mut v: Video, mut lcd: Lcd, mut vr: Vram, mut ar: Are
     let maps_at: u64 = c.pos
     c.u32s(mut vr.maps)
     if c.mode == .Check && !c.failed { check_vram(mut c, cnt_at, stat_at, maps_at) }
+}
+
+/// An index into the display FIFO, a multiple of `step`: the pointer that writes moves
+/// by two and reaches one past its index.
+fn walk_fifo_pointer(mut c: Codec, name: str, mut v: u8, step: u8) {
+    let at: u64 = c.pos
+    let x: u8 = c.raw8(v)
+    if c.mode == .Check && (x > 15u8 || x % step != 0u8) {
+        c.fail_at(at, "$name = $x is out of range")
+    }
+    if c.mode == .Load { v = x }
 }
 
 /// The bytes at `cnt_at`, `stat_at` and `maps_at` hold what VRAMCNT writes leave, as
@@ -87,9 +221,8 @@ fn check_vram(mut c: Codec, cnt_at: u64, stat_at: u64, maps_at: u64) {
 }
 
 /// One `GP2x` section. The engine's `enabled` follows from `POWCNT1`.
-fn walk_engine(mut c: Codec, mut e: render2d.Engine, shown: u32) {
-    // engine A's DISPCNT is written to `Lcd.disp_cnt`; `shown` is the value in force
-    if c.mode == .Save { let _ = c.raw32(shown) } else { c.u32(mut e.disp_cnt) }
+fn walk_engine(mut c: Codec, mut e: render2d.Engine) {
+    c.u32(mut e.disp_cnt)
     c.u32s(mut e.disp_cnt_latch)
     c.u8(mut e.layer_enable)
     c.u8(mut e.obj_enable)

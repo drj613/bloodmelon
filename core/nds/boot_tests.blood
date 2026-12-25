@@ -93,11 +93,10 @@ fn booted(rom: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> O
     boot(mut c9, mut c7, mut sys, mut ar)
 }
 
-/// The hash of the savestate up to the Wi-Fi section.
+/// The hash of the savestate.
 fn state_hash(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> u64 {
     let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
-    // TODO when the Wi-Fi unit is in the core: hash the whole file
-    xxh64(file.view_of()[0u64..section_at(file.view_of(), "WIFI")])
+    xxh64(file.view_of())
 }
 
 /// Runs to the end of a frame without a stream. Until the geometry engine is part of the
@@ -127,7 +126,7 @@ fn boot_reference_entry(mut ar: Arena) -> u32 {
     // the generated BIOS has the header's logo, and no byte past it
     for i in 0u64..0x9Cu64 { assert ar.b[BIOS9 + 0x20u64 + i] == rom[0xC0u64 + i] }
     assert ar.b[BIOS9 + 0xBCu64] == 0u8
-    assert state_hash(mut c9, mut c7, mut sys, mut ar) == 13742261346387149797u64
+    assert state_hash(mut c9, mut c7, mut sys, mut ar) == 8237966724670831568u64
 
     let counts: [u64; 4] = [42376u64, 215460, 42377, 215460]
     let hashes: [u64; 4] = [0x28E0_143F_6ECA_6944u64, 0xEF41_4E2F_87AE_CCA4,
@@ -160,7 +159,7 @@ fn boot_header_entry(mut ar: Arena) -> u32 {
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
     assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
-    assert state_hash(mut c9, mut c7, mut sys, mut ar) == 5065553526259057109u64
+    assert state_hash(mut c9, mut c7, mut sys, mut ar) == 555273928750257882u64
     // only a program in the secure area leaves a key table
     assert sys.guest.cart.key1_buf[0u64] == 0u32
     1u32

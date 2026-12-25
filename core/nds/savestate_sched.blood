@@ -19,16 +19,18 @@ pub struct FrameCounters {
 fn walk_events(mut c: Codec, mut e: Events) {
     for i in 0u64..EVENTS.to_u64() {
         c.time("event time", mut e.list[i].time)
-        // no device has more than three handlers; the SPI bus, the clock and the
-        // cartridge's SPI transfer have one
+        // no device has more than three handlers; the SPI bus, the Wi-Fi unit, the clock
+        // and the cartridge's SPI transfer have one
         let id: u32 = i.to_u32()
-        let one: bool = id == EVENT_SPI || id == EVENT_RTC
+        let one: bool = id == EVENT_SPI || id == EVENT_WIFI || id == EVENT_RTC
             || id == EVENT_CART_SPI_TRANSFER9 || id == EVENT_CART_SPI_TRANSFER7
         c.u32_max("FuncID", mut e.list[i].func, if one { 0u32 } else { 2u32 })
         // the LCD keeps its parameter as a line
         if id == EVENT_SPU {
             walk_mix_ticks(mut c, mut e.list[i].param)
-        } else if id == EVENT_LCD || id == EVENT_DISPLAY_FIFO {
+        } else if id == EVENT_DISPLAY_FIFO {
+            walk_fifo_dot(mut c, mut e.list[i].param)
+        } else if id == EVENT_LCD {
             c.u32_max("event parameter", mut e.list[i].param, 0xFFFFu32)
         } else {
             c.u32(mut e.list[i].param)
@@ -37,6 +39,16 @@ fn walk_events(mut c: Codec, mut e: Events) {
     // a slot is four words
     for _ in EVENTS.to_u64() * 4u64..FILE_EVENT_SLOTS * 4u64 { c.dsi_zero("SchedList of a DSi event") }
     c.u32_max("SchedListMask", mut e.mask, (1u32 << EVENTS) - 1u32)
+}
+
+/// The dot the display FIFO's event is for: it places the pixels in the line.
+fn walk_fifo_dot(mut c: Codec, mut v: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(v)
+    if c.mode == .Check && (x > 256u32 || x % 8u32 != 0u32) {
+        c.fail_at(at, "display FIFO dot = $x is out of range")
+    }
+    if c.mode == .Load { v = x }
 }
 
 /// One of the four prescalers, as a shift of the counter.

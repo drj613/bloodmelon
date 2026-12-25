@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Wifi.cpp). Copyright 2016-2026 melonDS team.
+
+/// Sending: the six transmit slots, the host's command cycle and the client's
+/// replies. A frame in Wi-Fi RAM is a 12-byte TX header and then the 802.11
+/// frame.
+namespace nds;
+
+/// The longest frame end a slot sends from.
+const TX_END: u32 = 0x1FF4
+
+@inline
+fn wifi_preamble(sys: Sys, rate: u8) -> u32 {
+    if rate != 1 && (wifi_reg(sys, W_PREAMBLE) & 4) != 0 { 96u32 } else { 192u32 }
+}
+
+/// Microseconds a byte takes on air.
+@inline
+fn wifi_byte_time(rate: u8) -> u32 { if rate == 2 { 4u32 } else { 8u32 } }
+
+/// The bits of the time left that are zero when a halfword ends. One lasts 8 or
+/// 16 microseconds, and the unit runs every 8.
+@inline
+fn wifi_halfword_mask(fast: bool) -> u32 { if fast { 0u32 } else { 8u32 } }
+
+/// The clients a mask names, AID 1..15.
+@inline
+fn wifi_client_count(mask: u16) -> u32 { (mask >> 1u16).popcount().to_u32() }
+
+/// Counts a transmission in the TX header, up to 255.
+fn wifi_count_tx(mut sys: Sys, mut ar: Arena, addr: u32) {
+    let count: u8 = wifi_ram8(sys, ar, addr + 4)
+    wifi_set_ram16(mut sys, mut ar, addr + 4, if count < 0xFF { count.to_u16() + 1 } else { count.to_u16() })
+}
+
+fn wifi_next_seqno(mut sys: Sys) {
+    wifi_set_reg(mut sys, W_TX_SEQ_NO, wifi_reg(sys, W_TX_SEQ_NO).wrapping_add(1) & 0x0FFF)
+}
+
+fn wifi_put16(mut out: [u8], at: u64, value: u16) { std.bytes.store_u16_le_slice(mut out, at, value) }
+
+fn wifi_put32(mut out: [u8], at: u64, value: u32) { std.bytes.store_u32_le_slice(mut out, at, value) }
+
+/// Fills in the sequence number and WEP check word, copies the slot's frame to
+/// the TX buffer and hands it to whoever listens on this channel.
+fn wifi_send_frame(mut sys: Sys, mut ar: Arena, num: u32) {
+    let addr: u32 = sys.guest.wifi.tx[num.to_u64()].addr.to_u32()
+    let length: u32 = sys.guest.wifi.tx[num.to_u64()].length.to_u32()
+
+    // a frame sent before keeps its number and is marked as a retransmission
+    let retransmit: bool = wifi_ram8(sys, ar, addr + 4) != 0
+    let keep_seqno: bool = retransmit || (num == 1 && (wifi_reg(sys, W_TX_SLOT_CMD) & 0x4000) != 0)
+    if !keep_seqno {
+        if (wifi_reg(sys, W_TX_HEADER_CNT) & 4) == 0 {
+            wifi_set_ram16(mut sys, mut ar, addr + 0xC + 22, wifi_reg(sys, W_TX_SEQ_NO) << 4u16)
+        }
+        wifi_next_seqno(mut sys)
+    }
+
+    // a protected frame gets a check word that is not zero; the unit does not encrypt
+    if (wifi_ram16(sys, ar, addr + 0xC) & 0x4000) != 0 && (wifi_reg(sys, W_WEP_CNT) & 0x8000) != 0 {
+        let at: u32 = addr.wrapping_add(0xC).wrapping_add(length).wrapping_sub(7) & ~1u32
+        wifi_set_ram16(mut sys, mut ar, at, 0x4466)
+        wifi_set_ram16(mut sys, mut ar, at + 2, 0x2233)
+    }
+
+    let len: i32 = if addr + length > TX_END { TX_END.to_i32() - addr.to_i32() } else { length.to_i32() }
+    let bytes: u64 = (12 + len).to_u32().to_u64()
+    let from: u64 = WIFI_RAM + addr.to_u64()
+    let _ = std.slice.copy_bytes(mut sys.guest.wifi.tx_buffer[0..bytes], ar.b[from..from + bytes])
+    if retransmit { sys.guest.wifi.tx_buffer[0xDu64] |= 0x08 }
+
+    if sys.guest.wifi.channel == 0 { return }
+    sys.guest.wifi.tx_buffer[9u64] = sys.guest.wifi.channel.to_u8()
+
+    match num {
+        1u32 => {
+            wifi_put16(mut sys.guest.wifi.tx_buffer, 12 + 24 + 2, sys.guest.wifi.mp_client_mask)
+            wifi_send_tx_buffer(mut sys, WIFI_SENT_COMMAND, 0, bytes)
+        },
+        5u32 => {
+            wifi_count_tx(mut sys, mut ar, addr)
+            wifi_send_tx_buffer(mut sys, WIFI_SENT_REPLY, wifi_reg(sys, W_AID_LOW), bytes)
+        },
+        4u32 => {
+            std.bytes.store_u64_le_slice(mut sys.guest.wifi.tx_buffer, 0xC + 24, sys.guest.wifi.us_counter)
+            wifi_send_tx_buffer(mut sys, WIFI_SENT_PACKET, 0, bytes)
+        },
+        _ => {
+            wifi_send_tx_buffer(mut sys, WIFI_SENT_PACKET, 0, bytes)
+            // only frames from LOC1..3 reach the access point
+            if !sys.guest.wifi.is_mp {
+                ap_receive(mut sys, bytes)
+            }
+        },
+    }
+}
+
+/// Takes the address, length and rate of a frame from its TX header. The slot's
+/// register holds the header's address in halfwords.
+fn wifi_load_slot(mut sys: Sys, ar: Arena, num: u32, reg: u32) {
+    let n: u64 = num.to_u64()
+    let addr: u32 = (wifi_reg(sys, reg).to_u32() & 0x0FFF) << 1
+    sys.guest.wifi.tx[n].valid = true
+    sys.guest.wifi.tx[n].addr = addr.to_u16()
+    sys.guest.wifi.tx[n].length = wifi_ram16(sys, ar, addr + 0xA) & 0x3FFF
+    sys.guest.wifi.tx[n].rate = if wifi_ram8(sys, ar, addr + 8) == 0x14 { 2u8 } else { 1u8 }
+}
+
+fn wifi_start_preamble(mut sys: Sys, num: u32) {
+    let n: u64 = num.to_u64()
+    sys.guest.wifi.tx[n].phase = 0
+    sys.guest.wifi.tx[n].phase_time = wifi_preamble(sys, sys.guest.wifi.tx[n].rate).to_i32()
+}
+
+fn wifi_start_loc(mut sys: Sys, ar: Arena, num: u32, reg: u32) {
+    wifi_load_slot(mut sys, ar, num, reg)
+    wifi_start_preamble(mut sys, num)
+}
+
+/// Starts the host's command. It fails at once, after a wait, when the command
+/// counter is too short for the whole exchange.
+fn wifi_start_command(mut sys: Sys, mut ar: Arena) {
+    wifi_load_slot(mut sys, ar, 1, W_TX_SLOT_CMD)
+    let addr: u32 = sys.guest.wifi.tx[1u64].addr.to_u32()
+    let rate: u8 = sys.guest.wifi.tx[1u64].rate
+    let mask: u16 = wifi_ram16(sys, ar, addr + 12 + 24 + 2) & sys.guest.wifi.mp_client_fail
+    sys.guest.wifi.mp_client_mask = mask
+    sys.guest.wifi.mp_client_fail &= mask
+
+    let duration: u32 = wifi_preamble(sys, rate) + sys.guest.wifi.tx[1u64].length.to_u32() * wifi_byte_time(rate)
+        + 112 + (10 + wifi_reg(sys, W_CMD_REPLY_TIME).to_u32()) * wifi_client_count(mask)
+        + 32 * wifi_byte_time(rate)
+    if sys.guest.wifi.cmd_counter > duration + 100 {
+        wifi_start_preamble(mut sys, 1)
+    } else {
+        sys.guest.wifi.tx[1u64].phase = 13
+        sys.guest.wifi.tx[1u64].phase_time = sys.guest.wifi.cmd_counter.wrapping_sub(100).to_i32()
+    }
+    // sending a command wakes the transceiver
+    wifi_update_power_status(mut sys, mut ar, 1i32)
+}
+
+fn wifi_start_beacon(mut sys: Sys, ar: Arena) {
+    wifi_start_loc(mut sys, ar, 4, W_TX_SLOT_BEACON)
+    wifi_or_reg(mut sys, W_TX_BUSY, 0x10)
+}
+
+/// Starts the requested slots that are armed and idle. Only the highest one of
+/// LOC3, LOC2, command and LOC1 is set up.
+fn wifi_fire_tx(mut sys: Sys, mut ar: Arena) {
+    if (wifi_reg(sys, W_RX_CNT) & 0x8000) == 0 { return }
+    let busy: u16 = wifi_reg(sys, W_TX_BUSY)
+    let start: u16 = 0
+    if (wifi_reg(sys, W_TX_SLOT_LOC1) & 0x8000) != 0 { start |= 1 }
+    if (wifi_reg(sys, W_TX_SLOT_CMD) & 0x8000) != 0 { start |= 2 }
+    if (wifi_reg(sys, W_TX_SLOT_LOC2) & 0x8000) != 0 { start |= 4 }
+    if (wifi_reg(sys, W_TX_SLOT_LOC3) & 0x8000) != 0 { start |= 8 }
+    start &= wifi_reg(sys, W_TX_REQ_READ) & ~busy
+    wifi_set_reg(mut sys, W_TX_BUSY, busy | start)
+
+    if (start & 8) != 0 { wifi_start_loc(mut sys, ar, 3, W_TX_SLOT_LOC3) }
+    else if (start & 4) != 0 { wifi_start_loc(mut sys, ar, 2, W_TX_SLOT_LOC2) }
+    else if (start & 2) != 0 {
+        sys.guest.wifi.mp_client_fail = 0xFFFE
+        wifi_start_command(mut sys, mut ar)
+    } else if (start & 1) != 0 { wifi_start_loc(mut sys, ar, 0, W_TX_SLOT_LOC1) }
+}
+
+/// The empty reply of a client that has none ready.
+fn wifi_send_default_reply(mut sys: Sys) {
+    if sys.guest.wifi.channel == 0 { return }
+    // the reference leaves the first bytes of its stack buffer as they were
+    let reply: [u8; 40] = [0u8; 40]
+    wifi_put16(mut reply, 0xA, 28)
+    reply[8u64] = 0x14
+    reply[9u64] = sys.guest.wifi.channel.to_u8()
+    wifi_put16(mut reply, 0xC, 0x0158)
+    wifi_put16(mut reply, 0xE, 0x00F0)
+    for half in 0u32..3u32 {
+        wifi_put16(mut reply, 0x10 + half.to_u64() * 2, wifi_reg(sys, W_BSSID + half * 2))
+        wifi_put16(mut reply, 0x16 + half.to_u64() * 2, wifi_reg(sys, W_MAC + half * 2))
+    }
+    wifi_put16(mut reply, 0x1C, 0x0903)
+    wifi_put16(mut reply, 0x1E, 0x00BF)
+    wifi_put16(mut reply, 0x20, 0x1000)
+    wifi_put16(mut reply, 0x22, wifi_reg(sys, W_TX_SEQ_NO) << 4u16)
+    wifi_send_bytes(mut sys, WIFI_SENT_REPLY, wifi_reg(sys, W_AID_LOW), reply[0..40])
+}
+
+/// A client's answer to a command: the frame of `W_TX_SLOT_REPLY1` if it fits
+/// in the time the host allows, otherwise an empty one.
+fn wifi_send_reply(mut sys: Sys, mut ar: Arena, client_time: u16, client_mask: u16) {
+    // the reply sent before is marked as delivered
+    if (wifi_reg(sys, W_TX_SLOT_REPLY2) & 0x8000) != 0 {
+        wifi_set_ram16(mut sys, mut ar, sys.guest.wifi.tx[5u64].addr.to_u32(), 1)
+    }
+    sys.guest.wifi.tx[5u64].rate = 2
+    wifi_set_reg(mut sys, W_TX_SLOT_REPLY2, wifi_reg(sys, W_TX_SLOT_REPLY1))
+    wifi_set_reg(mut sys, W_TX_SLOT_REPLY1, 0)
+
+    let valid: bool = false
+    if (wifi_reg(sys, W_TX_SLOT_REPLY2) & 0x8000) != 0 {
+        let addr: u32 = (wifi_reg(sys, W_TX_SLOT_REPLY2).to_u32() & 0x0FFF) << 1
+        sys.guest.wifi.tx[5u64].addr = addr.to_u16()
+        sys.guest.wifi.tx[5u64].length = wifi_ram16(sys, ar, addr + 0xA) & 0x3FFF
+        let duration: u32 = wifi_preamble(sys, 2) + sys.guest.wifi.tx[5u64].length.to_u32() * 4
+        valid = duration <= client_time.to_u32()
+    }
+    sys.guest.wifi.tx[5u64].valid = valid
+    if valid {
+        sys.guest.wifi.tx[5u64].phase = 0
+        wifi_send_frame(mut sys, mut ar, 5)
+    } else {
+        sys.guest.wifi.tx[5u64].phase = 10
+        wifi_send_default_reply(mut sys)
+    }
+
+    // the clients before this one in the command's mask answer first
+    let before: u32 = 0
+    let aid: u32 = wifi_reg(sys, W_AID_LOW).to_u32()
+    let i: u32 = 1
+    while i < aid {
+        if (client_mask.to_u32() & (1u32 << (i & 31))) != 0 { before += 1 }
+        i += 1
+    }
+    sys.guest.wifi.tx[5u64].phase_time = (16 + (client_time.to_u32() + 10) * before
+        + wifi_preamble(sys, sys.guest.wifi.tx[5u64].rate)).to_i32()
+    wifi_or_reg(mut sys, W_TX_BUSY, 0x80)
+}
+
+/// The host's acknowledgement, which tells the clients which of them it did not
+/// hear and, in the TX header, how far they may run.
+fn wifi_send_ack(mut sys: Sys, command_count: u16, client_fail: u16) {
+    if sys.guest.wifi.channel == 0 { return }
+    let ack: [u8; 44] = [0u8; 44]
+    wifi_put16(mut ack, 0xA, 32)
+    ack[8u64] = if sys.guest.wifi.tx[1u64].rate == 2 { 0x14u8 } else { 0x0Au8 }
+    ack[9u64] = sys.guest.wifi.channel.to_u8()
+    wifi_put16(mut ack, 0xC, 0x0218)
+    wifi_put16(mut ack, 0x10, 0x0903)
+    wifi_put16(mut ack, 0x12, 0x00BF)
+    wifi_put16(mut ack, 0x14, 0x0300)
+    for half in 0u32..3u32 {
+        wifi_put16(mut ack, 0x16 + half.to_u64() * 2, wifi_reg(sys, W_BSSID + half * 2))
+        wifi_put16(mut ack, 0x1C + half.to_u64() * 2, wifi_reg(sys, W_MAC + half * 2))
+    }
+    wifi_put16(mut ack, 0x22, wifi_reg(sys, W_TX_SEQ_NO) << 4u16)
+    wifi_put16(mut ack, 0x24, command_count)
+    wifi_put16(mut ack, 0x26, client_fail)
+
+    if client_fail == 0 {
+        // the microseconds until the next beacon, unless one is being sent
+        let next_beacon: u32 = 0
+        if (wifi_reg(sys, W_TX_BUSY) & 0x10) == 0 {
+            let intervals: u32 = wifi_reg(sys, W_BEACON_COUNT1).to_u32().wrapping_sub(1) << 10
+            next_beacon = intervals.wrapping_add(0x400 - (sys.guest.wifi.us_counter & 0x3FF).to_u32())
+        }
+        let run_ahead: i32 = std.num.min(sys.guest.wifi.cmd_counter, next_beacon).to_i32()
+        if sys.guest.wifi.cmd_counter < 1000 { run_ahead = run_ahead.wrapping_sub(210) }
+        let own: i32 = (32 * wifi_byte_time(sys.guest.wifi.tx[1u64].rate)).to_i32()
+        wifi_put32(mut ack, 0, std.num.max(run_ahead.wrapping_sub(own), 0i32).to_u32())
+    } else {
+        wifi_put32(mut ack, 0, wifi_preamble(sys, sys.guest.wifi.tx[1u64].rate))
+    }
+    wifi_send_bytes(mut sys, WIFI_SENT_ACK, 0, ack[0..44])
+}
+
+/// Ends the host's command cycle: frees the command slot, raises the interrupt
+/// and starts the next transfer requested.
+fn wifi_end_command(mut sys: Sys, mut ar: Arena) {
+    wifi_and_reg(mut sys, W_TX_BUSY, ~2u16)
+    wifi_and_reg(mut sys, W_TX_SLOT_CMD, 0x7FFF)
+    wifi_set_status(mut sys, 1)
+    wifi_irq(mut sys, mut ar, WIFI_IRQ_CMD_DONE)
+    wifi_fire_tx(mut sys, mut ar)
+}
+
+/// 8 microseconds of a phase that has not ended.
+fn wifi_within_phase(mut sys: Sys, mut ar: Arena, num: u64) {
+    if sys.guest.wifi.tx[num].phase == 1 {
+        if (sys.guest.wifi.tx[num].phase_time.to_u32() & sys.guest.wifi.tx[num].halfword_time_mask) == 0 {
+            wifi_set_reg(mut sys, W_RX_TX_ADDR, wifi_reg(sys, W_RX_TX_ADDR).wrapping_add(1))
+        }
+    } else if sys.guest.wifi.tx[num].phase == 2 {
+        // the host takes the replies one reply time apart
+        sys.guest.wifi.mp_reply_timer = sys.guest.wifi.mp_reply_timer.wrapping_sub(8)
+        if sys.guest.wifi.mp_reply_timer <= 0 && sys.guest.wifi.mp_client_mask != 0 {
+            let client: u32 = 1
+            while client < 16 && (sys.guest.wifi.mp_client_mask.to_u32() & (1u32 << client)) == 0 { client += 1 }
+            if client < 16 {
+                let bit: u16 = 1u16 << client.to_u16()
+                if (sys.guest.wifi.mp_client_fail & bit) == 0 { wifi_client_reply_rx(mut sys, mut ar, client) }
+                sys.guest.wifi.mp_reply_timer = sys.guest.wifi.mp_reply_timer.wrapping_add(10 + wifi_reg(sys, W_CMD_REPLY_TIME).to_i32())
+                sys.guest.wifi.mp_client_mask &= ~bit
+            }
+        }
+    }
+}
+
+/// Advances the slot being sent by 8 microseconds. True when it has finished and
+/// the next slot can be picked.
+fn wifi_process_tx(mut sys: Sys, mut ar: Arena, num: u32) -> bool {
+    let n: u64 = num.to_u64()
+    sys.guest.wifi.tx[n].phase_time = sys.guest.wifi.tx[n].phase_time.wrapping_sub(8)
+    if sys.guest.wifi.tx[n].phase_time > 0 {
+        wifi_within_phase(mut sys, mut ar, n)
+        return false
+    }
+
+    let addr: u32 = sys.guest.wifi.tx[n].addr.to_u32()
+    let rate: u8 = sys.guest.wifi.tx[n].rate
+    match sys.guest.wifi.tx[n].phase {
+        0u8 => {
+            // the preamble is over
+            wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_START)
+            wifi_set_status(mut sys, if num == 5 { 8u16 } else { 3u16 })
+            sys.guest.wifi.tx[n].halfword_time_mask = wifi_halfword_mask(rate == 2)
+            sys.guest.wifi.tx[n].phase = 1
+            sys.guest.wifi.tx[n].phase_time = (sys.guest.wifi.tx[n].length.to_u32() * wifi_byte_time(rate)).to_i32()
+            wifi_set_reg(mut sys, W_RX_TX_ADDR, (addr >> 1).to_u16())
+            if num != 5 { wifi_send_frame(mut sys, mut ar, num) }
+            // sending a deauthentication leaves the host's clock
+            if (num == 0 || num == 2 || num == 3) && (wifi_ram16(sys, ar, addr + 0xC) & 0x00FF) == 0x00C0
+                && sys.guest.wifi.is_mp_client {
+                sys.guest.wifi.is_mp = false
+                sys.guest.wifi.is_mp_client = false
+            }
+            false
+        },
+        1u8 => wifi_frame_sent(mut sys, mut ar, num),
+        2u8 => {
+            // the reply window is over: acknowledge
+            wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_START)
+            wifi_set_status(mut sys, 8)
+            wifi_set_reg(mut sys, W_RX_TX_ADDR, 0xFC0)
+            sys.guest.wifi.tx[n].phase_time = (32 * wifi_byte_time(rate)).to_i32()
+            // count the clients that did not answer
+            for client in 1u32..16u32 {
+                if (sys.guest.wifi.mp_client_fail.to_u32() & (1u32 << client)) != 0 {
+                    let at: u32 = W_CMD_STAT + client
+                    let shift: u16 = ((at & 1) * 8).to_u16()
+                    let count: u8 = (wifi_reg(sys, at) >> shift).to_u8().wrapping_add(1)
+                    wifi_set_reg(mut sys, at, (wifi_reg(sys, at) & ~(0xFFu16 << shift)) | (count.to_u16() << shift))
+                }
+            }
+            let count: u16 = (sys.guest.wifi.cmd_counter.wrapping_add(9) / 10).to_u16()
+            wifi_send_ack(mut sys, count, sys.guest.wifi.mp_client_fail)
+            sys.guest.wifi.tx[n].phase = 3
+            false
+        },
+        3u8 => {
+            // the acknowledgement is out
+            let fail: u16 = sys.guest.wifi.mp_client_fail
+            wifi_set_ram16(mut sys, mut ar, addr, if fail == 0 { 1u16 } else { 5u16 })
+            wifi_set_ram16(mut sys, mut ar, addr + 2, fail)
+            if fail == 0 { wifi_count_tx(mut sys, mut ar, addr) }
+            wifi_next_seqno(mut sys)
+            if (wifi_reg(sys, W_TX_STAT_CNT) & 0x2000) != 0 {
+                wifi_set_reg(mut sys, W_TX_STAT, 0x0B01)
+                wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_DONE)
+            }
+            wifi_end_command(mut sys, mut ar)
+            true
+        },
+        10u8 => {
+            // the empty reply's preamble is over
+            wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_START)
+            wifi_set_status(mut sys, 8)
+            sys.guest.wifi.tx[n].phase = 11
+            sys.guest.wifi.tx[n].phase_time = 28 * 4
+            sys.guest.wifi.tx[n].halfword_time_mask = 0xFFFF_FFFF
+            false
+        },
+        11u8 => {
+            wifi_next_seqno(mut sys)
+            wifi_and_reg(mut sys, W_TX_BUSY, ~0x80u16)
+            wifi_set_status(mut sys, 1)
+            wifi_fire_tx(mut sys, mut ar)
+            true
+        },
+        13u8 => {
+            // the command counter ran out before the command could be sent
+            wifi_set_ram16(mut sys, mut ar, addr, 5)
+            wifi_next_seqno(mut sys)
+            wifi_end_command(mut sys, mut ar)
+            true
+        },
+        _ => false,
+    }
+}
+
+/// The last byte of a slot's frame has left.
+fn wifi_frame_sent(mut sys: Sys, mut ar: Arena, num: u32) -> bool {
+    let n: u64 = num.to_u64()
+    let addr: u32 = sys.guest.wifi.tx[n].addr.to_u32()
+    // the command and reply slots report later
+    if num != 1 && num != 5 { wifi_set_ram16(mut sys, mut ar, addr, 1) }
+    wifi_set_ram8(mut sys, mut ar, addr + 5, 0)
+
+    if num == 1 {
+        if (wifi_reg(sys, W_TX_STAT_CNT) & 0x4000) != 0 {
+            wifi_set_reg(mut sys, W_TX_STAT, 0x0800)
+            wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_DONE)
+        }
+        wifi_set_status(mut sys, 5)
+        sys.guest.wifi.mp_reply_timer = (16 + wifi_preamble(sys, sys.guest.wifi.tx[n].rate)).to_i32()
+        if sys.guest.wifi.mp_client_mask != 0 {
+            sys.guest.wifi.mp_client_fail &= ~wifi_collect_replies(mut sys)
+        }
+        sys.guest.wifi.tx[n].phase = 2
+        sys.guest.wifi.tx[n].phase_time = (112 + (10 + wifi_reg(sys, W_CMD_REPLY_TIME).to_u32())
+            * wifi_client_count(sys.guest.wifi.mp_client_mask)).to_i32()
+        return false
+    }
+    if num == 5 {
+        if (wifi_reg(sys, W_TX_STAT_CNT) & 0x1000) != 0 {
+            wifi_set_reg(mut sys, W_TX_STAT, 0x0401)
+            wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_DONE)
+        }
+        wifi_set_status(mut sys, 1)
+        wifi_and_reg(mut sys, W_TX_BUSY, ~0x80u16)
+        wifi_fire_tx(mut sys, mut ar)
+        return true
+    }
+
+    wifi_and_reg(mut sys, W_TX_BUSY, ~(1u16 << num.to_u16()))
+    if num == 4 {
+        if (wifi_reg(sys, W_TX_STAT_CNT) & 0x8000) != 0 {
+            wifi_set_reg(mut sys, W_TX_STAT, 0x0301)
+            wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_DONE)
+        }
+    } else {
+        let loc: u32 = if num != 0 { num - 1 } else { 0u32 }
+        wifi_set_reg(mut sys, W_TX_STAT, 0x0001 | (loc.to_u16() << 12u16))
+        wifi_irq(mut sys, mut ar, WIFI_IRQ_TX_DONE)
+        wifi_and_reg(mut sys, W_TX_SLOT_LOC1 + loc * 4, 0x7FFF)
+    }
+    wifi_set_status(mut sys, 1)
+    wifi_fire_tx(mut sys, mut ar)
+    true
+}

@@ -128,11 +128,13 @@ pub struct Host {
     watches: Watches = Watches {},        // write watches and what hit them (watch.blood)
     /// Stands in for the devices that are not written (stream.blood).
     stream: Stream,
+    /// The Wi-Fi unit's queues to and from its host (wifi_link.blood).
+    wifi_link: WifiLink,
     rederive_every: u64 = 0,              // nonzero: rebuild after about one slice in this many
     rederive_rng: u64 = 1,
 }
 
 /// The console before anything is loaded into it.
 pub fn Sys.new() -> Sys {
-    Sys { guest: Guest {}, derived: Derived {}, host: Host { stream: Stream.new() } }
+    Sys { guest: Guest {}, derived: Derived {}, host: Host { stream: Stream.new(), wifi_link: WifiLink.new() } }
 }

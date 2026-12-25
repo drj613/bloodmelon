@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `wificheck --bench FILE`: the instructions the unit needs for the calls in
+/// each case of a vector file, counted as `wifivec bench` counts them.
+namespace nds;
+
+struct Spent { ticks: u64 = 0, commands: u64 = 0, instructions: u64 = 0 }
+
+/// Makes a case's calls. With `live` false only the loop runs, for its own cost.
+fn replay(file: Vec<u8>, offsets: Vec<u64>, live: bool, counters: std.perf.HwCounters) -> Spent {
+    let sys: Sys = Sys.new()
+    let ar: Arena = Arena {}
+    let spent: Spent = Spent {}
+    for i in 0u64..offsets.len() {
+        let r: Record = record_at(file, offsets[i])
+        if r.kind == K_RESET {
+            let firmware: Vec<u8> = data_of(file, r)
+            wifi_reset(mut sys, mut ar, firmware.view_of())
+            break
+        }
+    }
+    let before: std.perf.HwSample = counters.read()
+    for i in 0u64..offsets.len() {
+        let r: Record = record_at(file, offsets[i])
+        match r.kind {
+            K_POWCNT => if live { wifi_set_power(mut sys, r.a) },
+            K_READ => if live {
+                let width: u32 = r.aux.to_u32()
+                let _ = wifi_read(mut sys, mut ar, width, r.a & ~((width >> 3) - 1))
+            },
+            K_WRITE => if live {
+                let width: u32 = r.aux.to_u32()
+                wifi_write(mut sys, mut ar, width, r.a & ~((width >> 3) - 1), r.b)
+            },
+            K_TICK => {
+                spent.ticks += r.a.to_u64()
+                if live {
+                    for _ in 0u32..r.a { wifi_tick(mut sys, mut ar) }
+                }
+            },
+            K_FRAME => {
+                let data: Vec<u8> = data_of(file, r)
+                let _ = wifi_push_frame(mut sys.host.wifi_link, r.timestamp, data.view_of())
+            },
+            K_REPLY => {
+                let data: Vec<u8> = data_of(file, r)
+                let _ = wifi_push_reply(mut sys.host.wifi_link, r.a.to_u16(), r.timestamp, data.view_of())
+            },
+            _ => {},
+        }
+        drain_sent(mut sys)
+        loop {
+            match sys.host.effects.pop_front() {
+                .None => break,
+                .Some(e) => if e.kind == K_SEND && e.aux == WIFI_SENT_COMMAND.to_u16() { spent.commands += 1 },
+            }
+        }
+    }
+    spent.instructions = std.perf.HwSample.diff(counters.read(), before).instructions ?? 0u64
+    spent
+}
+
+/// Prints a line for each case. False when there is no instruction counter.
+fn bench_file(file: Vec<u8>) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let counters: std.perf.HwCounters = std.perf.HwCounters.open()
+    defer counters.close()
+    let at: u64 = 8
+    while at + RECORD_HEADER <= file.len() {
+        let head: Record = record_at(file, at)
+        let name: str = std.text.from_utf8_lossy(file.view_of()[head.at..head.at + head.length])
+        at = head.at + head.length
+        let offsets: Vec<u64> = Vec.new()
+        while at + RECORD_HEADER <= file.len() {
+            let r: Record = record_at(file, at)
+            if r.kind == K_CASE { break }
+            offsets.push(at)
+            at = r.at + r.length
+        }
+        let dry: Spent = replay(file, offsets, false, counters)
+        let live: Spent = replay(file, offsets, true, counters)
+        if live.instructions == 0 {
+            std.sys.Stdio.eprintln("wificheck: no instruction counter (perf_event_open)")
+            return false
+        }
+        let ticks: u64 = live.ticks
+        let commands: u64 = live.commands
+        let instructions: u64 = live.instructions - dry.instructions
+        std.sys.Stdio.write_out("$name: $ticks ticks, $commands commands, $instructions instructions\n")?
+    }
+    true
+}

@@ -34,6 +34,19 @@ fn window_mask(mut e: Engine, objects: SpriteLine, mut mask: [u32; 256]) {
     }
 }
 
+/// What composing a line leaves of the windows' column state, for a console that does
+/// not compose it.
+pub fn window_columns(mut e: Engine) {
+    if (e.disp_cnt & 0x4000) != 0 { e.win1_active = columns_after(e.win1_coords, e.win1_active) }
+    if (e.disp_cnt & 0x2000) != 0 { e.win0_active = columns_after(e.win0_coords, e.win0_active) }
+}
+
+/// The state `window_range` leaves. It meets both columns in every line, so the last
+/// of the two decides: x1 when it is right of x2, else x2, which also wins a tie.
+fn columns_after(coords: [u8; 4], state: u8) -> u8 {
+    if coords[0] > coords[1] { state | 2 } else { state & 0xFD }
+}
+
 /// One rectangular window. Its horizontal state carries over to the next line, so
 /// the window wraps around when x2 is left of x1.
 fn window_range(coords: [u8; 4], state: u8, inside: u8, mut mask: [u32; 256]) -> u8 {
@@ -320,4 +333,16 @@ pub fn draw_line<V: Vram>(mut e: Engine, mut objects: SpriteLine, vram: V,
     }
 
     composite(e, stack, mask, mut out)
+}
+
+test "the column state left without composing a line is window_range's" {
+    let mask: [u32; 256] = [0u32; 256]
+    for x1 in 0u32..256u32 {
+        for x2 in 0u32..256u32 {
+            for state in 0u8..4u8 {
+                let coords: [u8; 4] = [x1.to_u8(), x2.to_u8(), 0u8, 0u8]
+                assert columns_after(coords, state) == window_range(coords, state, 0u8, mut mask)
+            }
+        }
+    }
 }

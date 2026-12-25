@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `wificheck FILE...` drives core/nds's Wi-Fi unit with the cases of vector
+/// files and prints every difference from the reference with both values, and
+/// checks the queues' limits. It exits with 1 when anything differs. With
+/// `--bench` it counts instead (bench.blood).
+namespace nds;
+
+/// The cases of one file. Returns how many differ.
+fn check_file(file: Vec<u8>) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let failed: u64 = 0
+    let at: u64 = 8
+    while at + RECORD_HEADER <= file.len() {
+        let head: Record = record_at(file, at)
+        if head.kind != K_CASE || head.at + head.length > file.len() {
+            std.sys.Stdio.write_out("  no case record at byte $at\n")?
+            return failed + 1
+        }
+        let name: str = std.text.from_utf8_lossy(file.view_of()[head.at..head.at + head.length])
+        at = head.at + head.length
+        let offsets: Vec<u64> = Vec.new()
+        while at + RECORD_HEADER <= file.len() {
+            let r: Record = record_at(file, at)
+            if r.kind == K_CASE { break }
+            if r.at + r.length > file.len() {
+                std.sys.Stdio.write_out("  $name: the file ends inside a record at byte $at\n")?
+                return failed + 1
+            }
+            offsets.push(at)
+            at = r.at + r.length
+        }
+        let records: u64 = offsets.len()
+        std.sys.Stdio.write_out("  $name: $records records\n")?
+        let report: Report = Report { name: name.clone() }
+        run_case(file, offsets, mut report)
+        for i in 0u64..report.messages.len() { std.sys.Stdio.write_out("${report.messages[i]}\n")? }
+        let ticks: u64 = report.ticks
+        let reads: u64 = report.reads
+        let sends: u64 = report.sends
+        let interrupts: u64 = report.interrupts
+        let states: u64 = report.states
+        let failures: u64 = report.failures
+        std.sys.Stdio.write_out("  $name: $ticks ticks, $reads reads, $sends sends, $interrupts interrupts, $states states, $failures differ\n")?
+        let asks: u64 = report.asks
+        let unused: u64 = report.unused
+        if asks != 0 { std.sys.Stdio.write_out("  $name: $asks asks of the host, $unused of them unused\n")? }
+        if failures != 0 || unused != 0 { failed += 1 }
+    }
+    failed
+}
+
+/// The host's side of the queues has limits of its own, which no vector holds:
+/// each one at the limit, one below and one above. Returns how many differ.
+fn check_queue_limits() -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let link: WifiLink = WifiLink.new()
+    let bytes: [u8; 2049] = [0u8; 2049]
+    let wrong: u64 = 0
+    for length in 2047u64..2050u64 {
+        wrong += limit("frame bytes", length, wifi_push_frame(mut link, 0, bytes[0..length]), length <= 2048)?
+    }
+    for length in 1023u64..1026u64 {
+        wrong += limit("reply bytes", length, wifi_push_reply(mut link, 1, 0, bytes[0..length]), length <= 1024)?
+    }
+    for aid in 14u16..17u16 {
+        wrong += limit("reply AID", aid.to_u64(), wifi_push_reply(mut link, aid, 0, bytes[0..0]), aid <= 15)?
+    }
+    for length in 13u64..16u64 {
+        wrong += limit("LAN bytes", length, wifi_push_lan(mut link, bytes[0..length]), length >= 14)?
+    }
+    for length in 2013u64..2016u64 {
+        wrong += limit("LAN bytes", length, wifi_push_lan(mut link, bytes[0..length]), length <= 2014)?
+    }
+    wrong
+}
+
+fn limit(what: str, value: u64, taken: bool, want: bool) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if taken == want { return 0u64 }
+    std.sys.Stdio.write_out("  queue limit, $what $value: taken is $taken, expected $want\n")?
+    1u64
+}
+
+fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln("usage: wificheck [--bench] VECTOR-FILE...")
+        return 2u8
+    }
+    let failed: u64 = 0
+    let bench: bool = args[0u64] == "--bench"
+    let wrong: u64 = if bench { 0u64 } else { check_queue_limits()? }
+    for i in (if bench { 1u64 } else { 0u64 })..args.len() {
+        let path: str = args[i]
+        let file: Vec<u8> = std.sys.Fs.read(path)?
+        if !is_vector_file(file) {
+            std.sys.Stdio.eprintln("wificheck: $path does not start with WIFVEC01; regenerate it with wifivec")
+            return 2u8
+        }
+        std.sys.Stdio.write_out("$path\n")?
+        if bench {
+            if !bench_file(file)? { return 2u8 }
+        } else {
+            failed += check_file(file)?
+        }
+    }
+    if bench { return 0u8 }
+    std.sys.Stdio.write_out("$failed cases differ\n")?
+    if failed != 0 || wrong != 0 { 1u8 } else { 0u8 }
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok { value } => value,
+        .Err { error: _ } => 2u8,
+    }
+}

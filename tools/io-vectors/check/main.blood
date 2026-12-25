@@ -284,7 +284,7 @@ pub fn replay_access(mut sys: Sys, mut ar: Arena, r: Rec) {
     let allowed: u32 = sys.host.units.now.allowed
     let viewed: bool = !write
         && (allowed == U_IRQ || allowed == U_LCD || allowed == U_DMA || allowed == U_SOUND || allowed == U_VRAM
-            || allowed == U_SPI || allowed == U_RTC)
+            || allowed == U_SPI || allowed == U_RTC || allowed == U_GPU2D)
     if viewed {
         // WRAMCNT, between the VRAMCNTs, answers with its own value
         if allowed != U_VRAM { sys.host.units.now.value = r.d ^ (0x5A5A_5A5Au32 >> (32u32 - width)) }

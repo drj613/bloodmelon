@@ -17,6 +17,7 @@ pub struct Options {
     churn: u64 = 0,
     rederive: u64 = 0,
     pause: u64 = 0,
+    final_state: str = "",
 }
 
 /// Whether `command` has the option `name`. `replay` has them all, and names an unknown one
@@ -46,10 +47,12 @@ pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
         }
         if a == "--no-trace" { o.trace = false }
         else if a == "--print-hits" { o.print_hits = true }
-        else if (a == "--rom" || a == "--save" || a == "--hooks" || a == "--churn" || a == "--rederive" || a == "--pause")
+        else if (a == "--rom" || a == "--save" || a == "--hooks" || a == "--churn" || a == "--rederive" || a == "--pause" || a == "--final-state")
             && i + 1u64 < args.len() {
             i += 1u64
-            if a == "--hooks" {
+            if a == "--final-state" {
+                o.final_state = args[i].clone()
+            } else if a == "--hooks" {
                 o.hooks = args[i].clone()
             } else if a == "--rom" {
                 o.rom = args[i].clone()
@@ -307,6 +310,9 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
     if status == 0u8 && done < o.frames {
         std.sys.Stdio.eprintln("nds: ${o.stream} holds $done frames, ${o.frames} asked for")
         status = 3u8
+    }
+    if status == 0u8 && o.final_state != "" {
+        std.sys.Fs.write(o.final_state.clone(), save_state(mut c9, mut c7, mut sys, mut ar))?
     }
     status
 }

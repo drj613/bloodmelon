@@ -181,7 +181,7 @@ fn dma(mut ar: Arena) {
     assert sys.guest.conductor.error == 0u32
 }
 
-/// The 2D engine draws captured lines, and it is not written: a line that would reach VRAM
+/// The 2D engines compose captured lines, which is not written: a line that would reach VRAM
 /// stops the run. One below the picture, or with the bank elsewhere, reaches nothing.
 fn capture_needs_the_2d_engine(mut ar: Arena) {
     // a picture of 128 lines into bank A
@@ -191,7 +191,25 @@ fn capture_needs_the_2d_engine(mut ar: Arena) {
         sys.guest.lcd.vcount = line
         sys.guest.lcd.capture_enable = true
         lcd_event(mut sys, mut ar, EVENT_LCD, LCD_START_HBLANK, line)
-        assert sys.guest.conductor.error == (if stops { ERROR_UNWRITTEN + TAG_GPU2D } else { 0u32 })
+        assert sys.guest.conductor.error == (if stops { ERROR_UNWRITTEN + TAG_LINES2D } else { 0u32 })
+    }
+}
+
+/// Engine A's BG0HOFS is also the 3D picture's, with that engine off, while rendering is
+/// powered. Engine B's is not.
+fn bg0hofs_scrolls_the_3d_picture(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    w9(mut sys, mut ar, 32u32, 0x0400_0010u32, 5u32)
+    assert sys.guest.gx.render_xpos == 0u16
+    sys.guest.io9.powcnt1 = 0x0004u32
+    for (width, addr, val, want) in [(32u32, 0x0400_0010u32, 0x0003_FF34u32, 0x134u16),
+                                     (8u32, 0x0400_0010u32, 0x56u32, 0x156u16),
+                                     (8u32, 0x0400_0011u32, 0xFEu32, 0x056u16),
+                                     (16u32, 0x0400_0010u32, 0x1FFu32, 0x1FFu16),
+                                     (16u32, 0x0400_0012u32, 0u32, 0x1FFu16),
+                                     (16u32, 0x0400_1010u32, 0u32, 0x1FFu16)] {
+        w9(mut sys, mut ar, width, addr, val)
+        assert sys.guest.gx.render_xpos == want
     }
 }
 
@@ -203,6 +221,7 @@ fn buses_entry(mut ar: Arena) -> u32 {
     dma(mut ar)
     cpus(mut ar)
     capture_needs_the_2d_engine(mut ar)
+    bg0hofs_scrolls_the_3d_picture(mut ar)
     1u32
 }
 

@@ -2,8 +2,9 @@
 // Ported from melonDS (GPU.cpp, NDS.cpp). Copyright 2016-2026 melonDS team.
 
 /// The LCD's timing (`GPU::StartFrame`, `StartScanline`, `StartHBlank`, `FinishFrame`,
-/// `DisplayFIFO`) and its registers: DISPSTAT, VCOUNT and DISPCAPCNT. A frame is 263 lines
-/// of 355 dots of 6 system clocks. Drawing is not here.
+/// `DisplayFIFO`), its registers DISPSTAT, VCOUNT and DISPCAPCNT, and the display FIFO's
+/// port. A frame is 263 lines of 355 dots of 6 system clocks. Drawing is not here: at
+/// each place where the 2D engines draw, only what drawing does to state happens.
 namespace nds;
 
 // what the LCD event does
@@ -32,8 +33,6 @@ pub struct Lcd {
     capture_cnt: u32 = 0,           // DISPCAPCNT
     capture_enable: bool = false,   // a capture runs in this frame
     run_fifo: bool = false,         // the display FIFO is fed in this frame
-    /// Engine A's DISPCNT, a register of the 2D engine; the display mode is read here.
-    disp_cnt: u32 = 0,
 }
 
 /// `StartFrame`: whether the frame feeds the display FIFO, then line 0.
@@ -42,7 +41,7 @@ pub fn start_frame(mut sys: Sys, mut ar: Arena) {
     sys.guest.video.screens_enabled = (sys.guest.io9.powcnt1 & 1u32) != 0u32
     // the FIFO is fed only for a display or capture that reads it, or a DMA that writes it
     let cnt: u32 = sys.guest.lcd.capture_cnt
-    let shows: bool = ((sys.guest.lcd.disp_cnt >> 16u32) & 3u32) == 3u32
+    let shows: bool = ((sys.guest.video.engine[0u64].disp_cnt >> 16u32) & 3u32) == 3u32
         || ((cnt & (1u32 << 25u32)) != 0u32 && ((cnt >> 29u32) & 3u32) != 0u32)
     sys.guest.lcd.run_fifo = shows || dmas_in_mode(mut sys, ARM9, 4u32)
     sys.guest.lcd.total_scanlines = 0u32
@@ -61,9 +60,11 @@ pub fn restart_3d(mut sys: Sys) {
     if recording(sys) { record_restart_3d(mut sys) }
 }
 
-/// `SetPowerCnt`: POWCNT1 powers the 3D engine's two halves.
+/// `SetPowerCnt`: POWCNT1 powers the two 2D engines and the 3D engine's two halves, and
+/// swaps the screens.
 pub fn lcd_power(mut sys: Sys, mut ar: Arena, val: u32) {
     if recording(sys) { record_lcd_power(mut sys, val) }
+    power_video(mut sys.guest.video, val)
     gx_enable(mut sys, mut ar, (val >> 3u32) & 1u32, (val >> 2u32) & 1u32)
     if recording(sys) { close_call(mut sys) }
 }
@@ -88,6 +89,8 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
     sys.guest.lcd.stat[1u64] &= ~STAT_HBLANK
     let v: u32 = if line == 0u32 { 0u32 } else { (sys.guest.lcd.vcount + 1u32) & 0x1FFu32 }
     sys.guest.lcd.vcount = v
+    // a window's rows are those VCOUNT counts to, before a write of it takes effect
+    for n in 0u64..2u64 { render2d.update_windows(mut sys.guest.video.engine[n], v) }
 
     if v >= 2u32 && v < 194u32 {
         check_dmas(mut sys, ARM9, 3u32)
@@ -99,6 +102,8 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
     if v == 0u32 {
         if (sys.guest.lcd.capture_cnt & 0x8000_0000u32) != 0u32 { sys.guest.lcd.capture_enable = true }
     } else if v == 192u32 {
+        sys.guest.video.disp_fifo_read_ptr = 0u8
+        sys.guest.video.disp_fifo_write_ptr = 0u8
         set_stat_irq(mut sys, mut ar, ARM9, STAT_VBLANK)
         set_stat_irq(mut sys, mut ar, ARM7, STAT_VBLANK)
         stop_dmas(mut sys, ARM9, 4u32)
@@ -133,11 +138,20 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
 fn start_hblank(mut sys: Sys, mut ar: Arena, line: u32) {
     sys.guest.lcd.stat[0u64] |= STAT_HBLANK
     sys.guest.lcd.stat[1u64] |= STAT_HBLANK
-    if sys.guest.lcd.vcount < 192u32 {
-        // where the 2D engine draws the line
-        if line < 192u32 && sys.guest.lcd.capture_enable { capture_line(mut sys, mut ar, sys.guest.lcd.vcount) }
+    let vcount: u32 = sys.guest.lcd.vcount
+    for n in 0u64..2u64 { render2d.update_registers_pre_draw(mut sys.guest.video.engine[n], vcount) }
+    if vcount < 192u32 {
+        // where the 2D engines compose the line and draw the next one's sprites
+        if line < 192u32 {
+            skip_composing(mut sys, mut ar)
+            if sys.guest.lcd.capture_enable { capture_line(mut sys, mut ar, vcount) }
+        }
+        if line < 191u32 { skip_sprites(mut sys, mut ar) }
         check_dmas(mut sys, ARM9, 2u32)
+    } else if vcount == 262u32 {
+        skip_sprites(mut sys, mut ar)
     }
+    for n in 0u64..2u64 { render2d.update_registers_post_draw(mut sys.guest.video.engine[n], vcount) }
     // unlike the other two, the HBlank interrupt is raised on every line
     for num in 0u32..2u32 {
         if (sys.guest.lcd.stat[num.to_u64()] & 0x10u32) != 0u32 { set_irq(mut sys, mut ar, num, 1u32) }
@@ -159,11 +173,17 @@ fn set_stat_irq(mut sys: Sys, mut ar: Arena, num: u32, flag: u32) {
     }
 }
 
-/// `DisplayFIFO` for dot `x`: its DMA moves the next 8 pixels in.
+/// `DisplayFIFO` for dot `x`: the line takes the pixels the FIFO holds for it, and the
+/// DMA moves the next 8 in.
 fn display_fifo(mut sys: Sys, x: u32) {
+    // it starts 3 pixels before the line does, so it is not on the grid of 8
+    if x == 8u32 { sample_fifo(mut sys.guest.video, 0u32, 5u32) }
+    else if x > 8u32 { sample_fifo(mut sys.guest.video, x - 11u32, 8u32) }
     if x < 256u32 {
         check_dmas(mut sys, ARM9, 4u32)
         schedule_event(mut sys, EVENT_DISPLAY_FIFO, true, 6u32 * 8u32, 0u32, x + 8u32)
+    } else {
+        sample_fifo(mut sys.guest.video, 253u32, 3u32)
     }
 }
 
@@ -207,12 +227,7 @@ pub fn lcd_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
         if (mask >> 16u32) != 0u32 { set_vcount(mut sys, bits >> 16u32, mask >> 16u32) }
     } else if (addr & 0xFCu32) == 0x64u32 && num == ARM9 {
         sys.guest.lcd.capture_cnt = (sys.guest.lcd.capture_cnt & ~mask) | (bits & 0xEF3F_1F1Fu32)
+    } else if (addr & 0xFCu32) == 0x68u32 && num == ARM9 {
+        fifo_write(mut sys.guest.video, width, addr, val)
     }
-    // the rest is the display FIFO, which only drawing reads
-}
-
-/// A write by the ARM9 or its DMA to engine A's DISPCNT (0x04000000 to 0x04000003).
-pub fn lcd_sees_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
-    let (mask, bits) = in_word(width, addr, val)
-    sys.guest.lcd.disp_cnt = (sys.guest.lcd.disp_cnt & ~mask) | bits
 }

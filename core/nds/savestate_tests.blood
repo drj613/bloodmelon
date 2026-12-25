@@ -47,7 +47,7 @@ fn set_marks(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     sys.guest.lcd.vcount = 511u32
     sys.guest.sound.mix_interval = 704u32
     sys.guest.sound.channel[0u64].adpcm_index = 88i32
-    sys.guest.lcd.disp_cnt = 0x0001_0100u32      // written by the guest, not in the engine
+    sys.guest.video.engine[0u64].disp_cnt = 0x0001_0100u32
     sys.guest.io9.powcnt1 = 0x000Fu32       // 2D and 3D on, or a load clears the 3D registers
     // and what the loader derives from them
     sys.guest.gx.geometry_enabled = true
@@ -82,7 +82,7 @@ fn assert_marks(c9: Cpu, c7: Cpu, sys: Sys, ar: Arena) {
     assert sys.guest.gx.ram.vertices[12287u64].clipped
     assert sys.guest.lcd.vcount_written
     assert sys.guest.lcd.vcount == 511u32
-    assert sys.guest.lcd.disp_cnt == 0x0001_0100u32
+    assert sys.guest.video.engine[0u64].disp_cnt == 0x0001_0100u32
     assert sys.guest.irq.ime[0u64] == 1u32
     assert sys.guest.timers.counter[0u64] == (1u32 << 26u32) - 1u32
     assert sys.guest.events.list[EVENT_SPU.to_u64()].param == 352u32
@@ -195,6 +195,31 @@ fn refusal(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> str {
     load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar)
 }
 
+/// The display FIFO's pointers index its 16 pixels and its event's dot places them in
+/// the line.
+fn assert_fifo_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    let id: u64 = EVENT_DISPLAY_FIFO.to_u64()
+    for dot in [9u32, 264u32] {
+        sys.guest.events.list[id].param = dot
+        assert refusal(mut c9, mut c7, mut sys, mut ar)
+            .ends_with(": display FIFO dot = $dot is out of range")
+    }
+    sys.guest.events.list[id].param = 256u32
+    sys.guest.video.disp_fifo_read_ptr = 16u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": DispFIFOReadPtr = 16 is out of range")
+    sys.guest.video.disp_fifo_read_ptr = 15u8
+    for bad in [1u8, 16u8] {
+        sys.guest.video.disp_fifo_write_ptr = bad
+        assert refusal(mut c9, mut c7, mut sys, mut ar)
+            .ends_with(": DispFIFOWritePtr = $bad is out of range")
+    }
+    sys.guest.video.disp_fifo_write_ptr = 14u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+    sys.guest.events.list[id].param = 0u32
+    sys.guest.video.disp_fifo_read_ptr = 0u8
+    sys.guest.video.disp_fifo_write_ptr = 0u8
+}
+
 /// Every value a device or the loop would trap on, one at a time.
 fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     let late: u64 = 1u64 << 63u64
@@ -225,14 +250,12 @@ fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) 
     sys.guest.timers.shift[7u64] = 3u32
     assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CycleShift = 3 is not 0, 2, 4 or 10")
     sys.guest.timers.shift[7u64] = 0u32
-    let ids: [u32; 2] = [EVENT_LCD, EVENT_DISPLAY_FIFO]
-    for i in 0u64..2u64 {
-        let id: u64 = ids[i].to_u64()
-        sys.guest.events.list[id].param = 0x1_0000u32
-        assert refusal(mut c9, mut c7, mut sys, mut ar)
-            .ends_with(": event parameter = 65536 is out of range (limit 65535)")
-        sys.guest.events.list[id].param = 0u32
-    }
+    let id: u64 = EVENT_LCD.to_u64()
+    sys.guest.events.list[id].param = 0x1_0000u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": event parameter = 65536 is out of range (limit 65535)")
+    sys.guest.events.list[id].param = 0u32
+    assert_fifo_refusals(mut c9, mut c7, mut sys, mut ar)
 
     sys.guest.events.list[2u64].time = late
     assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": event time$soon")

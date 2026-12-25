@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (Platform.h: the MP_* and Net_* calls). Copyright 2016-2026 melonDS team.
+
+/// The unit and its host meet in queues. Until a host sets `connected`, what the
+/// unit sends is dropped before it is copied. Between runs of the console the
+/// host takes what the unit sent from `sent` and puts what arrived into the
+/// others; the unit reads them when the reference would call its platform. An
+/// empty queue reads as the reference's receive call returning nothing.
+///
+/// What a session keeps is the host's to decide: on `WIFI_SENT_BEGIN` it drops
+/// what is queued for this console, on `WIFI_SENT_COMMAND` the replies to
+/// earlier commands, and it pushes no reply older than the command it answers.
+///
+/// The one place the unit cannot go on without the host is when the reference
+/// would block: a client waiting for its host, and a host collecting replies.
+/// `wifi_next_ask` says before a tick whether it may block, so the host can wait.
+namespace nds;
+
+// The kinds of `WifiPacket`.
+pub const WIFI_SENT_BEGIN: u8 = 0      // the unit powered on
+pub const WIFI_SENT_END: u8 = 1        // and off
+pub const WIFI_SENT_PACKET: u8 = 2     // a frame for every peer
+pub const WIFI_SENT_COMMAND: u8 = 3    // the host's command: replies follow
+pub const WIFI_SENT_REPLY: u8 = 4      // a client's reply, `aid` 0 and no data for none
+pub const WIFI_SENT_ACK: u8 = 5        // the host's acknowledgement
+pub const WIFI_SENT_LAN: u8 = 6        // an Ethernet frame for the network
+
+/// What the console sends. `data` of a frame is the 12-byte TX header, with the
+/// channel in byte 9, and then the 802.11 frame.
+pub struct WifiPacket {
+    kind: u8,
+    aid: u16,
+    timestamp: u64,          // the unit's microseconds, 0 for power and LAN
+    data: Vec<u8>,
+}
+
+/// A frame from a peer. `timestamp` is what the sender's packet carried.
+pub struct WifiFrame {
+    timestamp: u64,
+    data: Vec<u8>,
+}
+
+/// A client's reply to the host's command.
+pub struct WifiReply {
+    aid: u16,
+    timestamp: u64,
+    data: Vec<u8>,
+}
+
+pub struct WifiLink {
+    connected: bool,                  // a host takes `sent`
+    sent: std.VecDeque<WifiPacket>,
+    frames: std.VecDeque<WifiFrame>,
+    replies: std.VecDeque<WifiReply>,
+    lan: std.VecDeque<Vec<u8>>,
+    host_gone: bool,
+}
+
+pub fn WifiLink.new() -> WifiLink {
+    WifiLink {
+        connected: false,
+        sent: std.VecDeque.new<WifiPacket>(),
+        frames: std.VecDeque.new<WifiFrame>(),
+        replies: std.VecDeque.new<WifiReply>(),
+        lan: std.VecDeque.new<Vec<u8>>(),
+        host_gone: false,
+    }
+}
+
+/// Drops what is queued either way, as a new process has it.
+pub fn wifi_link_clear(mut link: WifiLink) {
+    let connected: bool = link.connected
+    link = WifiLink.new()
+    link.connected = connected
+}
+
+// ---- what the host puts in
+
+/// The longest frame the unit takes, TX header included.
+pub const WIFI_FRAME_MAX: u64 = 2048
+/// The Ethernet frames the access point can wrap.
+pub const WIFI_LAN_MIN: u64 = 14
+pub const WIFI_LAN_MAX: u64 = 2014
+/// A reply has this much room.
+pub const WIFI_REPLY_MAX: u64 = 1024
+
+/// A frame from a peer. False when it is longer than `WIFI_FRAME_MAX`.
+pub fn wifi_push_frame(mut link: WifiLink, timestamp: u64, data: [u8]) -> bool {
+    if data.len() > WIFI_FRAME_MAX { return false }
+    link.frames.push_back(WifiFrame { timestamp: timestamp, data: data.to_vec() })
+    true
+}
+
+/// A reply from client `aid` 1..15, or `aid` 0 and no data from a client that
+/// has nothing to say. False for another AID or more than `WIFI_REPLY_MAX` bytes.
+pub fn wifi_push_reply(mut link: WifiLink, aid: u16, timestamp: u64, data: [u8]) -> bool {
+    if aid > 15 || data.len() > WIFI_REPLY_MAX { return false }
+    link.replies.push_back(WifiReply { aid: aid, timestamp: timestamp, data: data.to_vec() })
+    true
+}
+
+/// An Ethernet frame for the access point's client. False outside
+/// `WIFI_LAN_MIN`..`WIFI_LAN_MAX` bytes.
+pub fn wifi_push_lan(mut link: WifiLink, data: [u8]) -> bool {
+    if data.len() < WIFI_LAN_MIN || data.len() > WIFI_LAN_MAX { return false }
+    link.lan.push_back(data.to_vec())
+    true
+}
+
+/// The host of this client has left. The unit learns it when it next waits.
+pub fn wifi_push_host_gone(mut link: WifiLink) { link.host_gone = true }
+
+// ---- what the unit does with them
+
+fn wifi_send_signal(mut sys: Sys, kind: u8) {
+    if !sys.host.wifi_link.connected { return }
+    sys.host.wifi_link.sent.push_back(WifiPacket { kind: kind, aid: 0, timestamp: 0, data: Vec.new() })
+}
+
+fn wifi_push_sent(mut sys: Sys, kind: u8, aid: u16, move data: Vec<u8>) {
+    let timestamp: u64 = if kind == WIFI_SENT_LAN { 0u64 } else { sys.guest.wifi.us_timestamp }
+    sys.host.wifi_link.sent.push_back(WifiPacket { kind: kind, aid: aid, timestamp: timestamp, data: data })
+}
+
+fn wifi_send_bytes(mut sys: Sys, kind: u8, aid: u16, data: [u8]) {
+    if sys.host.wifi_link.connected { wifi_push_sent(mut sys, kind, aid, data.to_vec()) }
+}
+
+fn wifi_send_tx_buffer(mut sys: Sys, kind: u8, aid: u16, count: u64) {
+    if sys.host.wifi_link.connected { wifi_push_sent(mut sys, kind, aid, sys.guest.wifi.tx_buffer[0..count].to_vec()) }
+}
+
+/// Moves the next frame into the receive buffer: its timestamp and length.
+fn wifi_take_frame(mut sys: Sys) -> Option<(u64, u64)> {
+    match sys.host.wifi_link.frames.pop_front() {
+        .None => .None,
+        .Some(frame) => {
+            let _ = std.slice.copy_bytes(mut sys.guest.wifi.rx_buffer[0..frame.data.len()], frame.data.view_of())
+            .Some((frame.timestamp, frame.data.len()))
+        },
+    }
+}
+
+fn wifi_take_host_gone(mut sys: Sys) -> bool {
+    let gone: bool = sys.host.wifi_link.host_gone
+    sys.host.wifi_link.host_gone = false
+    gone
+}
+
+fn wifi_take_lan(mut sys: Sys) -> Option<Vec<u8>> { sys.host.wifi_link.lan.pop_front() }
+
+/// Takes every reply that has arrived and returns the clients heard, one bit per
+/// AID.
+fn wifi_collect_replies(mut sys: Sys) -> u16 {
+    let heard: u16 = 0
+    loop {
+        match sys.host.wifi_link.replies.pop_front() {
+            .None => return heard,
+            .Some(reply) => {
+                if reply.aid == 0 || reply.data.len() == 0 { continue }
+                let at: u64 = (reply.aid - 1).to_u64() * 1024
+                let end: u64 = at + reply.data.len()
+                let _ = std.slice.copy_bytes(mut sys.guest.wifi.mp_client_replies[at..end], reply.data.view_of())
+                heard |= 1u16 << reply.aid
+            },
+        }
+    }
+}
+
+// ---- asking the host to wait
+
+pub const WIFI_ASK_NOTHING: u32 = 0
+pub const WIFI_ASK_FRAME: u32 = 1
+pub const WIFI_ASK_REPLIES: u32 = 2
+
+/// What the next tick may block for in the reference, as a set of `WIFI_ASK_*`
+/// bits. A bit is set whenever that tick takes a frame by waiting for the host,
+/// or collects replies. It can also be set for a tick that takes nothing. A host
+/// that cannot supply what is asked runs the tick anyway, as the reference does
+/// when its wait times out.
+pub fn wifi_next_ask(sys: Sys) -> u32 {
+    if !sys.guest.wifi.powered { return WIFI_ASK_NOTHING }
+    let ask: u32 = WIFI_ASK_NOTHING
+    // The tick's condition for the blocking receive, short of the receiver's own
+    // checks. A tick that wakes the transceiver takes the same queue.
+    if sys.guest.wifi.is_mp_client && sys.guest.wifi.com_status == 0
+        && sys.guest.wifi.us_timestamp.wrapping_add(8) >= sys.guest.wifi.next_sync {
+        ask |= WIFI_ASK_FRAME
+    }
+    // Replies are collected as phase 1 of the command slot ends. Nothing earlier
+    // in the tick touches the slot, but the tick can wake the transceiver, so
+    // sleep is not looked at.
+    if sys.guest.wifi.tx[1u64].phase == 1 && sys.guest.wifi.tx[1u64].phase_time <= 8
+        && sys.guest.wifi.mp_client_mask != 0 {
+        ask |= WIFI_ASK_REPLIES
+    }
+    ask
+}

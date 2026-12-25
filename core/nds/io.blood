@@ -75,7 +75,7 @@ pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, va
 
 /// The written parts, and those among the rest, or none, with a register or a memory the
 /// core holds.
-const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_WIFI) | (1u32 << TAG_GPU2D)
+const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_OUTPUT)
 
 /// Whether the core answers an access at the aligned `addr`: a written part's register,
 /// or one of its own among those `address_tag` gives to an unwritten part or to none.
@@ -85,17 +85,13 @@ pub fn core_register(tag: u32, num: u32, width: u32, addr: u32) -> bool {
     // one test for the parts that records name by the million
     if (HOLDS >> tag) & 1u32 == 0u32 { return false }
     if written(tag) { return true }
-    if (addr >> 24u32) != 4u32 { return tag == TAG_GPU2D }       // palette and OAM
+    if (addr >> 24u32) != 4u32 { return false }
     match tag {
         TAG_OTHER => true,                                  // unknown addresses and RCNT
-        TAG_WIFI => num == ARM9,                            // its debug registers: it has no Wi-Fi
+        TAG_OUTPUT => num == ARM9,                          // MASTER_BRIGHT
         _ => false,
     }
 }
-
-/// Whether the ARM7's bus hands an access to the Wi-Fi unit. A record names the unit for
-/// every address from 0x04800000 on.
-fn reaches_wifi(write: bool, width: u32, addr: u32) -> bool { addr < 0x0481_0000u32 && !(write && width == 8u32) }
 
 /// A read off the I/O registers. A debug string reads the ARM9's RAM and BIOS; a BIOS and
 /// an address that belongs to nothing read 0; any other part but slot 2 is not written.
@@ -108,7 +104,7 @@ fn off_page_read(mut sys: Sys, ar: Arena, num: u32, width: u32, addr: u32) -> u3
         return v
     }
     if tag == TAG_GBA { return cart_gba_read(sys, num, width, addr) }
-    if tag == TAG_RAM || tag == TAG_OTHER || (tag == TAG_WIFI && !reaches_wifi(false, width, addr)) { return 0u32 }
+    if tag == TAG_RAM || tag == TAG_OTHER { return 0u32 }
     unwritten(mut sys, tag)
     0u32
 }
@@ -118,7 +114,6 @@ fn off_page_read(mut sys: Sys, ar: Arena, num: u32, width: u32, addr: u32) -> u3
 fn off_page_write(mut sys: Sys, num: u32, width: u32, addr: u32) {
     let tag: u32 = address_tag(num, addr)
     if tag == TAG_RAM || tag == TAG_OTHER || tag == TAG_GBA { return }
-    if tag == TAG_WIFI && !reaches_wifi(true, width, addr) { return }
     unwritten(mut sys, tag)
 }
 
@@ -139,9 +134,11 @@ pub fn other_write(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32, val:
 /// aligned address picks the register.
 pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
     let at: u32 = aligned(width, addr)
-    // the ARM7's I/O registers end at 0x04800000
+    // the ARM7's I/O registers end at 0x04800000, where the Wi-Fi unit starts
     if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
-        return if video_space(at) { video_read(sys, ar, num, width, at) } else { off_page_read(mut sys, ar, num, width, at) }
+        if video_space(at) { return video_read(sys, ar, num, width, at) }
+        if (at >> 24u32) == 4u32 { return wifi_read(mut sys, mut ar, width, at) }
+        return off_page_read(mut sys, ar, num, width, at)
     }
     if num == ARM9 {
         match width {
@@ -162,6 +159,7 @@ pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, 
     let at: u32 = aligned(width, addr)
     if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
         if video_space(at) { video_write(mut sys, mut ar, num, width, at, val) }
+        else if (at >> 24u32) == 4u32 { wifi_write(mut sys, mut ar, width, at, val) }
         else { off_page_write(mut sys, num, width, at) }
         return
     }

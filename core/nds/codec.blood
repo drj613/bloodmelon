@@ -224,6 +224,15 @@ pub fn Codec.u8_max(mut c: Codec, name: str, mut v: u8, max: u8) {
     if c.mode == .Load { v = x }
 }
 
+pub fn Codec.u16_max(mut c: Codec, name: str, mut v: u16, max: u16) {
+    let at: u64 = c.pos
+    let x: u16 = c.raw16(v)
+    if c.mode == .Check && x > max {
+        c.fail_at(at, "$name = $x is out of range (limit $max)")
+    }
+    if c.mode == .Load { v = x }
+}
+
 /// `half_in_u32` with a limit.
 pub fn Codec.half_max(mut c: Codec, name: str, mut v: u32, max: u32) {
     let at: u64 = c.pos
@@ -240,6 +249,16 @@ pub fn Codec.i32_max(mut c: Codec, name: str, mut v: i32, max: i32) {
     let x: i32 = c.raw32(v.to_u32()).to_i32()
     if c.mode == .Check && (x < 0i32 || x > max) {
         c.fail_at(at, "$name = $x is out of range (0 to $max)")
+    }
+    if c.mode == .Load { v = x }
+}
+
+/// A signed word of `min` or more.
+pub fn Codec.i32_min(mut c: Codec, name: str, mut v: i32, min: i32) {
+    let at: u64 = c.pos
+    let x: i32 = c.raw32(v.to_u32()).to_i32()
+    if c.mode == .Check && x < min {
+        c.fail_at(at, "$name = $x is out of range (minimum $min)")
     }
     if c.mode == .Load { v = x }
 }

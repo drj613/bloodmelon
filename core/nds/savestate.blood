@@ -72,17 +72,16 @@ fn finish_load(mut sys: Sys) {
     sys.guest.gx.geometry.clip_matrix_dirty = true
 }
 
-/// What `POWCNT1` and `POWCNT2` switch in the 2D, 3D and sound units: melonDS
-/// `GPU::SetPowerCnt` and `SPU::SetPowerCnt`.
+/// What `POWCNT1` and `POWCNT2` switch in the 2D, 3D, sound and Wi-Fi units: melonDS
+/// `GPU::SetPowerCnt`, `SPU::SetPowerCnt` and `Wifi::SetPowerCnt`.
 fn set_power_registers(mut sys: Sys) {
     let p: u32 = sys.guest.io9.powcnt1
-    sys.guest.video.engine[0u64].enabled = (p & 0x0002u32) != 0u32
-    sys.guest.video.engine[1u64].enabled = (p & 0x0200u32) != 0u32
+    power_video(mut sys.guest.video, p)
     sys.guest.gx.geometry_enabled = (p & 0x0008u32) != 0u32
     sys.guest.gx.rendering_enabled = (p & 0x0004u32) != 0u32
     if !sys.guest.gx.rendering_enabled { reset_rendering_state(mut sys.guest.gx) }
-    sys.guest.video.screen_swap = (p & 0x8000u32) != 0u32
     sound_set_power(mut sys, sys.guest.powcnt2)
+    wifi_set_power(mut sys, sys.guest.powcnt2)
 }
 
 // The walk.
@@ -138,11 +137,8 @@ fn walk_file(mut c: Codec, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
             13u64 => walk_ndcs(mut c, mut sys.guest.cart, mut ar, sys.host.cart.chip_id != 0u32),
             14u64 => walk_gbac(mut c),
             15u64 => walk_gpug(mut c, mut sys.guest.video, mut sys.guest.lcd, mut sys.guest.vram, mut ar),
-            16u64 => walk_engine(mut c, mut sys.guest.video.engine[0u64], sys.guest.lcd.disp_cnt),
-            17u64 => {
-                let shown: u32 = sys.guest.video.engine[1u64].disp_cnt
-                walk_engine(mut c, mut sys.guest.video.engine[1u64], shown)
-            },
+            16u64 => walk_engine(mut c, mut sys.guest.video.engine[0u64]),
+            17u64 => walk_engine(mut c, mut sys.guest.video.engine[1u64]),
             18u64 => walk_gp3d(mut c, mut sys.guest.gx),
             19u64 => walk_spu(mut c, mut sys.guest.sound),
             20u64 => walk_mic(mut c, mut sys.guest.mic),
@@ -151,7 +147,7 @@ fn walk_file(mut c: Codec, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
             23u64 => walk_spfw(mut c, mut sys.guest.spi.flash),
             24u64 => walk_spts(mut c, mut sys.guest.spi.touch),
             25u64 => walk_rtc(mut c, mut sys.guest.rtc),
-            _ => walk_wifi(mut c, mut sys, mut ar),
+            _ => wifi_state(mut c, mut sys, mut ar),
         }
         section_end(mut c)
         if c.mode == .Load { after_section(id, mut c9, mut c7, mut sys, mut ar) }
@@ -184,8 +180,6 @@ fn after_section(id: u64, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena)
         c7.code_region = c7.r[15u64] >> 24u32
         c7.code_cycles = (c7.r[15u64] >> 15u32).to_i32()
         set_code7(mut sys, ar, c7.code_cycles, (c7.cpsr & FLAG_T) != 0u32)
-    } else if id == 16u64 {
-        sys.guest.lcd.disp_cnt = sys.guest.video.engine[0u64].disp_cnt
     }
 }
 
@@ -365,21 +359,6 @@ fn walk_ndsg(mut c: Codec, mut sys: Sys, mut ar: Arena) {
     c.half_in_u32(mut sys.guest.io7.rcnt)
     c.byte_in_u32(mut sys.guest.wramcnt)
     c.b32(mut sys.guest.frame_counters.running_game)
-}
-
-/// The `WIFI` section, by the walk of the Wi-Fi unit.
-fn walk_wifi(mut c: Codec, mut sys: Sys, mut ar: Arena) {
-    match c.mode {
-        .Check => { let _ = c.have(WIFI_STATE_LEN) },
-        .Load => wifi_state(mut sys, mut ar, mut c.src, c.pos, true),
-        .Save => {
-            let at: u64 = c.out.len()
-            c.out.resize(at + WIFI_STATE_LEN, 0u8)
-            let out: [u8] = c.out.slice_mut(0u64, at + WIFI_STATE_LEN)
-            wifi_state(mut sys, mut ar, mut out, at, false)
-        },
-    }
-    c.pos += WIFI_STATE_LEN
 }
 
 /// One `ARMx` section. The loader forces bit 4 of CPSR and the SPSRs, as melonDS does.

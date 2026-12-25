@@ -46,27 +46,20 @@ fn made_all(sys: Sys, records: u64) -> bool {
     sys.host.stream.fail == 0u32 && sys.host.stream.taken == records
 }
 
-/// The pass visits what was scheduled when it began: an event that another one cancels
-/// still fires, and one scheduled during the pass does not fire in it, due or not.
+/// The pass visits what was scheduled when it began: an event cancelled during it still
+/// fires, and one scheduled during it does not fire in it, due or not.
 fn pass_takes_the_mask_first(mut ar: Arena) {
-    let records: [Expect; 6] = [
-        Expect { kind: K_PASS, from: TAG_SCHED, to: TAG_SCHED, a: 0x404u32, c: 100u32 },
-        Expect { kind: K_FIRE, from: TAG_SCHED, to: TAG_WIFI, a: 2u32 },
-        Expect { kind: K_CANCEL, from: TAG_WIFI, to: TAG_SCHED, depth: 1u32, a: 10u32, b: 1u32 },
-        // due again at once: periodic, 10 clocks on from time 50
-        Expect { kind: K_SCHEDULE, from: TAG_WIFI, to: TAG_SCHED, depth: 1u32, a: 0x1_0002u32, c: 10u32, d: 60u32 },
-        Expect { kind: K_SCHEDULE, from: TAG_WIFI, to: TAG_SCHED, depth: 1u32, a: 0x1_000Bu32, c: 10u32, d: 10u32 },
-        // the divider's: cancelled above and in the pass all the same
-        Expect { kind: K_FIRE, from: TAG_SCHED, to: TAG_MATH, a: 10u32 },
-    ]
-    let sys: Sys = expecting(records)
-    sys.guest.events.list[2u64].time = 50u64
-    sys.guest.events.list[10u64].time = 50u64
-    sys.guest.events.list[11u64].time = 0u64
-    sys.guest.events.mask = 0x404u32
-    run_system(mut sys, mut ar, 100u64)
-    assert made_all(sys, 6u64)
-    assert sys.guest.events.mask == 0x804u32
+    let sys: Sys = Sys.new()
+    sys.guest.events.list[EVENT_DIV.to_u64()].time = 50u64
+    sys.guest.events.list[EVENT_SQRT.to_u64()].time = 50u64
+    sys.guest.events.mask = (1u32 << EVENT_DIV) | (1u32 << EVENT_SQRT)
+    sys.guest.math.sqrtcnt = 0x8000u32                        // busy
+    begin_pass(mut sys, 100u64)
+    cancel_event(mut sys, EVENT_SQRT)
+    schedule_event(mut sys, EVENT_SPI, false, 1u32, 0u32, 0u32)   // due at 1
+    while pass_step(mut sys, mut ar) {}
+    assert sys.guest.math.sqrtcnt == 0u32
+    assert sys.guest.events.mask == 1u32 << EVENT_SPI
 }
 
 /// A one-shot event counts from the running CPU's clock, not from the system time, and a
@@ -203,8 +196,6 @@ fn error_from(phase: u32, stop: u32, mut c9: Cpu, mut c7: Cpu, mut ar: Arena) ->
     let sys: Sys = Sys.new()
     sys.guest.conductor.phase = phase
     sys.guest.conductor.cpu_stop = stop
-    sys.guest.conductor.pass_mask = 1u32 << 2u32          // Wi-Fi's
-    sys.guest.conductor.pass_id = 0u32
     let why: u32 = error_of(run(mut c9, mut c7, mut sys, mut ar))
     (why, sys.guest.conductor.phase)
 }
@@ -213,7 +204,12 @@ fn error_from(phase: u32, stop: u32, mut c9: Cpu, mut c7: Cpu, mut ar: Arena) ->
 fn errors_stop_at_once(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     assert error_from(PHASE_SLICE, STOP_GX_STALL, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_GX, PHASE_CPU9_END)
     assert error_from(PHASE_CPU9_END, 0u32, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_GX, PHASE_ARM7)
-    assert error_from(PHASE_PASS, 0u32, mut c9, mut c7, mut ar) == (ERROR_UNWRITTEN + TAG_WIFI, PHASE_PASS)
+    // a pass step whose fire has no record in the stream
+    let pass: Sys = expecting([])
+    pass.guest.conductor.phase = PHASE_PASS
+    pass.guest.conductor.pass_mask = 1u32 << EVENT_DIV
+    assert error_of(run(mut c9, mut c7, mut pass, mut ar)) == ERROR_STREAM
+    assert pass.guest.conductor.phase == PHASE_PASS
     let sys: Sys = Sys.new()
     unwritten(mut sys, TAG_KEYS)
     stop_run(mut sys, ERROR_BAD_VECTOR)
@@ -282,7 +278,7 @@ fn units_answer(mut ar: Arena) {
 /// names: RCNT is in no part's.
 fn record_of_a_call_to_rcnt_lands(mut ar: Arena) {
     let records: [Expect; 1] = [
-        Expect { kind: K_WRITE, from: TAG_WIFI, to: TAG_OTHER, depth: 1u32, a: 0x0400_0134u32, b: 16u32, c: ARM7, d: 0x8100u32 },
+        Expect { kind: K_WRITE, from: TAG_GX, to: TAG_OTHER, depth: 1u32, a: 0x0400_0134u32, b: 16u32, c: ARM7, d: 0x8100u32 },
     ]
     let sys: Sys = expecting(records)
     assert follow_one(mut sys, mut ar)
@@ -388,32 +384,6 @@ fn biosprot_takes_one_write(mut ar: Arena) {
     assert io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0308u32) == 0x5678u32
 }
 
-/// The Wi-Fi unit ends at 0x04810000 and takes no byte write: nothing answers there, and
-/// no part is missing.
-fn wifi_ends_at_its_registers(mut ar: Arena) {
-    let sys: Sys = Sys.new()
-    for width in [8u32, 16u32, 32u32] {
-        io_write(mut sys, mut ar, ARM7, width, 0x0481_0000u32, 0x1234_5678u32)
-        assert io_read(mut sys, mut ar, ARM7, width, 0x0481_0000u32) == 0u32
-    }
-    io_write(mut sys, mut ar, ARM7, 8u32, 0x0480_FFFFu32, 1u32)
-    assert sys.guest.conductor.error == 0u32
-    io_write(mut sys, mut ar, ARM7, 16u32, 0x0480_FFFEu32, 1u32)
-    assert sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_WIFI
-}
-
-/// The LCD watches engine A's DISPCNT, at either half and unaligned; the write itself is the 2D engine's.
-fn lcd_sees_dispcnt(mut ar: Arena) {
-    let records: [Expect; 2] = [
-        Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_GPU2D, a: 0x0400_0000u32, b: 32u32, d: 0x0001_0100u32 },
-        Expect { kind: K_WRITE, from: TAG_SCHED, to: TAG_GPU2D, a: 0x0400_0003u32, b: 16u32, d: 3u32 },
-    ]
-    let sys: Sys = expecting(records)
-    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0000u32, 0x0001_0100u32)
-    io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0003u32, 3u32)
-    assert made_all(sys, 2u64) && sys.guest.lcd.disp_cnt == 0x0003_0100u32
-}
-
 /// The screens are on for a frame if POWCNT1 bit 0 is set as it starts.
 fn frame_takes_the_screens(mut ar: Arena) {
     let sys: Sys = Sys.new()
@@ -486,15 +456,14 @@ fn wrong_value_names_the_read(mut ar: Arena) {
 /// The same for a device that reads other RAM than the stream's.
 fn other_ram_names_the_read(mut ar: Arena) {
     let records: [Expect; 1] = [
-        Expect { kind: K_READ, from: TAG_WIFI, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, d: 0x1234_5678u32 },
+        Expect { kind: K_READ, from: TAG_GX, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, d: 0x1234_5678u32 },
     ]
     let sys: Sys = expecting(records)
     assert follow_one(mut sys, mut ar)
     assert sys.host.stream.fail == STREAM_RAM_VALUE && sys.host.stream.failed_at == 0u64
 }
 
-/// A pass takes its own fires. One left for the follower is one the pass did not make, also
-/// of an event whose part is not written.
+/// A pass takes its own fires. One left for the follower is one the pass did not make.
 fn fire_outside_a_pass(mut ar: Arena) {
     let records: [Expect; 1] = [Expect { kind: K_FIRE, from: TAG_SCHED, to: TAG_WIFI, a: 2u32 }]
     let sys: Sys = expecting(records)
@@ -522,7 +491,6 @@ fn conductor_test(mut ar: Arena) -> u32 {
     schedules_from_the_cpu_clock()
     halt_outlasts_a_stop()
     line_needs_ime(mut ar)
-    lcd_sees_dispcnt(mut ar)
     frame_takes_the_screens(mut ar)
     nothing_there_reads_0(mut ar)
     core_registers_answer(mut ar)
@@ -536,7 +504,6 @@ fn conductor_test(mut ar: Arena) -> u32 {
     unaligned_read_is_vram(mut ar)
     timers_have_no_bytes(mut ar)
     biosprot_takes_one_write(mut ar)
-    wifi_ends_at_its_registers(mut ar)
     timers_run_late(mut ar)
     sleep_stops_the_timers(mut c9, mut c7, mut ar)
     past_event_is_the_target()

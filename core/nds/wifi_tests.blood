@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The Wi-Fi unit's savestate values that a load refuses, what a load gives back, and its
+/// queues to the host. The bus, the event and the interrupt are compared with the reference
+/// by the `wifi` program of tools/testroms/mainloop.
+namespace nds;
+
+extern service WifiEntry {
+    @c_symbol("core_wifi_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+fn event_due(sys: Sys) -> bool { (sys.guest.events.mask & (1u32 << EVENT_WIFI)) != 0u32 }
+
+/// Values the unit would trap on, index with or add past its width, and a handler the
+/// event does not have.
+fn a_load_refuses_bad_values(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.guest.events.list[EVENT_WIFI.to_u64()].func = 1u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": FuncID = 1 is out of range (limit 0)")
+    sys.guest.events.list[EVENT_WIFI.to_u64()].func = 0u32
+    sys.guest.wifi.tx[5u64].addr = 0x1FFFu16
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": TXSlot Addr = 8191 is out of range (limit 8190)")
+    sys.guest.wifi.tx[5u64].addr = 0u16
+    sys.guest.wifi.channel = 15u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CurChannel = 15 is out of range (limit 14)")
+    sys.guest.wifi.channel = 0u32
+    sys.guest.wifi.timer_error = -1878371793i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": TimerError = -1878371793 is out of range (minimum -1878371792)")
+}
+
+/// A load keeps the radio's tables, and powers the unit by POWCNT2 as `SetPowerCnt` after
+/// the sections does.
+fn a_load_powers_the_unit(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    start_as_recorder(mut sys, mut ar)
+    // a state that says enabled and not running
+    sys.guest.powcnt2 = 2u32
+    sys.guest.wifi.io[(0x036u32 >> 1u32).to_u64()] = 0u16
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    sys.guest.wifi.rf_data[10u64] = 0x4Cu32
+    assert load_state(file, mut c9, mut c7, mut sys, mut ar).is_none()
+    assert event_due(sys) && sys.guest.wifi.powered && sys.guest.wifi.enabled
+    assert sys.guest.wifi.rf_data[10u64] == 0x4Cu32
+}
+
+/// Without a host nothing the unit sends is kept. A connected host gets it, and a load
+/// drops what is still queued either way.
+fn sends_are_kept_only_for_a_host(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let bytes: [u8; 4] = [1u8, 2, 3, 4]
+    for connected in [false, true] {
+        sys.host.wifi_link.connected = connected
+        wifi_send_signal(mut sys, WIFI_SENT_BEGIN)
+        wifi_send_bytes(mut sys, WIFI_SENT_LAN, 0u16, bytes[0..4])
+        wifi_send_tx_buffer(mut sys, WIFI_SENT_PACKET, 0u16, 4u64)
+        assert sys.host.wifi_link.sent.len() == if connected { 3u64 } else { 0u64 }
+    }
+    assert wifi_push_frame(mut sys.host.wifi_link, 0u64, bytes[0..4])
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    assert load_state(file, mut c9, mut c7, mut sys, mut ar).is_none()
+    assert sys.host.wifi_link.sent.len() == 0u64 && sys.host.wifi_link.frames.len() == 0u64
+    assert sys.host.wifi_link.connected
+}
+
+@c_fn("core_wifi_test")
+fn wifi_test(mut ar: Arena) -> u32 {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    a_load_refuses_bad_values(mut c9, mut c7, mut ar)
+    a_load_powers_the_unit(mut c9, mut c7, mut ar)
+    sends_are_kept_only_for_a_host(mut c9, mut c7, mut ar)
+    1u32
+}
+
+test "the Wi-Fi unit in the console" {
+    // a dev build builds `Sys` through temporaries that pass the default 8 MiB stack
+    provide { std.os.Libc } { std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64) }
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, WifiEntry, Call } {
+            let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+            assert at > 0i64
+            assert Call.enter(std.ffi.CFn.raw(WifiEntry.enter()), at.to_u64()) == 1u32
+        }
+    }
+}

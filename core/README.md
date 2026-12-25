@@ -56,18 +56,19 @@ Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM,
 video memory (VRAM banks A to I with `VRAMCNT`, the palettes and OAM), CP15 with the
 protection unit, the access timing tables, the main loop with its event list, interrupts,
 halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the keys and
-the pen, the system control registers, the timing of the LCD, the sound unit with its mixer,
+the pen, the system control registers, the timing of the LCD, the registers and counters of
+the 2D engines and the display FIFO, the sound unit with its mixer,
 the cartridge slot with a retail cartridge and its save memory or with a homebrew cartridge,
 slot 2 with nothing in it, the SPI bus with power management, the firmware flash, the touch
-screen controller and the microphone, and the real-time clock. The behaviour is that of melonDS
-94f9bf5, its bugs included.
+screen controller and the microphone, the real-time clock, and the Wi-Fi unit with its
+built-in access point. The behaviour is that of melonDS 94f9bf5, its bugs included.
 
-The other devices are not in the loop yet. A run reads the
+The 3D engine is not in the loop yet, and nothing is drawn. A run reads the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
 [tools/refcore](../tools/refcore/README.md): every call between the CPUs, the loop and the
 devices. The core runs its own loop. Each call it makes must be the next record of the
-stream, and a call into a missing device is answered with what the reference did during it.
-Without a stream such a call stops the run with an error that names the device.
+stream, and a call into a missing engine is answered with what the reference did during it.
+Without a stream such a call stops the run with an error that names the engine.
 
 ### Build
 
@@ -85,7 +86,7 @@ each handler and CPU). Everything else is written by hand.
 
 `checked.blood` holds `CHECKED`. With `false` the core records no calls and reads no stream.
 `./unchecked.sh OUT` builds it that way from a copy of `core/`. That build stops at the
-first call into a missing device, so it is for reading the generated code, not for games.
+first call into a missing engine, so it is for reading the generated code, not for games.
 
 ```sh
 ./gen.py path/to/melonDS/src/ARM_InstrTable.h           # write them
@@ -98,7 +99,7 @@ first call into a missing device, so it is for reading the generated code, not f
 |---|---|
 | `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, and the registers and buffers of every device |
 | `Sys.derived` | Translation cache, TCM placement, ARM7 code times |
-| `Sys.host` | Hooks, write watches, trace switch and hashes, instruction counts, the stream, the audio output, the ROM, the save and firmware ranges to write and, in a console that draws, the picture block |
+| `Sys.host` | Hooks, write watches, trace switch and hashes, instruction counts, the stream, the audio output, the Wi-Fi frame queues, the ROM, the save and firmware ranges to write and, in a console that draws, the picture block |
 | `Cpu` (one per CPU) | Registers, banks, pipeline, fetch state and working copies of its lines |
 | `Arena` | One array `b` with every RAM and per-page table, and beside it the flat views of VRAM that the renderers read. Mapped by the host |
 
@@ -195,6 +196,7 @@ options.
 | `--churn SEED` | Add and remove hooks at every stop |
 | `--pause SEED` | Stop at random places and resume |
 | `--rederive N` | Rebuild all derived state after about one slice in `N` |
+| `--final-state FILE` | After the last frame, write the console as a savestate |
 
 ### The loop
 
@@ -222,6 +224,14 @@ it from there. The buffer holds 2047 frames, and a full one drops its oldest. Wi
 `sys.host.audio.on = false` there is no resampling and no output; registers, memory accesses,
 event times, mixed samples and savestate fields are the same.
 
+### Wi-Fi
+
+The unit's frames pass through `sys.host.wifi_link` (`wifi_link.blood`). A host sets
+`connected`, takes `sent` between runs and pushes what arrives. A console with `connected`
+false drops what its unit sends before it is copied, and receives only what its access point
+sends. A state load or a console reset empties the queues; a load whose POWCNT2 then switches
+the unit on or off puts that signal in `sent`.
+
 ### Execute hooks
 
 `run_cpu` returns true before the instruction at a hooked address runs, with the address in
@@ -248,15 +258,17 @@ write.
 | `nds follow` on the streams of `refcore cases` | DMA and timer cases match, call for call |
 | [tools/cart-vectors](../tools/cart-vectors/README.md) | The cartridge slot matches the reference's, call for call, with the save memory and the state |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
-| `blood test` | Direct boot of two ROMs, stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit, the cartridge slots and the chips on the serial ports in the console |
+| `blood test` | Direct boot of two ROMs, stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit, the cartridge slots and the chips on the serial ports in the console; the Wi-Fi unit's savestate load and host queues |
 | `blood test` in `observe/` | Requests, answers and queries, and that an observed run changes nothing, on a program the test makes |
 | [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
 | [tools/spi-rtc-vectors](../tools/spi-rtc-vectors/README.md) | The SPI bus, its chips, the microphone and the clock match the reference's |
+| [tools/wifi-vectors](../tools/wifi-vectors/README.md) | The Wi-Fi unit matches the reference's, call for call, with the frames it sends and its state |
 | `../../tools/io-vectors/gate.sh WORK REF` | [IPC, the divider and root, the keys and the I/O registers](../tools/io-vectors/README.md) match on constructed accesses |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/mainloop` | [Programs for the main loop](../tools/testroms/mainloop/README.md) match |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/vram` | [Programs for video memory](../tools/testroms/vram/README.md) match |
+| `../../tools/testroms/gpu2d/check.py --ref REFCORE --core ./nds` | [Programs for the 2D engines' state](../tools/testroms/gpu2d/README.md) match, call for call and section for section |
 | `./smc.py REF ./nds --random 400 [--hooks]` | Self-modifying programs match, with and without hooks |
 | `nds tlbtest SEED OPS` | The translation cache, one-step block transfers and fast jumps agree with the slow paths |
 | `nds putest SEED N` | The protection maps and page times after each change, one hash a line |
@@ -270,9 +282,11 @@ write.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- 3D, Wi-Fi and the 2D engines are not in the loop: a run stops at its first call into one
-  without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels are not
-  kept. Their state loads and saves.
+- 3D is not in the loop: a run stops at its first call into it without a stream. Its state
+  loads and saves.
+- Nothing is drawn. The 2D engines keep their registers, counters, window states and views of
+  VRAM, but compose no line, draw no sprite and output no screen.
+- No host here links two consoles over Wi-Fi or carries the network behind the access point.
 - Display capture writes VRAM from inside the 2D engine. With a stream the captured lines
   come from its `Capture` records; without one the first captured line stops the run.
 - The sound unit has no interpolation, no 10-bit output and no output rate but 48000 Hz (see

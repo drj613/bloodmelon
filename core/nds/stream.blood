@@ -50,6 +50,7 @@ pub const K_GX_CHECK_IRQ: u32 = 29
 pub const K_GX_CHECK_DMA: u32 = 30
 pub const K_GX_VBLANK: u32 = 31
 pub const K_GX_ENABLE: u32 = 32
+pub const K_GX_XPOS: u32 = 33
 pub const K_START_FRAME: u32 = 34
 pub const K_BLANK_FRAME: u32 = 35
 pub const K_RESTART_3D: u32 = 36
@@ -114,7 +115,7 @@ pub const TAG_OUTPUT: u32 = 27
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
     | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
     | (1u32 << TAG_IPC) | (1u32 << TAG_MATH) | (1u32 << TAG_KEYS) | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
-    | (1u32 << TAG_VRAM) | (1u32 << TAG_SPI) | (1u32 << TAG_RTC)
+    | (1u32 << TAG_VRAM) | (1u32 << TAG_SPI) | (1u32 << TAG_RTC) | (1u32 << TAG_WIFI) | (1u32 << TAG_GPU2D)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -130,7 +131,6 @@ pub const RECORD: u64 = 40
 /// the core can stop, one CPU turn, DMA turn or scheduler pass, far fewer are made.
 pub const LOW_RECORDS: u64 = 0x8000
 pub const BUFFER_RECORDS: u64 = 0x2_0000
-const DISPCNT_WORD: u32 = 0x0400_0000 >> 2
 const MAX_DEPTH: u64 = 32
 
 pub const STREAM_ENDED: u32 = 1
@@ -422,9 +422,6 @@ pub fn record_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32)
 
 @inline(never)
 pub fn record_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
-    // The LCD watches engine A's DISPCNT, a register of the 2D engine. This stands in until
-    // the 2D engine's write calls lcd_sees_write: remove it then, or the LCD is told twice.
-    if num == ARM9 && addr >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, width, aligned(width, addr), val) }
     let word: u32 = aligned(width, addr)
     let tag: u32 = address_tag(num, word)
     let _: u32 = open_call(mut sys, K_WRITE, tag, addr, width, num, val, 0u32)
@@ -513,6 +510,16 @@ pub fn record_restart_3d(mut sys: Sys) { note(mut sys, K_RESTART_3D, TAG_LCD, 0u
 @inline(never)
 pub fn record_lcd_power(mut sys: Sys, val: u32) { enter_call(mut sys, K_LCD_POWER, TAG_LCD, val, 0u32) }
 
+/// Engine A's BG0HOFS reaching the rasteriser.
+@inline(never)
+pub fn record_render_xpos(mut sys: Sys, val: u32, mask: u32) { note(mut sys, K_GX_XPOS, TAG_RASTER, val, mask, 0u32, 0u32) }
+
+/// A look at `view` and whether it changed it.
+@inline(never)
+pub fn record_vram_flat(mut sys: Sys, view: u32, changed: bool) {
+    note(mut sys, K_VRAM_FLAT, TAG_VIEWS, view, 0u32, 0u32, if changed { 1u32 } else { 0u32 })
+}
+
 @inline(never)
 pub fn record_map_wram(mut sys: Sys, val: u32) { note(mut sys, K_MAP_WRAM, TAG_MEMCTL, val, 0u32, 0u32, 0u32) }
 
@@ -573,6 +580,10 @@ pub fn record_ram_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32)
 
 @inline(never)
 pub fn record_spu_power(mut sys: Sys, val: u32) { note(mut sys, K_SPU_POWER, TAG_SPU, val, 0u32, 0u32, 0u32) }
+
+/// `close_call` ends it: the unit's calls are inside.
+@inline(never)
+pub fn record_wifi_power(mut sys: Sys, val: u32) { enter_call(mut sys, K_WIFI_POWER, TAG_WIFI, val, 0u32) }
 
 @inline(never)
 pub fn record_sample(mut sys: Sys, left: i16, right: i16) {
@@ -705,7 +716,6 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
 /// What a call between other parts does to the state the core reads.
 fn environment(mut sys: Sys, r: Rec) {
     match r.kind {
-        K_WRITE => if r.c == ARM9 && r.a >> 2u32 == DISPCNT_WORD { lcd_sees_write(mut sys, r.b, aligned(r.b, r.a), r.d) },
         // the main loop makes this record itself; without it, the time the passes reached
         // must still be the frame's
         K_FRAME => if sys.host.stream.harness && sys.guest.events.now != (r.c.to_u64() | (r.d.to_u64() << 32u64)) {
@@ -728,8 +738,10 @@ pub fn passed_over(r: Rec, parts: u32, draws: bool) -> bool {
     let here: u32 = match r.kind {
         // the command FIFO asks the geometry engine for a command's cycles
         K_GX_COMMAND | K_GX_FINISH_WORK => (parts >> TAG_GX) | (parts >> TAG_GEOMETRY),
-        // a renderer asks whether its view changed
-        K_VRAM_FLAT => (parts >> TAG_VIEWS) | (parts >> view_user(r.a)),
+        // a renderer asks whether its view changed; the 2D engines ask for theirs whether
+        // or not anything draws
+        K_VRAM_FLAT => (parts >> view_user(r.a))
+            | (if r.a < VIEW_TEXTURE { parts >> TAG_GPU2D } else { parts >> TAG_VIEWS }),
         _ => parts >> r.to,
     }
     let of_a_picture: bool = r.kind >= K_SCANLINE_FINAL_PASS && r.kind <= K_OUTPUT_LINE
@@ -786,6 +798,7 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_RESTART_3D => restart_3d(mut sys),
         K_LCD_POWER => lcd_power(mut sys, mut ar, r.a),
         K_SPU_POWER => spu_power(mut sys, r.a),
+        K_WIFI_POWER => wifi_power(mut sys, r.a),
         // before a sleep pass the main loop moves the timers along, and no record says so
         K_PASS => if r.b == 0u32 {
             run_system(mut sys, mut ar, r.c.to_u64() | (r.d.to_u64() << 32u64))
@@ -860,11 +873,6 @@ fn ram_peek(sys: Sys, ar: Arena, num: u32, addr: u32, size: u32) -> Option<u32> 
 
 // The unwritten parts the main loop and the written parts call.
 
-/// An event of a part that is not written is due.
-pub fn fire_unwritten(mut sys: Sys, mut ar: Arena, tag: u32, id: u32, func: u32, param: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_FIRE, tag, id, func, param, 0u32, 0u32)
-}
-
 /// `GPU3D::CheckFIFODMA`: starts the geometry FIFO's channels when its FIFO has room.
 pub fn gx_check_dma(mut sys: Sys, mut ar: Arena) {
     let _: u32 = answered(mut sys, mut ar, K_GX_CHECK_DMA, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
@@ -888,10 +896,6 @@ pub fn gx_cycles(mut sys: Sys, mut ar: Arena) -> u32 {
 
 pub fn gx_check_irq(mut sys: Sys, mut ar: Arena) {
     let _: u32 = answered(mut sys, mut ar, K_GX_CHECK_IRQ, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
-}
-
-pub fn wifi_power(mut sys: Sys, mut ar: Arena, val: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_WIFI_POWER, TAG_WIFI, val, 0u32, 0u32, 0u32, 0u32)
 }
 
 pub fn gx_enable(mut sys: Sys, mut ar: Arena, geometry: u32, rendering: u32) {
@@ -961,9 +965,12 @@ test "a picture record is passed over when its part is not in the core or its fr
     // a frame that is not drawn has no pixels, and still has what the next frame reads
     assert passed_over(line, raster, false)
     assert !passed_over(frame, raster, false)
-    // a view is asked for by its renderer
-    assert !passed_over(Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_TEXTURE }, raster, true)
-    assert passed_over(Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_BOBJ }, raster, true)
+    // a view is asked for by its renderer, and the 2D engines' are asked for by the
+    // engines too, which the core has
+    let texture: Rec = Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_TEXTURE }
+    assert passed_over(texture, WRITTEN, true)
+    assert !passed_over(texture, raster, true)
+    assert !passed_over(Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_BOBJ }, WRITTEN, true)
     // a command's cycles are the command FIFO's input
     assert !passed_over(Rec { kind: K_GX_COMMAND, to: TAG_GEOMETRY }, WRITTEN | (1u32 << TAG_GX), true)
 }
