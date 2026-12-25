@@ -116,10 +116,10 @@ public:
         case F_WRAMCNT: MapSharedWRAM(val); return true;
         case F_EXMEMCNT:
         {
-            u16 old = ExMemCnt[0];
+            u32 old = Look(c).v[F_EXMEMCNT];
             ExMemCnt[0] = val & 0xFFFF;
             ExMemCnt[1] = val >> 16;
-            if ((old ^ ExMemCnt[0]) & 0xFF) SetGBASlotTimings();
+            if ((old ^ val) & 0x00FF00FF) SetGBASlotTimings();
             return true;
         }
         case F_WIFIWAITCNT: WifiWaitCnt = val; UpdateWifiTimings(); return true;
