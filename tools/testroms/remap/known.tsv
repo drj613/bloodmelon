@@ -1,0 +1,3 @@
+# name	start of the first difference the core reports
+abort_load	cpu: diverged near record 35 (frame 0): value written: log
+gba_waits_arm7	cpu: diverged near record 43 (frame 0): CPU timestamp at an access: log 654, core 646

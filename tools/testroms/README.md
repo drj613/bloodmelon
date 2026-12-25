@@ -3,6 +3,8 @@
 Runs NDS hardware test ROMs on an emulator and compares the results with those of melonDS. A
 melonDS port should produce the same list.
 
+[remap](remap/README.md) is a separate test: programs that change the memory map while they run.
+
 ## Run
 
 ```sh
