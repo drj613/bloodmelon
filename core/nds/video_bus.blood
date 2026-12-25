@@ -24,6 +24,12 @@ pub fn video_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32,
     }
 }
 
+/// Whether video memory at `addr` keeps what CPU `num` writes there.
+pub fn video_mapped(sys: Sys, num: u32, addr: u32) -> bool {
+    if num == ARM9 { return vram_keeps9(sys.guest.vram, sys.guest.io9.powcnt1, addr) }
+    (addr >> 24u32) == 6u32 && vram_keeps7(sys.guest.vram, addr)
+}
+
 /// VRAMCNT of bank `bank`, 0 to 8 for A to I. The ARM9's I/O registers find the bank.
 pub fn vram_cnt_read(sys: Sys, bank: u32) -> u32 { sys.guest.vram.cnt[bank.to_u64()].to_u32() }
 

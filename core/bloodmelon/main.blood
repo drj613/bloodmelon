@@ -1,0 +1,257 @@
+/// `bloodmelon`: one request in, one answer out. Every answer is JSON on stdout; a failure
+/// is `{"ok":false,"error":{code,message,next}}`, with what a run observed before it, and exit
+/// status 1.
+namespace bloodmelon;
+
+shareable extern service Os {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service Addr {
+    @c_symbol("core_bloodmelon") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service Call {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+/// The console's arena is too large for a stack, so it is mapped and passed in here by address.
+@c_fn("core_bloodmelon")
+fn core_bloodmelon(mut ar: nds.Arena) -> u32 {
+    provide { std.sys.Host } {
+        command(mut ar).to_u32()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, Os, Addr, Call } {
+            // `nds.Sys` is 4 MiB and building one passes the default 8 MiB stack
+            std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
+            start()
+        }
+    }
+}
+
+fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
+    // private anonymous memory, zeroed, read and write
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<nds.Arena>(), 3i32, 34i32, -1i32, 0i64)
+    if at <= 0i64 { return report(observe.failure("no_memory", "cannot map the console's memory", "free memory and try again")) }
+    Call.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
+}
+
+/// Most bytes of a request read from stdin.
+const REQUEST_LIMIT: u64 = 0x100_0000
+
+const USAGE: str = "bloodmelon run [--stream FILE] REQUEST | query REQUEST | compare REQUEST | help"
+
+fn report(f: observe.Fail) -> u8 needs { std.sys.Stdio } {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", false)
+    observe.write_error(mut w, f)
+    w.end_object()
+    let out: str = w.finish()
+    try { std.sys.Stdio.write_out("$out\n")? } catch {
+        _ => return 1u8,
+    }
+    1u8
+}
+
+fn command(mut ar: nds.Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        dispatch(mut ar)?
+    } catch {
+        observe.Fail { code, message, next } => report(observe.Fail { code, message, next }),
+        std.sys.IoError { path, kind } => report(observe.failure("io", "$path: $kind", "check the path and its permissions")),
+    }
+}
+
+fn usage(message: str) -> observe.Fail {
+    observe.failure("usage", message, "run: $USAGE")
+}
+
+/// The arguments after the command: the request's text, and `--stream FILE` for `run`.
+struct Arguments {
+    request: str,
+    stream: str,
+}
+
+fn arguments(args: [str]) -> Arguments needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError } {
+    let text: str = ""
+    let seen: bool = false
+    let stream: str = ""
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--stream" && args[0u64] == "run" {
+            if i + 1u64 >= args.len() { fail usage("--stream names no file") }
+            stream = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if std.text.starts_with(a, "--") { fail usage("${args[0u64]} has no option $a") }
+        if seen { fail usage("more than one request: quote it as one argument") }
+        text = a
+        seen = true
+        i += 1u64
+    }
+    if !seen { fail usage("${args[0u64]} needs a request") }
+    if text == "-" {
+        let bytes: std.bytes.Bytes = std.sys.Stdio.read_all_bytes(REQUEST_LIMIT)?
+        text = utf8("the request", bytes.view_of())?
+    } else if std.text.starts_with(text, "@") {
+        let bytes: Vec<u8> = read_file("the request file", std.text.strip_prefix(text, "@") ?? "")?
+        text = utf8("the request", bytes.view_of())?
+    }
+    Arguments { request: move text, stream: move stream }
+}
+
+fn utf8(what: str, bytes: [u8]) -> str fails { observe.Fail } {
+    try { std.text.from_utf8_slice(bytes)? } catch {
+        std.Malformed { .. } => fail observe.failure("bad_json", "$what is not UTF-8 text", "give one JSON object"),
+    }
+}
+
+fn json(what: str, text: str) -> std.json.Value fails { observe.Fail } {
+    try { std.json.decode<std.json.Value>(text)? } catch {
+        e => fail observe.failure("bad_json", "$what is not JSON: ${std.json.Bad.format_in(e, std.bytes.of_str(text))}", "give one JSON object"),
+    }
+}
+
+fn read_file(what: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { observe.Fail } {
+    try { std.sys.Fs.read(path.clone())? } catch {
+        std.sys.IoError { path: _, kind } => fail observe.failure("no_file", "$what: cannot read $path: $kind", "check the path"),
+    }
+}
+
+/// The exit status, for a request that was understood.
+fn dispatch(mut ar: nds.Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() == 0u64 { fail usage("no command") }
+    let name: str = args[0u64].clone()
+    if name == "help" {
+        if args.len() != 1u64 { fail usage("help takes no argument") }
+        print(help())?
+        return 0u8
+    }
+    let names: [str; 4] = ["run", "query", "compare", "help"]
+    if name != "run" && name != "query" && name != "compare" {
+        let near: str = observe.closest(name, names[0u64..4u64])
+        let next: str = if near != "" { "did you mean $near?" } else { "run: $USAGE" }
+        fail observe.failure("usage", "$name is not a command", next)
+    }
+    let a: Arguments = arguments(args.view_of())?
+    let request: std.json.Value = json("the request", a.request)?
+    if name == "run" {
+        return run_request(observe.parse_request(request)?, a.stream, mut ar)?
+    }
+    if name == "query" {
+        let q: observe.Query = observe.parse_query(request)?
+        let kept: std.json.Value = kept_run(q.run)?
+        let w: std.json.Writer = std.json.Writer.new()
+        observe.write_query(mut w, q, kept)?
+        print(w.finish())?
+    } else {
+        let c: observe.Comparison = observe.parse_comparison(request)?
+        let first: std.json.Value = kept_run(c.a)?
+        let second: std.json.Value = kept_run(c.b)?
+        let w: std.json.Writer = std.json.Writer.new()
+        observe.write_comparison(mut w, c, first, second)?
+        print(w.finish())?
+    }
+    0u8
+}
+
+fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+fn kept_run(path: str) -> std.json.Value needs { std.sys.Fs } fails { observe.Fail } {
+    let bytes: Vec<u8> = read_file("the kept run", path)?
+    json(path, utf8(path, bytes.view_of())?)?
+}
+
+const HEX: str = "0123456789abcdef"
+
+fn digest(data: [u8]) -> str {
+    let v: u64 = nds.xxh64(data)
+    let out: str = ""
+    for i in 0u64..16u64 { out.push_byte(HEX.byte((v >> (60u64 - i * 4u64)) & 0xFu64)) }
+    out
+}
+
+const STATE_LIMIT: u64 = 0x1000_0000
+
+/// A savestate's bytes, gzipped or not.
+fn unpack(path: str, move raw: Vec<u8>) -> Vec<u8> fails { observe.Fail } {
+    if raw.len() < 2u64 || raw[0u64] != 0x1Fu8 || raw[1u64] != 0x8Bu8 { return raw }
+    try { std.compress.gzip.decompress(raw, STATE_LIMIT)? } catch {
+        e => fail observe.failure("bad_state", "state: cannot decompress $path: $e", "name a savestate, gzipped or not"),
+    }
+}
+
+fn map_file(what: str, path: str) -> std.ReadMap needs { std.sys.Fs } fails { observe.Fail } {
+    if path == "" { return std.ReadMap.empty() }
+    try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { path: _, kind } => fail observe.failure("no_file", "$what: cannot read $path: $kind", "check the path"),
+    }
+}
+
+fn unmap(move m: std.ReadMap) {
+    try { std.ReadMap.close(move m)? } catch {
+        _ => {},
+    }
+}
+
+/// `keep` may name a new file or an earlier kept run, so that a slip cannot replace a
+/// savestate or a ROM.
+fn check_keep(path: str) needs { std.sys.Fs } fails { observe.Fail, std.sys.IoError } {
+    if path == "" || !std.sys.Fs.exists(path)? { return }
+    let there: std.ReadMap = map_file("keep", path)?
+    let ours: bool = observe.is_kept_run(there.view_of())
+    unmap(move there)
+    if !ours { fail observe.failure("bad_request", "keep: $path exists and is not a kept run", "name a new file") }
+}
+
+fn run_request(q: observe.Request, stream: str, mut ar: nds.Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError } {
+    check_keep(q.keep)?
+    let bios9: Vec<u8> = read_file("bios", "${q.bios}/bios9.bin")?
+    let bios7: Vec<u8> = read_file("bios", "${q.bios}/bios7.bin")?
+    let rom: std.ReadMap = map_file("rom", q.rom)?
+    defer unmap(move rom)
+    let save: Vec<u8> = if q.save == "" { Vec.new() } else { read_file("save", q.save)? }
+    let packed: Vec<u8> = read_file("state", q.state)?
+    let program: Vec<u8> = read_file("this program", "/proc/self/exe")?
+    let id: observe.Identity = observe.Identity {
+        build: digest(program.view_of()),
+        bios: "${digest(bios9.view_of())}-${digest(bios7.view_of())}",
+        rom: if q.rom == "" { "" } else { digest(rom.view_of()) },
+        save: if q.save == "" { "" } else { digest(save.view_of()) },
+        state: digest(packed.view_of()),
+        stream: stream.clone(),
+    }
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let sys: nds.Sys = nds.Sys.new()
+    let state: Vec<u8> = unpack(q.state, move packed)?
+    observe.load_console(bios9.view_of(), bios7.view_of(), rom.view_of(), save.view_of(), move state, mut c9, mut c7, mut sys, mut ar)?
+    let feed: nds.Feed = nds.Feed { path: "" }
+    if stream != "" {
+        let Option.Some(opened) = nds.open_stream(stream, mut sys)? else {
+            fail observe.failure("bad_stream", "$stream is not a recording of tools/refcore", "name one, or leave --stream out")
+        }
+        feed = opened
+    }
+    let results: observe.Results = observe.run(q, mut feed, mut c9, mut c7, mut sys, mut ar)
+    if q.keep != "" {
+        let w: std.json.Writer = std.json.Writer.new()
+        observe.write_answer(mut w, id, q, results, observe.EVERY, true)
+        let text: str = w.finish()
+        std.sys.Fs.write_atomic(q.keep.clone(), std.bytes.of_str(text))?
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    observe.write_answer(mut w, id, q, results, observe.ANSWER, q.keep != "")
+    print(w.finish())?
+    if results.failed is .Some(_) { 1u8 } else { 0u8 }
+}

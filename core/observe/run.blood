@@ -1,0 +1,338 @@
+/// Runs a checked request from a loaded console: pokes and inputs before each frame, hits
+/// and writes during it, samples after it.
+namespace observe;
+
+/// Loads the files of a request into a new console. It starts as the one of tools/refcore
+/// does: a savestate holds no firmware image, so the console gets the generated one.
+pub fn load_console(bios9: [u8], bios7: [u8], rom: [u8], save: [u8], move state: Vec<u8>, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) fails { Fail } {
+    if bios9.len() != nds.BIOS9_LEN { fail failure("bad_file", "bios9.bin is ${bios9.len()} bytes, not ${nds.BIOS9_LEN}", "name the directory with the ARM9's BIOS") }
+    if bios7.len() != nds.BIOS7_LEN { fail failure("bad_file", "bios7.bin is ${bios7.len()} bytes, not ${nds.BIOS7_LEN}", "name the directory with the ARM7's BIOS") }
+    std.slice.copy_bytes(mut ar.b[nds.BIOS9..nds.BIOS9 + nds.BIOS9_LEN], bios9)
+    std.slice.copy_bytes(mut ar.b[nds.BIOS7..nds.BIOS7 + nds.BIOS7_LEN], bios7)
+    nds.start_as_recorder(mut sys, mut ar)
+    // the cartridge goes in before the state, as in a new console that loads it
+    if rom.len() != 0u64 {
+        if nds.cart_insert(mut sys, mut ar, rom, save) is .Some(e) {
+            fail failure("bad_file", "the ROM: ${nds.cart_error_text(e)}", "name the game's own ROM and save")
+        }
+    }
+    if nds.load_state(move state, mut c9, mut c7, mut sys, mut ar) is .Some(e) {
+        fail failure("bad_state", "the savestate: ${nds.load_error_text(e)}", "name a savestate of the same ROM")
+    }
+}
+
+/// The keys and pen the request asks for on frame `frame`.
+@derive(Copy, Eq)
+struct Pad {
+    /// As `KEYINPUT` with X and Y in bits 10 and 11: 0 for a pressed key.
+    keys: u32,
+    touch: bool,
+    x: u32,
+    y: u32,
+}
+
+const NO_PAD: Pad = Pad { keys: 0xFFFu32, touch: false, x: 0u32, y: 0u32 }
+
+fn wanted(q: Request, frame: u32) -> Pad {
+    let pad: Pad = NO_PAD
+    for i in 0..q.inputs.len() {
+        let s: Input = q.inputs[i]
+        if frame < s.at || frame - s.at >= s.len { continue }
+        pad.keys &= ~s.keys
+        if s.touch {
+            pad.touch = true
+            pad.x = s.x.to_u32()
+            pad.y = s.y.to_u32()
+        }
+    }
+    pad
+}
+
+/// The keys and pen the recording holds for the frame about to run.
+fn recorded(sys: nds.Sys, before: Pad) -> Pad {
+    let pad: Pad = before
+    let at: u64 = sys.host.stream.pos
+    while at + nds.RECORD <= sys.host.stream.buf.len() {
+        let r: nds.Rec = nds.record_at(sys.host.stream.buf.view_of(), at)
+        if r.depth == 0u32 {
+            if r.from != nds.TAG_HOST || r.kind == nds.K_FRAME { break }
+            if r.kind == nds.K_KEYS { pad.keys = r.a & 0xFFFu32 }
+            if r.kind == nds.K_TOUCH {
+                pad.touch = r.c != 0u32 && r.b != 0xFFFu32
+                pad.x = if pad.touch { r.a } else { 0u32 }
+                pad.y = if pad.touch { r.b } else { 0u32 }
+            }
+        }
+        at += nds.RECORD
+    }
+    pad
+}
+
+fn pad_text(p: Pad) -> str {
+    let names: [str; 12] = ["A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y"]
+    let held: str = ""
+    for i in 0u32..12u32 {
+        if (p.keys & (1u32 << i)) != 0u32 { continue }
+        let between: str = if held == "" { "" } else { "+" }
+        held = "$held$between${names[i.to_u64()]}"
+    }
+    if p.touch {
+        let between: str = if held == "" { "" } else { " and " }
+        held = "${held}${between}a touch at ${p.x},${p.y}"
+    }
+    if held == "" { "nothing" } else { held }
+}
+
+/// The host's part of a frame without a recording: the keys and the pen, as `NDS::SetKeyMask`
+/// and `TSC::SetTouchCoords` set them.
+fn hold(p: Pad, mut sys: nds.Sys, mut ar: nds.Arena) {
+    nds.set_key_mask(mut sys, mut ar, p.keys)
+    if p.touch {
+        sys.guest.keys.input &= ~0x0040_0000u32
+        sys.guest.spi.touch.x = (p.x << 4u32).to_u16()
+        sys.guest.spi.touch.y = (p.y << 4u32).to_u16()
+    } else {
+        sys.guest.keys.input |= 0x0040_0000u32
+        sys.guest.spi.touch.x = 0u16
+        sys.guest.spi.touch.y = 0xFFFu16
+    }
+}
+
+fn pokes(q: Request, frame: u32, mut sys: nds.Sys, mut ar: nds.Arena) fails { Fail } {
+    for i in 0..q.pokes.len() {
+        let at: u32 = q.pokes[i].at
+        if !(at == frame || (q.pokes[i].hold && at < frame)) { continue }
+        let num: u32 = q.pokes[i].addr.num
+        let where: str = "pokes[$i] on frame $frame"
+        let addr: u32 = match evaluate(q.pokes[i].addr.expr, env(num), sys, ar) {
+            .Value { v } => v,
+            .Failed { fault } => fail failure("poke_failed", "$where: ${describe(q.pokes[i].addr.expr, fault)}", "poke an address that holds memory on that frame"),
+        }
+        let Option.Some(ty) = q.pokes[i].addr.expr.ty else { continue }
+        let value: u32 = q.pokes[i].value
+        if q.pokes[i].op != PokeOp.Set {
+            let Option.Some(old) = peek_word(sys, ar, num, addr, ty.size) else {
+                fail failure("poke_failed", "$where: nothing to change at that address", "poke RAM or video memory")
+            }
+            value = if q.pokes[i].op == PokeOp.Or { old | value } else { old & ~value }
+        }
+        if !poke(mut sys, mut ar, num, addr, ty.size, value) {
+            fail failure("poke_failed", "$where: the address does not hold memory that can be written", "poke RAM or video memory, not a register, BIOS or empty space")
+        }
+    }
+}
+
+fn clock_of(c: nds.Cpu) -> u64 {
+    if c.num == nds.ARM9 { c.ts >> 1u64 } else { c.ts }
+}
+
+fn hit(q: Request, frame: u32, c: nds.Cpu, pc: u32, ran: bool, sys: nds.Sys, ar: nds.Arena, mut out: Results) {
+    let at: Env = env(c.num)
+    let size: u32 = if (c.cpsr & nds.FLAG_T) != 0u32 { 2u32 } else { 4u32 }
+    for i in 0u64..16u64 { at.r[i] = c.r[i] }
+    // stopped before the instruction: r15 is one fetch ahead of it
+    at.r[15u64] = pc.wrapping_add(size << 1u32)
+    at.pc = pc
+    for i in 0..q.breaks.len() {
+        if q.breaks[i].num != c.num || q.breaks[i].pc != pc { continue }
+        out.breaks[i].reached += 1u64
+        if q.breaks[i].when is .Some(w) {
+            let met: Option<bool> = holds(w, at, sys, ar)
+            if met is .None { out.breaks[i].null_when.note(w, at, sys, ar); continue }
+            if !(met ?? false) { out.breaks[i].skipped += 1u64; continue }
+        }
+        if q.breaks[i].opcode is .Some(op) {
+            let here: u32 = if size == 2u32 { c.next0 & 0xFFFFu32 } else { c.next0 }
+            if here != op { out.breaks[i].wrong_opcode += 1u64; continue }
+        }
+        out.breaks[i].hits += 1u64
+        let stored: u64 = out.breaks[i].rows.len()
+        if !out.room(q, frame, stored) { continue }
+        let text: u64 = out.breaks[i].pool.len()
+        for k in 0..q.breaks[i].capture.len() {
+            let v: Val = sample(q.breaks[i].capture[k].expr, at, sys, ar, mut out.breaks[i].pool)
+            out.breaks[i].values.push(v)
+        }
+        out.breaks[i].rows.push(Hit { frame, clock: clock_of(c), ran, cpsr: c.cpsr, r: at.r })
+        out.bytes += 96u64 + 24u64 * q.breaks[i].capture.len() + (out.breaks[i].pool.len() - text)
+    }
+}
+
+/// Moves the writes the core recorded into the results.
+fn take_writes(q: Request, frame: u32, observed: bool, mut sys: nds.Sys, mut out: Results) {
+    for i in 0..sys.host.watches.hits.len() {
+        if !observed { break }
+        let h: nds.WriteHit = sys.host.watches.hits[i]
+        let n: u64 = h.watch.to_u64()
+        out.watches[n].writes += 1u64
+        let known: bool = false
+        for k in 0..out.watches[n].writers.len() {
+            if out.watches[n].writers[k].writer == h.writer && out.watches[n].writers[k].pc == h.pc {
+                out.watches[n].writers[k].count += 1u64
+                known = true
+                break
+            }
+        }
+        if !known {
+            out.watches[n].writers.push(Writer { writer: h.writer, pc: h.pc, count: 1u64 })
+            out.bytes += 16u64
+        }
+        let stored: u64 = out.watches[n].rows.len()
+        if out.room(q, frame, stored) {
+            out.watches[n].rows.push(WriteRow { frame, write: h })
+            out.bytes += 64u64
+        }
+    }
+    sys.host.watches.hits.clear()
+}
+
+fn stopped_by(sys: nds.Sys, why: u32, frame: u32) -> Fail {
+    let at: str = "frame $frame"
+    if why >= nds.ERROR_UNWRITTEN {
+        let part: str = nds.part_name(why - nds.ERROR_UNWRITTEN)
+        return failure("device_missing", "$at: a call to $part, which is not written", "give --stream with a recording of this savestate, made by tools/refcore")
+    }
+    if why == nds.ERROR_STREAM { return left(sys, frame) }
+    if why == nds.ERROR_NO_CART { return failure("no_rom", "$at: the savestate was made with a cartridge", "name its ROM in rom") }
+    if why == nds.ERROR_GBA_MODE { return failure("unsupported", "$at: the program asked for GBA mode, which is not supported", "run from a savestate before it") }
+    failure("crashed", "$at: the ARM9 took an exception whose vector it may not execute", "run fewer frames, or check what the pokes changed")
+}
+
+fn left(sys: nds.Sys, frame: u32) -> Fail {
+    if sys.host.stream.eof && sys.host.stream.pos + nds.RECORD > sys.host.stream.buf.len() {
+        return failure("recording_ended", "the recording ends at frame $frame", "ask for $frame frames or fewer")
+    }
+    failure("left_recording", "frame $frame: ${nds.stream_failure(sys.host.stream)}",
+        "the run parted from the recording: a poke that changes what the game does can do that; drop it or run fewer frames")
+}
+
+/// Reads what is asked at the load, checks `expect`, and sets the watches and breaks.
+pub fn prepare(q: Request, mut sys: nds.Sys, mut ar: nds.Arena, mut out: Results) fails { Fail } {
+    // first, so that a failure below still answers with these
+    for i in 0..q.at_load.len() {
+        out.bytes += out.at_load[i].sample(0u32, q.at_load[i].value, sys, ar)
+    }
+    for i in 0..q.watches.len() {
+        let num: u32 = q.watches[i].num
+        let name: str = q.watches[i].name.clone()
+        let addr: u32 = match evaluate(q.watches[i].addr, env(num), sys, ar) {
+            .Value { v } => v,
+            .Failed { fault } => fail failure("watch_failed", "watch $name: ${describe(q.watches[i].addr, fault)}", "watch an address that is there when the state loads"),
+        }
+        if reads(q.watches[i].addr) && addr < NULL_LIMIT {
+            fail failure("watch_failed", "watch $name: ${q.watches[i].addr.text} is a null pointer at the load", "watch an address that is there when the state loads")
+        }
+        if !nds.add_watch(mut sys, num, i.to_u32(), addr, q.watches[i].len) {
+            fail failure("watch_failed", "watch $name: its bytes reach empty space or a BIOS", "watch memory or registers")
+        }
+    }
+    for i in 0..q.breaks.len() {
+        let n: u64 = q.breaks[i].num.to_u64()
+        let _: bool = nds.add_hook(mut sys.host.hooks[n], q.breaks[i].pc)
+        out.breaks[i].opcode_at_load = peek_word(sys, ar, q.breaks[i].num, q.breaks[i].pc, 4u32)
+    }
+    for i in 0..q.expect.len() {
+        let met: Option<bool> = holds(q.expect[i], env(nds.ARM9), sys, ar)
+        if met ?? false { continue }
+        let found: str = if met is .None { "has a null side (${null_side(q.expect[i], env(nds.ARM9), sys, ar)})" } else { "is false" }
+        let asked: str = "${q.expect[i].left.expr.text} ${op_word(q.expect[i].op)} ${q.expect[i].right.expr.text}"
+        fail failure("expect_failed", "expect[$i]: $asked $found when the state loads", "check the state and the condition; at_load shows values")
+    }
+}
+
+/// Samples the traces and walks after frame `frame`.
+fn take_samples(q: Request, frame: u32, sys: nds.Sys, ar: nds.Arena, mut out: Results) {
+    out.clocks.push(sys.guest.events.now)
+    out.lag.push(if sys.guest.keys.lag_frame { 1u8 } else { 0u8 })
+    out.bytes += 9u64
+    for i in 0..q.trace.len() { out.bytes += out.trace[i].sample(frame, q.trace[i].value, sys, ar) }
+    for i in 0..q.walks.len() { out.bytes += out.walks[i].sample(frame, q.walks[i], sys, ar) }
+}
+
+// A frame is `begin_frame`, then `take_stop` for each stop of the console until it says the
+// frame is over, then `end_frame`.
+
+/// The pokes due, and what the host holds or a recording says it held.
+pub fn begin_frame(q: Request, frame: u32, mut feed: nds.Feed, mut sys: nds.Sys, mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    pokes(q, frame, mut sys, mut ar)?
+    let pad: Pad = wanted(q, frame)
+    sys.host.stream.frame = feed.first_frame + frame.to_u64()
+    if sys.host.stream.on {
+        nds.refill(mut feed, mut sys)?
+        let has: Pad = recorded(sys, NO_PAD)
+        if has != pad {
+            fail failure("input_differs_from_recording", "frame $frame: the inputs ask ${pad_text(pad)}, the recording holds ${pad_text(has)}",
+                "ask for the input the recording holds; it cannot answer for another")
+        }
+        nds.follow_host(mut sys, mut ar)
+    } else {
+        hold(pad, mut sys, mut ar)
+    }
+}
+
+/// Takes what `nds.run` stopped for. True when the frame is over.
+pub fn take_stop(q: Request, frame: u32, stop: nds.Stopped, mut feed: nds.Feed, c9: nds.Cpu, c7: nds.Cpu, mut sys: nds.Sys, ar: nds.Arena, mut out: Results) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    let observed: bool = frame >= q.from
+    take_writes(q, frame, observed, mut sys, mut out)
+    match stop {
+        .Frame { lines: _ } => {
+            if nds.recording(sys) { nds.record_frame(mut sys, feed.first_frame + frame.to_u64()) }
+        }
+        .Hook { num, pc, ran } => {
+            if observed {
+                if num == nds.ARM9 { hit(q, frame, c9, pc, ran, sys, ar, mut out) } else { hit(q, frame, c7, pc, ran, sys, ar, mut out) }
+            }
+            return false
+        }
+        .Paused => {
+            if sys.host.stream.on { nds.refill(mut feed, mut sys)? }
+            return false
+        }
+        .Target => {}
+        .Error { why } => fail stopped_by(sys, why, frame),
+    }
+    if sys.host.stream.fail != 0u32 { fail left(sys, frame) }
+    true
+}
+
+/// What is asked after a frame. False when the run stops here.
+pub fn end_frame(q: Request, frame: u32, sys: nds.Sys, ar: nds.Arena, mut out: Results) -> bool {
+    out.frames = frame + 1u32
+    if frame >= q.from { take_samples(q, frame, sys, ar, mut out) }
+    if q.until is .Some(u) {
+        let met: Option<bool> = holds(u, env(nds.ARM9), sys, ar)
+        if met is .None { out.null_until.note(u, env(nds.ARM9), sys, ar) }
+        if met ?? false { out.stopped = STOP_UNTIL; return false }
+    }
+    if out.lost_in is .Some(_) || (out.bytes >= MAX_BYTES && frame + 1u32 < q.frames) { out.stopped = STOP_MEMORY; return false }
+    true
+}
+
+/// Ends the run with a failure; what was observed until then is kept.
+pub fn Results.fail_with(mut out: Results, f: Fail) {
+    out.stopped = STOP_ERROR
+    out.failed = Option.Some(failure(f.code, f.message, f.next))
+}
+
+/// Runs the request's frames on a console that `load_console` filled. `feed` is read while
+/// `sys.host.stream.on` says a recording answers for the devices that are not written.
+pub fn run(q: Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) -> Results needs { std.sys.Fs, std.sys.Stdio } {
+    let out: Results = Results.new(q)
+    try { run_frames(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut out)? } catch {
+        Fail { code, message, next } => out.fail_with(Fail { code, message, next }),
+        std.sys.IoError { path, kind } => out.fail_with(failure("io", "$path: $kind", "check the path and its permissions")),
+    }
+    out
+}
+
+fn run_frames(q: Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut out: Results) needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    prepare(q, mut sys, mut ar, mut out)?
+    for frame in 0u32..q.frames {
+        begin_frame(q, frame, mut feed, mut sys, mut ar)?
+        loop {
+            let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
+            if take_stop(q, frame, stop, mut feed, c9, c7, mut sys, ar, mut out)? { break }
+        }
+        if !end_frame(q, frame, sys, ar, mut out) { break }
+    }
+}

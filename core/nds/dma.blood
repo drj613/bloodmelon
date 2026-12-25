@@ -261,7 +261,10 @@ fn run_channel(cpu: u32, mut sys: Sys, mut ar: Arena, n: u64) {
 
     // a write of CNT during the run does not change its width
     let wide: bool = (sys.guest.dma.channel[n].cnt & DMA_32BIT) != 0u32
-    if cpu == ARM9 {
+    // watches are set between runs, so a run asks once
+    if sys.host.watches.ranges.len() != 0u64 {
+        transfer_watched(cpu, wide, first, mut sys, mut ar, n)
+    } else if cpu == ARM9 {
         if wide { transfer9_32(first, mut sys, mut ar, n) } else { transfer9_16(first, mut sys, mut ar, n) }
     } else {
         if wide { transfer7_32(first, mut sys, mut ar, n) } else { transfer7_16(first, mut sys, mut ar, n) }
@@ -274,20 +277,25 @@ fn run_channel(cpu: u32, mut sys: Sys, mut ar: Arena, n: u64) {
 
 // One loop for each CPU and width, so that neither is looked at in it.
 @inline(never)
-fn transfer9_16(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM9, false, first, mut sys, mut ar, n) }
+fn transfer9_16(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM9, false, false, first, mut sys, mut ar, n) }
 @inline(never)
-fn transfer9_32(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM9, true, first, mut sys, mut ar, n) }
+fn transfer9_32(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM9, true, false, first, mut sys, mut ar, n) }
 @inline(never)
-fn transfer7_16(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM7, false, first, mut sys, mut ar, n) }
+fn transfer7_16(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM7, false, false, first, mut sys, mut ar, n) }
 @inline(never)
-fn transfer7_32(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM7, true, first, mut sys, mut ar, n) }
+fn transfer7_32(first: bool, mut sys: Sys, mut ar: Arena, n: u64) { transfer(ARM7, true, false, first, mut sys, mut ar, n) }
+
+@cold
+fn transfer_watched(cpu: u32, wide: bool, first: bool, mut sys: Sys, mut ar: Arena, n: u64) {
+    transfer(cpu, wide, true, first, mut sys, mut ar, n)
+}
 
 /// Moves units until the batch is done, the channel is stalled or the CPU's target is
 /// reached. A write can change any of these, and the channel's own registers, so each unit
 /// reads them again.
 @overflow(wrap)
 @inline(always)
-fn transfer(cpu: u32, wide: bool, first: bool, mut sys: Sys, mut ar: Arena, n: u64) {
+fn transfer(cpu: u32, wide: bool, watched: bool, first: bool, mut sys: Sys, mut ar: Arena, n: u64) {
     let line: u64 = cpu.to_u64()
     let size: u32 = if wide { 4u32 } else { 2u32 }
     let burststart: bool = first
@@ -301,6 +309,10 @@ fn transfer(cpu: u32, wide: bool, first: bool, mut sys: Sys, mut ar: Arena, n: u
         burststart = false
 
         let val: u32 = dma_read(cpu, mut sys, mut ar, from, size)
+        if watched {
+            let to: u32 = sys.guest.dma.channel[n].cur_dst_addr
+            watch_unit(mut sys, ar, cpu, WRITER_DMA + n.to_u32(), to, size, val)
+        }
         dma_write(cpu, mut sys, mut ar, sys.guest.dma.channel[n].cur_dst_addr, size, val)
 
         sys.guest.dma.channel[n].cur_src_addr += sys.guest.dma.channel[n].src_addr_inc.to_u32() * size

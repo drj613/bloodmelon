@@ -9,9 +9,9 @@
 /// mapping, a permission or a time drops every entry.
 ///
 /// A page is left out, and takes the slow path every time, when it is not RAM for that CPU
-/// and direction, when the protection unit refuses, or (ARM7) below 0x4000, where what is
-/// read depends on PC. A page whose writes must be watched has to be left out the same way,
-/// in `tlb_fill9` and `tlb_fill7`.
+/// and direction, when the protection unit refuses, (ARM7) below 0x4000, where what is read
+/// depends on PC, or, for writes, when a watch overlaps it (watch.blood). Setting a watch
+/// empties the table, and `watched_miss` keeps those pages out.
 namespace nds;
 
 const SLOT_MASK: u32 = 0x3FC
@@ -128,6 +128,34 @@ fn tlb_fill7(mut sys: Sys, ar: Arena, addr: u32, write: bool) {
 // what every access would do without the cache. Each miss is one call in tail position,
 // which keeps the handler that hits from saving registers for it.
 
+// While watches are set a write miss goes to these, by a jump at the top of the miss so that
+// the miss without watches stays as it is. A watched page is not cached, and the write is
+// recorded before it is made.
+
+/// `checked` says the protection unit is asked, as it is not for the later words of a block.
+fn watched_miss(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32, checked: bool) {
+    let page: u32 = addr & 0xFFFF_F000u32
+    if !watches_place(sys, cpu_place(sys, c.num, page), 0x1000u32) {
+        if c.num == ARM9 { tlb_fill9(c, mut sys, ar, addr, true) } else { tlb_fill7(mut sys, ar, addr, true) }
+    }
+    if checked && c.num == ARM9 && (pu_bits(c, ar, addr) & PU_WRITE) == 0u8 { return }
+    watch_store(mut sys, ar, c, addr & ~(size - 1u32), size, val)
+}
+
+@cold
+fn watched_write(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    watched_miss(mut c, mut sys, mut ar, addr, size, val, true)
+    if c.num == ARM9 { data_write_slow9(mut c, mut sys, mut ar, addr, size, val) }
+    else { data_write_slow7(mut c, mut sys, mut ar, addr, size, val) }
+}
+
+@cold
+fn watched_write32s(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    watched_miss(mut c, mut sys, mut ar, addr, 4u32, val, false)
+    if c.num == ARM9 { write32s_slow9(mut c, mut sys, mut ar, addr, val) }
+    else { write32s_slow7(mut c, mut sys, mut ar, addr, val) }
+}
+
 @cold
 fn data_read_miss9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u64 {
     tlb_fill9(c, mut sys, ar, addr, false)
@@ -142,12 +170,14 @@ fn data_read_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32
 
 @cold
 fn data_write_miss9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    if sys.host.watches.ranges.len() != 0u64 { return watched_write(mut c, mut sys, mut ar, addr, size, val) }
     tlb_fill9(c, mut sys, ar, addr, true)
     data_write_slow9(mut c, mut sys, mut ar, addr, size, val)
 }
 
 @cold
 fn data_write_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    if sys.host.watches.ranges.len() != 0u64 { return watched_write(mut c, mut sys, mut ar, addr, size, val) }
     tlb_fill7(mut sys, ar, addr, true)
     data_write_slow7(mut c, mut sys, mut ar, addr, size, val)
 }
@@ -166,12 +196,14 @@ fn read32s_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
 
 @cold
 fn write32s_miss9(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if sys.host.watches.ranges.len() != 0u64 { return watched_write32s(mut c, mut sys, mut ar, addr, val) }
     tlb_fill9(c, mut sys, ar, addr, true)
     write32s_slow9(mut c, mut sys, mut ar, addr, val)
 }
 
 @cold
 fn write32s_miss7(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if sys.host.watches.ranges.len() != 0u64 { return watched_write32s(mut c, mut sys, mut ar, addr, val) }
     tlb_fill7(mut sys, ar, addr, true)
     write32s_slow7(mut c, mut sys, mut ar, addr, val)
 }

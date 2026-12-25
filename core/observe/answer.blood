@@ -1,0 +1,414 @@
+/// The answer of a run as JSON. The answer an agent reads is cut to the first rows of each
+/// part and says so; the kept file has the same members with every row, and the clock of
+/// every frame. A run that failed answers with the error and what it observed before it.
+namespace observe;
+
+/// Most entries of each list in an answer.
+pub struct Limits {
+    pub changes: u64,
+    pub walks: u64,
+    pub entries: u64,
+    pub rows: u64,
+}
+
+pub const ANSWER: Limits = Limits { changes: 100u64, walks: 10u64, entries: 64u64, rows: 20u64 }
+pub const EVERY: Limits = Limits { changes: std.u64.MAX, walks: std.u64.MAX, entries: std.u64.MAX, rows: std.u64.MAX }
+
+/// What tells the run apart from another.
+pub struct Identity {
+    pub build: str,
+    pub bios: str,
+    pub rom: str,
+    pub save: str,
+    pub state: str,
+    /// The recording that answered for missing devices, or nothing.
+    pub stream: str,
+}
+
+/// How a kept file begins.
+const KEPT: str = "{\"kept\":true,"
+
+/// Whether `file` is a kept run, which another may replace.
+pub fn is_kept_run(file: [u8]) -> bool {
+    let n: u64 = KEPT.len()
+    file.len() >= n && file[0u64..n] == std.bytes.of_str(KEPT)
+}
+
+fn cut(total: u64, limit: u64) -> u64 { if total < limit { total } else { limit } }
+
+fn kept_file(limits: Limits) -> bool { limits.rows == EVERY.rows }
+
+fn value(mut w: std.json.Writer, v: Val, pool: [u8]) {
+    match v {
+        .Int { v: n } => w.i64(n),
+        .Text { at, len } => w.str(std.text.from_utf8_lossy(pool[at..at + len])),
+        .Null { fault: _ } => w.null(),
+    }
+}
+
+fn hex_field(mut w: std.json.Writer, name: str, v: u32) {
+    w.field_str(name, hex8(v))
+}
+
+/// Says how many rows are left out, and how to see them.
+fn more(mut w: std.json.Writer, total: u64, shown: u64, source: str, kept: bool) {
+    if total <= shown { return }
+    let how: str = if kept { "query the kept run with \"source\": \"$source\"" } else { "run again with \"keep\" and query \"$source\"" }
+    w.field_str("more", "${total - shown} more; $how")
+}
+
+fn clock_at(q: Request, r: Results, frame: u32) -> u64 {
+    r.clocks[(frame - q.from).to_u64()]
+}
+
+fn series(mut w: std.json.Writer, q: Request, r: Results, n: Named, s: Series, limit: u64, kept: bool) {
+    w.key(n.name)
+    w.begin_object()
+    w.field_u64("cpu", if n.value.num == nds.ARM9 { 9u64 } else { 7u64 })
+    w.key("changes")
+    w.begin_array()
+    let shown: u64 = cut(s.values.len(), limit)
+    for i in 0..shown {
+        w.begin_array()
+        w.u64(s.frames[i].to_u64())
+        w.u64(clock_at(q, r, s.frames[i]))
+        value(mut w, s.values[i], s.pool.view_of())
+        if s.values[i] is .Null { fault } { w.str(describe(n.value.expr, fault)) }
+        w.end_array()
+    }
+    w.end_array()
+    more(mut w, s.values.len(), shown, "rows", kept)
+    w.end_object()
+}
+
+fn walk_end(end: u32) -> str {
+    match end {
+        WALK_DONE => "end",
+        WALK_CUT => "max",
+        WALK_CYCLE => "cycle",
+        _ => "broken",
+    }
+}
+
+fn walk_fault(q: Walk, f: Fault) -> str {
+    let at: str = hex8(f.addr)
+    let what: str = if f.why == FAULT_NULL { "a null pointer" } else if f.why == FAULT_REGISTER { "an I/O register" } else { "not mapped" }
+    if f.step != FINAL_STEP {
+        match q.kind {
+            .List { head, next: _, max: _ } => return describe(head, f),
+            .Array { .. } => {},
+        }
+    }
+    if q.kind is .Array { base, stride: _, count: _ } { return describe(base, f) }
+    "the next entry at $at is $what"
+}
+
+fn entry(mut w: std.json.Writer, q: Walk, log: WalkLog, k: u64) {
+    w.begin_object()
+    hex_field(mut w, "at", log.nodes[k])
+    let width: u64 = q.fields.len()
+    let any: bool = false
+    for i in 0..width {
+        w.key(q.fields[i].name)
+        value(mut w, log.values[k * width + i], log.pool.view_of())
+    }
+    for i in 0..width {
+        if log.values[k * width + i] is .Null { fault } {
+            if !any {
+                w.key("why")
+                w.begin_object()
+                any = true
+            }
+            let text: str = match q.fields[i].kind {
+                .At { offset: _, ty: _ } => "${hex8(fault.addr)} cannot be read",
+                .Expr { expr } => describe(expr, fault),
+            }
+            w.field_str(q.fields[i].name, text)
+        }
+    }
+    if any { w.end_object() }
+    w.end_object()
+}
+
+fn walks(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: bool) {
+    w.key("walks")
+    w.begin_object()
+    for i in 0..q.walks.len() {
+        w.key(q.walks[i].name)
+        w.begin_object()
+        w.field_u64("cpu", if q.walks[i].num == nds.ARM9 { 9u64 } else { 7u64 })
+        if kept_file(limits) {
+            w.key("fields")
+            w.begin_array()
+            for f in 0..q.walks[i].fields.len() { w.str(q.walks[i].fields[f].name) }
+            w.end_array()
+        }
+        w.key("changes")
+        w.begin_array()
+        let total: u64 = r.walks[i].snapshots.len()
+        let shown: u64 = cut(total, limits.walks)
+        for k in 0..shown {
+            let s: Snapshot = r.walks[i].snapshots[k]
+            w.begin_object()
+            w.field_u64("frame", s.frame.to_u64())
+            w.field_u64("clock", clock_at(q, r, s.frame))
+            w.field_str("end", walk_end(s.end))
+            if s.end == WALK_BROKEN { w.field_str("why", walk_fault(q.walks[i], s.fault)) }
+            w.field_u64("count", s.count)
+            w.key("entries")
+            w.begin_array()
+            let some: u64 = cut(s.count, limits.entries)
+            for e in 0..some { entry(mut w, q.walks[i], r.walks[i], s.first + e) }
+            w.end_array()
+            more(mut w, s.count, some, "walk:${q.walks[i].name}", kept)
+            w.end_object()
+        }
+        w.end_array()
+        more(mut w, total, shown, "walk:${q.walks[i].name}", kept)
+        w.end_object()
+    }
+    w.end_object()
+}
+
+fn breaks(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: bool) {
+    w.key("breaks")
+    w.begin_object()
+    for i in 0..q.breaks.len() {
+        w.key(q.breaks[i].name)
+        w.begin_object()
+        hex_field(mut w, "pc", q.breaks[i].pc)
+        w.field_u64("cpu", if q.breaks[i].num == nds.ARM9 { 9u64 } else { 7u64 })
+        w.field_u64("reached", r.breaks[i].reached)
+        if q.breaks[i].when is .Some(_) { w.field_u64("skipped_by_when", r.breaks[i].skipped) }
+        null_note(mut w, "null_in_when", r.breaks[i].null_when)
+        if q.breaks[i].opcode is .Some(_) { w.field_u64("skipped_by_opcode", r.breaks[i].wrong_opcode) }
+        w.field_u64("hits", r.breaks[i].hits)
+        w.field_u64("stored", r.breaks[i].rows.len())
+        match r.breaks[i].opcode_at_load {
+            Option.Some(op) => hex_field(mut w, "word_at_load", op),
+            Option.None => w.field_null("word_at_load"),
+        }
+        let width: u64 = q.breaks[i].capture.len()
+        if kept_file(limits) {
+            w.key("captures")
+            w.begin_array()
+            for c in 0..width { w.str(q.breaks[i].capture[c].name) }
+            w.end_array()
+        }
+        w.key("rows")
+        w.begin_array()
+        let shown: u64 = cut(r.breaks[i].rows.len(), limits.rows)
+        for k in 0..shown {
+            let h: Hit = r.breaks[i].rows[k]
+            w.begin_object()
+            w.field_u64("frame", h.frame.to_u64())
+            w.field_u64("clock", h.clock)
+            w.field_bool("ran", h.ran)
+            w.key("r")
+            w.begin_array()
+            for j in 0u64..16u64 { w.str(hex8(h.r[j])) }
+            w.end_array()
+            hex_field(mut w, "cpsr", h.cpsr)
+            for c in 0..width {
+                w.key(q.breaks[i].capture[c].name)
+                value(mut w, r.breaks[i].values[k * width + c], r.breaks[i].pool.view_of())
+            }
+            let any: bool = false
+            for c in 0..width {
+                if r.breaks[i].values[k * width + c] is .Null { fault } {
+                    if !any {
+                        w.key("why")
+                        w.begin_object()
+                        any = true
+                    }
+                    w.field_str(q.breaks[i].capture[c].name, describe(q.breaks[i].capture[c].expr, fault))
+                }
+            }
+            if any { w.end_object() }
+            w.end_object()
+        }
+        w.end_array()
+        if r.breaks[i].hits > r.breaks[i].rows.len() {
+            let n: u64 = r.breaks[i].rows.len()
+            dropped(mut w, r.breaks[i].hits - n, "hits", n, if n == 0u64 { 0u32 } else { r.breaks[i].rows[n - 1u64].frame }, q, r)
+        }
+        more(mut w, r.breaks[i].rows.len(), shown, "hits:${q.breaks[i].name}", kept)
+        w.end_object()
+    }
+    w.end_object()
+}
+
+/// `last` is the frame of the last of the `stored` rows.
+fn dropped(mut w: std.json.Writer, n: u64, what: str, stored: u64, last: u32, q: Request, r: Results) {
+    let full: bool = stored < q.max_hits.to_u64()       // it was the run's memory that ran out
+    let next: u32 = if full { r.lost_in ?? last } else { last }
+    let on: str = if next > q.from { ", or run again with \"from\": $next" } else { "" }
+    let how: str = if full { "the run kept its $MAX_BYTES bytes; ask for fewer or smaller values" } else { "raise max_hits" }
+    w.field_str("dropped", "$n $what counted and not stored: $how$on")
+}
+
+fn null_note(mut w: std.json.Writer, name: str, n: NullSide) {
+    if n.count == 0u64 { return }
+    w.key(name)
+    w.begin_object()
+    w.field_u64("times", n.count)
+    w.field_str("first", n.why)
+    w.end_object()
+}
+
+pub fn writer_name(writer: u32) -> str {
+    if writer == nds.WRITER_ARM9 { return "arm9" }
+    if writer == nds.WRITER_ARM7 { return "arm7" }
+    if writer == nds.WRITER_CAPTURE { return "capture" }
+    "dma${writer - nds.WRITER_DMA}"
+}
+
+/// Whether the writer runs on the ARM7's clock.
+fn on_arm7(writer: u32) -> bool {
+    writer == nds.WRITER_ARM7 || writer == nds.WRITER_CAPTURE || (writer >= nds.WRITER_DMA + 4u32 && writer < nds.WRITER_DMA + 8u32)
+}
+
+fn cpu_writer(writer: u32) -> bool { writer == nds.WRITER_ARM9 || writer == nds.WRITER_ARM7 }
+
+fn watches(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: bool) {
+    w.key("watches")
+    w.begin_object()
+    for i in 0..q.watches.len() {
+        w.key(q.watches[i].name)
+        w.begin_object()
+        w.field_u64("writes", r.watches[i].writes)
+        w.field_u64("stored", r.watches[i].rows.len())
+        w.key("writers")
+        w.begin_array()
+        let some: u64 = cut(r.watches[i].writers.len(), limits.rows)
+        for k in 0..some {
+            w.begin_object()
+            w.field_str("by", writer_name(r.watches[i].writers[k].writer))
+            if cpu_writer(r.watches[i].writers[k].writer) { hex_field(mut w, "pc", r.watches[i].writers[k].pc) }
+            w.field_u64("writes", r.watches[i].writers[k].count)
+            w.end_object()
+        }
+        w.end_array()
+        if r.watches[i].writers.len() > some { w.field_u64("more_writers", r.watches[i].writers.len() - some) }
+        w.key("rows")
+        w.begin_array()
+        let shown: u64 = cut(r.watches[i].rows.len(), limits.rows)
+        for k in 0..shown {
+            let frame: u32 = r.watches[i].rows[k].frame
+            let h: nds.WriteHit = r.watches[i].rows[k].write
+            w.begin_object()
+            w.field_u64("frame", frame.to_u64())
+            w.field_u64("clock", if on_arm7(h.writer) { h.ts7 } else { h.ts9 >> 1u64 })
+            w.field_u64("arm9_clock", h.ts9)
+            w.field_u64("arm7_clock", h.ts7)
+            w.field_str("by", writer_name(h.writer))
+            if cpu_writer(h.writer) { hex_field(mut w, "pc", h.pc) }
+            hex_field(mut w, "addr", h.addr)
+            w.field_u64("size", h.size.to_u64())
+            w.field_u64("value", h.value.to_u64())
+            match h.old {
+                Option.Some(old) => w.field_u64("old", old.to_u64()),
+                Option.None => w.field_null("old"),
+            }
+            w.end_object()
+        }
+        w.end_array()
+        if r.watches[i].writes > r.watches[i].rows.len() {
+            let n: u64 = r.watches[i].rows.len()
+            dropped(mut w, r.watches[i].writes - n, "writes", n, if n == 0u64 { 0u32 } else { r.watches[i].rows[n - 1u64].frame }, q, r)
+        }
+        more(mut w, r.watches[i].rows.len(), shown, "writes:${q.watches[i].name}", kept)
+        w.end_object()
+    }
+    w.end_object()
+}
+
+/// The `error` member of an answer.
+pub fn write_error(mut w: std.json.Writer, f: Fail) {
+    w.key("error")
+    w.begin_object()
+    w.field_str("code", f.code)
+    w.field_str("message", f.message)
+    w.field_str("next", f.next)
+    w.end_object()
+}
+
+/// Writes the answer of a run. `kept` says a kept file exists with every row.
+pub fn write_answer(mut w: std.json.Writer, id: Identity, q: Request, r: Results, limits: Limits, kept: bool) {
+    let whole: bool = kept_file(limits)
+    w.begin_object()
+    if whole { w.field_bool("kept", true) }
+    w.field_bool("ok", r.failed is .None)
+    if r.failed is .Some(f) { write_error(mut w, f) }
+    w.key("id")
+    w.begin_object()
+    w.field_str("build", id.build)
+    w.field_str("bios", id.bios)
+    w.field_str("rom", id.rom)
+    w.field_str("save", id.save)
+    w.field_str("state", id.state)
+    if id.stream != "" { w.field_str("stream", id.stream) }
+    w.end_object()
+    w.field_u64("frames", r.frames.to_u64())
+    w.field_u64("from", q.from.to_u64())
+    w.field_str("stopped", match r.stopped {
+        STOP_UNTIL => "until",
+        STOP_MEMORY => "memory",
+        STOP_ERROR => "error",
+        _ => "frames",
+    })
+    null_note(mut w, "null_in_until", r.null_until)
+    if r.stopped == STOP_MEMORY {
+        let next: u32 = r.lost_in ?? r.frames
+        let on: str = if next > q.from { ", or go on with \"from\": $next" } else { "" }
+        w.field_str("next", "the run stopped after frame ${r.frames - 1u32} with $MAX_BYTES bytes kept: ask for fewer or smaller values$on")
+    }
+    if q.keep != "" && !whole { w.field_str("kept_in", q.keep) }
+    let lag: u64 = 0u64
+    w.key("lag_frames")
+    w.begin_array()
+    for i in 0..r.lag.len() {
+        if r.lag[i] == 0u8 { continue }
+        lag += 1u64
+        if lag <= limits.changes { w.u64(q.from.to_u64() + i) }
+    }
+    w.end_array()
+    if lag > limits.changes { w.field_u64("lag_count", lag) }
+    if whole {
+        w.key("clocks")
+        w.begin_array()
+        for i in 0..r.clocks.len() { w.u64(r.clocks[i]) }
+        w.end_array()
+    }
+    if q.at_load.len() != 0u64 {
+        w.key("at_load")
+        w.begin_object()
+        for i in 0..q.at_load.len() {
+            w.key(q.at_load[i].name)
+            value(mut w, r.at_load[i].values[0u64], r.at_load[i].pool.view_of())
+        }
+        let any: bool = false
+        for i in 0..q.at_load.len() {
+            if r.at_load[i].values[0u64] is .Null { fault } {
+                if !any {
+                    w.key("why")
+                    w.begin_object()
+                    any = true
+                }
+                w.field_str(q.at_load[i].name, describe(q.at_load[i].value.expr, fault))
+            }
+        }
+        if any { w.end_object() }
+        w.end_object()
+    }
+    if q.trace.len() != 0u64 {
+        w.key("trace")
+        w.begin_object()
+        for i in 0..q.trace.len() { series(mut w, q, r, q.trace[i], r.trace[i], limits.changes, kept) }
+        w.end_object()
+    }
+    if q.walks.len() != 0u64 { walks(mut w, q, r, limits, kept) }
+    if q.breaks.len() != 0u64 { breaks(mut w, q, r, limits, kept) }
+    if q.watches.len() != 0u64 { watches(mut w, q, r, limits, kept) }
+    w.end_object()
+}

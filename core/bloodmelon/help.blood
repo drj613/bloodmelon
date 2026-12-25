@@ -1,0 +1,76 @@
+/// `help`: every operation, the request fields and the expression language. The examples are
+/// whole command lines; they name `state.mln`, `game.nds`, `stream.bin` and a directory
+/// `bios` in the current directory.
+namespace bloodmelon;
+
+fn operation(mut w: std.json.Writer, name: str, usage: str, about: str, example: str) {
+    w.key(name)
+    w.begin_object()
+    w.field_str("usage", usage)
+    w.field_str("about", about)
+    w.field_str("example", example)
+    w.end_object()
+}
+
+fn operations(mut w: std.json.Writer) {
+    w.key("operations")
+    w.begin_object()
+    operation(mut w, "run", "bloodmelon run [--stream FILE] REQUEST",
+        "Loads a savestate, runs frames and answers what was asked. REQUEST is JSON, @FILE, or - for stdin. Frame 0 is the first frame after the load; a value of frame f is memory as it is after that frame. --stream names a recording of the same savestate by tools/refcore, which answers for the devices this build does not have. It is for testing.",
+        "bloodmelon run --stream stream.bin '{\"state\":\"state.mln\",\"rom\":\"game.nds\",\"bios\":\"bios\",\"frames\":30,\"trace\":{\"first\":\"0x02000000@u32\"},\"walks\":{\"table\":{\"array\":\"0x02000000\",\"stride\":16,\"count\":4,\"fields\":{\"x\":\"0@u32\"}}},\"breaks\":[{\"name\":\"irq\",\"pc\":\"0xFFFF0018\",\"capture\":{\"back\":\"lr\",\"top\":\"[sp]\"}}],\"watches\":[{\"name\":\"start\",\"addr\":\"0x02000000\",\"len\":4}],\"keep\":\"a.json\"}'")
+    operation(mut w, "query", "bloodmelon query REQUEST",
+        "Picks rows from a run kept with \"keep\", without running. source is rows (a row each frame: clock, lag and the traces), hits:NAME, writes:NAME or walk:NAME (a row each entry each frame). fields are column names; walk[2].x reads an entry from rows, and walk.end, walk.count and walk.why say how the walk went; name&0xFF masks and name>>8 shifts. where is a list of [column, ==|!=|<|>|<=|>=|&|!&, value]; a value that starts with 0x is a number and other quoted text is text. frames is [first, last]. changes keeps rows that differ from the one before in more than frame and clocks; streaks lists runs of consecutive frames; group_by counts rows by value. limit (default 40) and offset page the rows. dropped says that the run counted rows it did not store, so the table is short.",
+        "bloodmelon query '{\"run\":\"a.json\",\"fields\":[\"first\",\"table[1].x\"],\"changes\":true}'")
+    operation(mut w, "compare", "bloodmelon compare REQUEST",
+        "Finds, for each column two kept runs share, how many rows differ and the first one. source and fields are as in query. rows pairs the runs by frame, the other tables by row number, with the frame as a column. Without fields it compares every shared column except the clock of rows; a walk is compared with source walk:NAME. identical is null when nothing differs but a run dropped rows or has a column the other lacks.",
+        "bloodmelon compare '{\"a\":\"a.json\",\"b\":\"b.json\",\"fields\":[\"first\"]}'")
+    operation(mut w, "help", "bloodmelon help", "This text.", "bloodmelon help")
+    w.end_object()
+    w.field_str("second_run", "The compare example needs b.json: the run example with a poke and \"keep\":\"b.json\".")
+}
+
+fn run_fields(mut w: std.json.Writer) {
+    w.key("run_fields")
+    w.begin_object()
+    w.field_str("state", "Required. A savestate, gzipped or not.")
+    w.field_str("bios", "Required. A directory with bios9.bin and bios7.bin. The firmware is the one melonDS generates.")
+    w.field_str("rom", "The cartridge's ROM, when the savestate has one.")
+    w.field_str("save", "Its save memory at insertion; the savestate replaces it and nothing writes the file.")
+    w.field_str("frames", "Frames to run, default 60, at most 100000.")
+    w.field_str("from", "First frame to observe. The frames before run as usual.")
+    w.field_str("inputs", "[{\"at\":10,\"for\":2,\"keys\":[\"B\"],\"touch\":[128,96]}]. Keys: A B SELECT START RIGHT LEFT UP DOWN R L X Y. for is 1 by default.")
+    w.field_str("pokes", "[{\"at\":1,\"addr\":\"0x02000000@u16\",\"op\":\"set\",\"value\":1,\"hold\":false}]. op is set, or, andnot. The write is made before frame at, and before every later one with hold. The address takes a number type; a signed one takes a negative value.")
+    w.field_str("expect", "[[\"0x02000000@u32\",\"!=\",0]]. Each must hold when the state loads, or no frame runs.")
+    w.field_str("until", "[value, comparison, value]: the run stops after the first frame on which it holds. null_in_until counts the frames on which a side had no value.")
+    w.field_str("at_load", "{\"name\": expression}: read once, before the first frame.")
+    w.field_str("trace", "{\"name\": expression}: read after every frame; the answer lists the frames where it changed.")
+    w.field_str("walks", "{\"name\": {\"list\": address, \"next\": 0, \"max\": 64, \"fields\": {..}}} follows the word at node+next until it is 0. {\"array\": address, \"stride\": 16, \"count\": 4, \"fields\": {..}} reads elements. A field is offset@type, or an expression using node.")
+    w.field_str("breaks", "[{\"name\":\"x\",\"pc\":\"0x02000000\",\"cpu\":9,\"capture\":{\"name\": expression},\"when\":[..],\"expect_opcode\":\"0xE5D30001\"}]. A hit is recorded before the instruction runs, with r0 to r15 and cpsr. ran is false when its condition fails. reached counts every arrival; skipped_by_when those where when was false, and null_in_when those where a side of it had no value.")
+    w.field_str("watches", "[{\"name\":\"x\",\"addr\":\"0x02000000\",\"len\":4,\"cpu\":9}]. Every store, DMA write and sound capture write into the bytes, with the writing instruction's address. The address is worked out when the state loads. Video memory is watched by address, not by bank. A write is listed even where the hardware drops it, such as a byte store of the ARM9 to video memory. Writes by the display capture and Wi-Fi units are not seen.")
+    w.field_str("max_hits", "Most hits and writes stored for each break and watch, default 20000. The rest are counted.")
+    w.field_str("keep", "A file for the whole result, for query and compare: a new one, or an earlier kept run to replace.")
+    w.end_object()
+}
+
+fn expressions(mut w: std.json.Writer) {
+    w.key("expressions")
+    w.begin_object()
+    w.field_str("form", "Terms joined by + and -, no spaces, then maybe @type. A term is a number (decimal or 0x), a name, or [expression], the word at that address.")
+    w.field_str("cpu", "9 (default) or 7: whose memory it is. A walk, break or watch has \"cpu\" for all of it. In at_load, trace, pokes and conditions an expression can be {\"at\": expression, \"cpu\": 7}.")
+    w.field_str("types", "u8 s8 u16 s16 u32 s32 read at the address; hex:N reads N bytes as hex text, with ?? for bytes that cannot be read.")
+    w.field_str("names", "In a break's capture and when: r0 to r15, sp, lr, and pc, the instruction's address. r15 reads as the CPU sees it, 8 past in ARM code and 4 past in Thumb. In a walk's field: node, the entry's address.")
+    w.field_str("null", "A pointer from a register or memory that is below 0x10000 gives null and the reason. Registers of the hardware are never read, since reading one can change it: watch them instead.")
+    w.field_str("comparisons", "== != < > <= >= & (a bit of the right side is set) !& (none is). A null side makes a condition false. One side must read memory or a register.")
+    w.end_object()
+}
+
+fn help() -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", true)
+    operations(mut w)
+    run_fields(mut w)
+    expressions(mut w)
+    w.end_object()
+    w.finish()
+}

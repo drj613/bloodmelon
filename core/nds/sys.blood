@@ -125,6 +125,7 @@ pub struct Host {
     picture: Vec<Picture> = Vec.new(),
     cart: CartHost = CartHost {},         // the ROM in the slot and the save ranges to write
     firmware_dirty: Dirty = Dirty {},     // the firmware bytes to write back (spi_flash.blood)
+    watches: Watches = Watches {},        // write watches and what hit them (watch.blood)
     /// Stands in for the devices that are not written (stream.blood).
     stream: Stream,
     rederive_every: u64 = 0,              // nonzero: rebuild after about one slice in this many

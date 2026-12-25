@@ -153,7 +153,7 @@ fn unmap(move m: std.ReadMap) {
 
 /// A console as tools/refcore starts one (`Machine::Setup`): generated firmware with the
 /// default user settings of melonDS, the chips reset, the clock at 2000-01-01 00:00:00.
-fn start_as_recorder(mut sys: Sys, mut ar: Arena) {
+pub fn start_as_recorder(mut sys: Sys, mut ar: Arena) {
     firmware_generate(mut sys, mut ar)
     firmware_apply(sys, mut ar, UserSettings { language: 1u8, colour: 0u8, birth_month: 1u8, birth_day: 1u8 })
     chips_reset(mut sys, mut ar)

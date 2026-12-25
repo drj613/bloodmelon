@@ -1,0 +1,9 @@
+Package {
+    name: "observe"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nds", source: .Path { path: "../nds" }, allow_ffi: true },
+    ]
+    // For the tests, which map the console the way a program's main does.
+    ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect"] }
+}

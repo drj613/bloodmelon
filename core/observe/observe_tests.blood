@@ -1,0 +1,615 @@
+/// Runs of a small program on a console made here: no game, no BIOS, no recording.
+///
+/// The ARM9 copies the keys to `KEYS_AT`, counts at `COUNT_AT`, waits, and does it again.
+/// The ARM7 spins. A list of three nodes lies at `NODES`, its head at `HEAD_AT`.
+namespace observe;
+
+shareable extern service TestOs {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service TestEntry {
+    @c_symbol("core_observe_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service TestCall {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+const CODE9: u32 = 0x0200_0000
+const COUNT_AT: u32 = 0x0200_0100
+const HEAD_AT: u32 = 0x0200_0204
+const NODES: u32 = 0x0200_0400
+const CODE7: u32 = 0x0238_0000
+
+fn put(mut ar: nds.Arena, addr: u32, word: u32) {
+    std.bytes.store_u32_le_slice(mut ar.b, nds.MAIN_RAM + (addr - 0x0200_0000u32).to_u64(), word)
+}
+
+/// A savestate with the program about to run.
+fn made_state(mut ar: nds.Arena) -> Vec<u8> {
+    let sys: nds.Sys = nds.Sys.new()
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let program: [u32; 12] = [
+        0xE3A0_1402u32,     // 00  mov r1, #0x02000000
+        0xE281_1C01u32,     // 04  add r1, r1, #0x100
+        0xE3A0_3301u32,     // 08  mov r3, #0x04000000
+        0xE283_3E13u32,     // 0C  add r3, r3, #0x130
+        0xE1D3_20B0u32,     // 10  ldrh r2, [r3]
+        0xE1C1_20B4u32,     // 14  strh r2, [r1, #4]
+        0xE280_0001u32,     // 18  add r0, r0, #1
+        0xE581_0000u32,     // 1C  str r0, [r1]
+        0xE3A0_4C01u32,     // 20  mov r4, #0x100
+        0xE254_4001u32,     // 24  subs r4, r4, #1
+        0x1AFF_FFFDu32,     // 28  bne 24
+        0xEAFF_FFF7u32,     // 2C  b 10
+    ]
+    for i in 0u32..12u32 { put(mut ar, CODE9 + i * 4u32, program[i.to_u64()]) }
+    put(mut ar, CODE7, 0xEAFF_FFFEu32)      // b .
+    put(mut ar, HEAD_AT, NODES)
+    for i in 0u32..3u32 {
+        let node: u32 = NODES + i * 0x20u32
+        put(mut ar, node, if i == 2u32 { 0u32 } else { node + 0x20u32 })
+        put(mut ar, node + 4u32, 10u32 * (i + 1u32))
+    }
+    c9.r[15u64] = CODE9 + 4u32
+    c9.next0 = program[0u64]
+    c9.next1 = program[1u64]
+    c7.r[15u64] = CODE7 + 4u32
+    c7.next0 = 0xEAFF_FFFEu32
+    c7.next1 = 0u32
+    sys.guest.io9.powcnt1 = 0x0002u32      // the palette can be written
+    nds.save_state(mut c9, mut c7, mut sys, mut ar)
+}
+
+/// What a run left, and its whole answer.
+struct Ran {
+    answer: str,
+    ts9: u64,
+    r: [u32; 16],
+    memory: u64,
+}
+
+const ID: str = "\"id\":{\"build\":\"b\",\"bios\":\"\",\"rom\":\"\",\"save\":\"\",\"state\":\"s\"},\"stopped\":\"frames\""
+
+fn json(text: str) -> std.json.Value {
+    try { std.json.decode<std.json.Value>(text)? } catch {
+        _ => std.json.Value.Null,
+    }
+}
+
+/// A request for the made state, with `members` after the required ones.
+fn request(members: str) -> std.json.Value {
+    let v: std.json.Value = json("{\"state\":\"x\",\"bios\":\"x\"$members}")
+    assert !(v is .Null)
+    v
+}
+
+fn load(state: [u8], none: [u8], mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) fails { Fail } {
+    let bios9: Vec<u8> = std.Vec.filled(nds.BIOS9_LEN, 0u8)
+    let bios7: Vec<u8> = std.Vec.filled(nds.BIOS7_LEN, 0u8)
+    load_console(bios9.view_of(), bios7.view_of(), none, none, std.slice.to_vec(state), mut c9, mut c7, mut sys, mut ar)?
+}
+
+const FRAME: u64 = 100_000           // system clocks
+
+/// A frame of the CPUs alone, so that no other part of the console and no recording is
+/// needed. A hook stops it where `nds.run` would.
+fn cpus_alone(mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) -> nds.Stopped {
+    for num in sys.guest.conductor.phase..2u32 {
+        let n: u64 = num.to_u64()
+        if sys.guest.lines[n].ts >= sys.guest.lines[n].target {
+            sys.guest.lines[n].target = sys.guest.lines[n].ts + if num == nds.ARM9 { FRAME << 1u64 } else { FRAME }
+            if num == nds.ARM9 { sys.guest.keys.lag_frame = true }
+        }
+        sys.guest.conductor.phase = num
+        let stopped: bool = if num == nds.ARM9 { nds.run_cpu(mut c9, mut sys, mut ar) } else { nds.run_cpu(mut c7, mut sys, mut ar) }
+        if stopped { return nds.Stopped.Hook { num: num, pc: sys.host.hooks[n].stop_pc, ran: sys.host.hooks[n].stop_ran } }
+    }
+    sys.guest.conductor.phase = 0u32
+    sys.guest.events.now += FRAME
+    nds.Stopped.Frame { lines: 263u32 }
+}
+
+/// `run_frames` with `cpus_alone` for `nds.run`.
+fn drive(q: Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut out: Results) needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    prepare(q, mut sys, mut ar, mut out)?
+    for frame in 0u32..q.frames {
+        begin_frame(q, frame, mut feed, mut sys, mut ar)?
+        loop {
+            let stop: nds.Stopped = cpus_alone(mut c9, mut c7, mut sys, mut ar)
+            if take_stop(q, frame, stop, mut feed, c9, c7, mut sys, ar, mut out)? { break }
+        }
+        if !end_frame(q, frame, sys, ar, mut out) { break }
+    }
+}
+
+/// A run that begins with `used` bytes of its memory gone.
+fn run_it(state: [u8], members: str, used: u64, mut ar: nds.Arena) -> Result<Ran, Fail> needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let q: Request = parse_request(request(members))?
+        let none: Vec<u8> = []
+        let sys: nds.Sys = nds.Sys.new()
+        let c9: nds.Cpu = nds.Cpu {}
+        let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+        load(state, none.view_of(), mut c9, mut c7, mut sys, mut ar)?
+        let feed: nds.Feed = nds.Feed { path: "" }
+        let results: Results = Results.new(q)
+        results.bytes = used
+        try { drive(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut results)? } catch {
+            Fail { code, message, next } => results.fail_with(Fail { code, message, next }),
+            std.sys.IoError { path, kind } => results.fail_with(failure("io", "$path: $kind", "")),
+        }
+        let w: std.json.Writer = std.json.Writer.new()
+        write_answer(mut w, Identity { build: "b", bios: "", rom: "", save: "", state: "s", stream: "" }, q, results, EVERY, true)
+        Result.Ok(Ran {
+            answer: w.finish(), ts9: c9.ts, r: c9.r,
+            memory: nds.xxh64(ar.b[nds.MAIN_RAM..nds.MAIN_RAM + nds.MAIN_RAM_LEN]),
+        })
+    } catch {
+        Fail { code, message, next } => Result.Err(Fail { code, message, next }),
+    }
+}
+
+fn is_text(got: str, want: str) needs { std.sys.Stdio } {
+    if got == want { return }
+    std.sys.Stdio.eprintln("got  $got\nwant $want")
+    assert false
+}
+
+fn ran(state: [u8], members: str, mut ar: nds.Arena) -> Ran needs { std.sys.Fs, std.sys.Stdio } { ran_from(state, members, 0u64, mut ar) }
+
+fn ran_from(state: [u8], members: str, used: u64, mut ar: nds.Arena) -> Ran needs { std.sys.Fs, std.sys.Stdio } {
+    match run_it(state, members, used, mut ar) {
+        .Ok(x) => x,
+        .Err(f) => {
+            std.sys.Stdio.eprintln("${f.code}: ${f.message}")
+            assert false
+            Ran { answer: "", ts9: 0u64, r: [0u32; 16], memory: 0u64 }
+        }
+    }
+}
+
+/// The member at `path`, dots between names and list indices, as compact JSON.
+fn get(v: std.json.Value, path: str) -> str {
+    let at: std.json.Value = v.clone()
+    for part in path.split(".") {
+        let next: std.json.Value = match at {
+            .List { items } => {
+                let n: u64 = parse_number(part) ?? items.len()
+                if n < items.len() { items.get(n).clone() } else { std.json.Value.Str { value: "no such item" } }
+            }
+            _ => member(at, part) ?? std.json.Value.Str { value: "no such member" },
+        }
+        at = next
+    }
+    std.json.encode(at)
+}
+
+fn asked(kept: std.json.Value, members: str) -> str {
+    try {
+        let q: Query = parse_query(json("{\"run\":\"a\"$members}"))?
+        let w: std.json.Writer = std.json.Writer.new()
+        write_query(mut w, q, kept)?
+        w.finish()
+    } catch {
+        Fail { code, message, next: _ } => "$code $message",
+    }
+}
+
+fn compared(a: std.json.Value, b: std.json.Value, members: str) -> str {
+    try {
+        let c: Comparison = parse_comparison(json("{\"a\":\"a\",\"b\":\"b\"$members}"))?
+        let w: std.json.Writer = std.json.Writer.new()
+        write_comparison(mut w, c, a, b)?
+        w.finish()
+    } catch {
+        Fail { code, message, next: _ } => "$code $message",
+    }
+}
+
+fn number(v: std.json.Value, path: str) -> u64 { parse_number(get(v, path)) ?? 0xFFFF_FFFF_FFFFu64 }
+
+const WHOLE: str = ",\"frames\":3,\"inputs\":[{\"at\":1,\"keys\":[\"A\",\"X\"],\"touch\":[10,20]}],
+\"at_load\":{\"count\":\"0x02000100@u32\",\"chain\":\"[[0x02000204]]+4@u32\",\"signed\":{\"at\":\"0x02000003@s8\",\"cpu\":7}},
+\"trace\":{\"count\":\"0x02000100@u32\",\"keys\":\"0x02000104@u16\",\"second\":\"[[0x02000204]]+4@u32\",
+\"register\":\"0x04000130@u16\",\"null\":\"[0x02000300]+4@u8\",\"bytes\":\"0x02000404@hex:3\",\"address\":\"[0x02000204]+8\"},
+\"walks\":{\"list\":{\"list\":\"[0x02000204]\",\"next\":0,\"max\":3,\"fields\":{\"v\":\"4@u32\",\"past\":\"[node]+4@u32\"}},
+\"short\":{\"list\":\"0x02000400\",\"next\":0,\"max\":2,\"fields\":{\"v\":\"4@u8\"}},
+\"array\":{\"array\":\"0x02000400\",\"stride\":32,\"count\":2,\"fields\":{\"v\":\"4@s16\"}}},
+\"breaks\":[{\"name\":\"store\",\"pc\":\"0x0200001C\",\"capture\":{\"new\":\"r0\",\"old\":\"[r1]\",\"here\":\"pc\",\"ahead\":\"r15\"}},
+{\"name\":\"odd\",\"pc\":\"0x0200001C\",\"when\":[\"r0\",\"&\",1]},
+{\"name\":\"other\",\"pc\":\"0x02000018\",\"expect_opcode\":\"0xE2800002\"},
+{\"name\":\"never\",\"pc\":\"0x02000030\"}],
+\"watches\":[{\"name\":\"count\",\"addr\":\"0x02000100\",\"len\":4}],\"max_hits\":3"
+
+const POKES: str = ",\"pokes\":[{\"at\":1,\"addr\":\"0x02000440@u32\",\"value\":\"0x02000400\"},
+{\"at\":1,\"addr\":\"0x02000404@u16\",\"op\":\"or\",\"value\":\"0x100\",\"hold\":true},
+{\"at\":2,\"addr\":\"0x02000204@u32\",\"value\":\"0x100\"}]"
+
+fn values_and_walks(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let a: Ran = ran(state, "$WHOLE$POKES", mut ar)
+    let v: std.json.Value = json(a.answer)
+    let count: u64 = number(v, "trace.count.changes.2.2")
+    assert count > 20u64 && count < 1000u64
+
+    is_text(get(v, "at_load"), "{\"count\":0,\"chain\":20,\"signed\":-29}")
+    // the pen and the keys of frame 1; X is not in KEYINPUT
+    is_text(asked(v, ",\"fields\":[\"keys\",\"second\",\"bytes\",\"address\",\"register\",\"null\"]"),
+        "{\"ok\":true,\"run\":\"a\",$ID,\"source\":\"rows\",\"matched\":3,\"columns\":[\"frame\",\"keys\",\"second\",\"bytes\",\"address\",\"register\",\"null\"],\"total\":3,\"rows\":[[0,1023,20,\"0a0000\",33555464,null,null],[1,1022,20,\"0a0100\",33555464,null,null],[2,1023,null,\"0a0100\",264,null,null]]}")
+    is_text(get(v, "trace.register.changes.0.3"), "\"0x04000130@u16: 0x04000130 is an I/O register, which is not read; watch it to see what is written\"")
+    is_text(get(v, "trace.null.changes.0.3"), "\"[0x02000300]+4@u8: 0x00000004 is a null pointer\"")
+
+    is_text(get(v, "walks.list.changes.0.end"), "\"end\"")
+    is_text(get(v, "walks.list.changes.0.entries"), "[{\"at\":\"0x02000400\",\"v\":10,\"past\":20},{\"at\":\"0x02000420\",\"v\":20,\"past\":30},{\"at\":\"0x02000440\",\"v\":30,\"past\":null,\"why\":{\"past\":\"[node]+4@u32: 0x00000004 is a null pointer\"}}]")
+    is_text(get(v, "walks.list.changes.1.end"), "\"cycle\"")
+    is_text(get(v, "walks.list.changes.1.count"), "3")
+    is_text(get(v, "walks.list.changes.2.end"), "\"broken\"")
+    is_text(get(v, "walks.list.changes.2.why"), "\"the next entry at 0x00000100 is a null pointer\"")
+    is_text(get(v, "walks.short.changes.0.end"), "\"max\"")
+    is_text(get(v, "walks.short.changes.0.count"), "2")
+    // the or of frame 1 shows in the array, and nothing changes after it
+    is_text(get(v, "walks.array.changes.1.entries.0.v"), "266")
+    is_text(get(v, "walks.array.changes.2"), "\"no such item\"")
+
+    // every store is a hit and a write, three are stored
+    assert number(v, "breaks.store.hits") == count && number(v, "watches.count.writes") == count
+    is_text(get(v, "breaks.store.stored"), "3")
+    assert number(v, "breaks.odd.hits") == (count + 1u64) / 2u64
+    assert number(v, "breaks.odd.hits") + number(v, "breaks.odd.skipped_by_when") == number(v, "breaks.odd.reached")
+    assert get(v, "breaks.other.hits") == "0" && number(v, "breaks.other.skipped_by_opcode") == count
+    is_text(get(v, "breaks.never.reached"), "0")
+    is_text(asked(v, ",\"source\":\"hits:store\",\"fields\":[\"ran\",\"new\",\"old\",\"here\",\"ahead\",\"r0\",\"r15\",\"r1\"],\"limit\":2"),
+        "{\"ok\":true,\"run\":\"a\",$ID,\"source\":\"hits:store\",\"dropped\":\"${count - 3u64} hits counted and not stored: raise max_hits\",\"matched\":3,\"columns\":[\"frame\",\"ran\",\"new\",\"old\",\"here\",\"ahead\",\"r0\",\"r15\",\"r1\"],\"total\":3,\"rows\":[[0,true,1,0,33554460,33554468,\"0x00000001\",\"0x02000024\",\"0x02000100\"],[0,true,2,1,33554460,33554468,\"0x00000002\",\"0x02000024\",\"0x02000100\"]],\"next_offset\":2}")
+    is_text(asked(v, ",\"source\":\"writes:count\",\"fields\":[\"by\",\"pc\",\"addr\",\"size\",\"value\",\"old\"],\"offset\":1,\"limit\":1"),
+        "{\"ok\":true,\"run\":\"a\",$ID,\"source\":\"writes:count\",\"dropped\":\"${count - 3u64} writes counted and not stored: raise max_hits\",\"matched\":3,\"columns\":[\"frame\",\"by\",\"pc\",\"addr\",\"size\",\"value\",\"old\"],\"total\":3,\"rows\":[[0,\"arm9\",\"0x0200001C\",\"0x02000100\",4,2,1]],\"next_offset\":2}")
+    is_text(get(v, "watches.count.writers"), "[{\"by\":\"arm9\",\"pc\":\"0x0200001C\",\"writes\":$count}]")
+}
+
+fn queries(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let a: std.json.Value = json(ran(state, "$WHOLE$POKES", mut ar).answer)
+    let b: std.json.Value = json(ran(state, WHOLE, mut ar).answer)
+    let head: str = "{\"ok\":true,\"run\":\"a\",$ID,"
+    is_text(asked(a, ",\"fields\":[\"keys\",\"second\"],\"where\":[[\"keys\",\"==\",1023]],\"streaks\":true"),
+        "$head\"source\":\"rows\",\"matched\":2,\"total\":2,\"streaks\":[{\"from\":0,\"to\":0,\"frames\":1},{\"from\":2,\"to\":2,\"frames\":1}]}")
+    is_text(asked(a, ",\"fields\":[\"bytes\"],\"changes\":true"),
+        "$head\"source\":\"rows\",\"matched\":3,\"columns\":[\"frame\",\"bytes\"],\"total\":2,\"rows\":[[0,\"0a0000\"],[1,\"0a0100\"]]}")
+    is_text(asked(a, ",\"fields\":[\"list[1].v\",\"address&0xFF\",\"address>>8\"],\"frames\":[1,2]"),
+        "$head\"source\":\"rows\",\"matched\":2,\"columns\":[\"frame\",\"list[1].v\",\"address&0xFF\",\"address>>8\"],\"total\":2,\"rows\":[[1,20,8,131076],[2,null,8,1]]}")
+    is_text(asked(a, ",\"source\":\"walk:list\",\"group_by\":[\"at\"],\"limit\":2"),
+        "$head\"source\":\"walk:list\",\"matched\":6,\"group_by\":[\"at\"],\"total\":3,\"groups\":[{\"values\":[\"0x02000400\"],\"count\":2,\"first_frame\":0,\"last_frame\":1},{\"values\":[\"0x02000420\"],\"count\":2,\"first_frame\":0,\"last_frame\":1}],\"next_offset\":2}")
+    is_text(get(json(asked(a, ",\"source\":\"walk:array\",\"fields\":[\"i\",\"v\"]")), "rows"), "[[0,0,10],[0,1,20],[1,0,266],[1,1,20],[2,0,266],[2,1,20]]")
+    is_text(asked(a, ",\"where\":[[\"null\",\"==\",null],[\"second\",\"!=\",null],[\"count\",\">\",0]],\"fields\":[\"frame\"]"),
+        "$head\"source\":\"rows\",\"matched\":2,\"columns\":[\"frame\"],\"total\":2,\"rows\":[[0],[1]]}")
+    // null differs from no number, and a page that ends the rows has no next one
+    is_text(asked(a, ",\"where\":[[\"second\",\"!=\",20]],\"fields\":[\"frame\"]"),
+        "$head\"source\":\"rows\",\"matched\":0,\"columns\":[\"frame\"],\"total\":0,\"rows\":[]}")
+    is_text(asked(a, ",\"fields\":[\"keys\"],\"limit\":3"),
+        "$head\"source\":\"rows\",\"matched\":3,\"columns\":[\"frame\",\"keys\"],\"total\":3,\"rows\":[[0,1023],[1,1022],[2,1023]]}")
+    // how the walk went: a loop on frame 1, a head that points nowhere on frame 2
+    is_text(asked(a, ",\"fields\":[\"list.end\",\"list.count\",\"list.why\",\"short.end\"]"),
+        "$head\"source\":\"rows\",\"matched\":3,\"columns\":[\"frame\",\"list.end\",\"list.count\",\"list.why\",\"short.end\"],\"total\":3,\"rows\":[[0,\"end\",3,null,\"max\"],[1,\"cycle\",3,null,\"max\"],[2,\"broken\",0,\"the next entry at 0x00000100 is a null pointer\",\"max\"]]}")
+    // `changes` looks past the times, but not past a part of one
+    is_text(get(json(asked(a, ",\"fields\":[\"frame&1\"],\"changes\":true")), "rows"), "[[0,0],[1,1],[2,0]]")
+    is_text(get(json(asked(a, ",\"source\":\"writes:count\",\"fields\":[\"clock\",\"arm9_clock\",\"arm7_clock\",\"addr\"],\"changes\":true")), "total"), "1")
+    is_text(get(json(asked(a, ",\"source\":\"hits:store\",\"where\":[[\"r1\",\"==\",\"0X02000100\"]]")), "matched"), "3")
+    is_text(asked(a, ",\"where\":[[\"count\",\"==\",\"0x12G\"]]"), "bad_request where[0][2]: 0x12G is not a number")
+    is_text(asked(a, ",\"where\":[[\"nope\",\"==\",1]],\"fields\":[\"count\"]"), "bad_request where[0][0]: nope is not one of clock, lag, count, keys, second, register, null, bytes or address")
+    is_text(asked(a, ",\"group_by\":[\"lost[0].v\"]"), "bad_request group_by[0]: lost is not one of list, short or array")
+    is_text(asked(a, ",\"fields\":[\"list.size\"]"), "bad_request fields[0]: size is not one of end, count or why")
+    is_text(asked(a, ",\"fields\":[\"keys\",\"keys\"]"), "bad_request fields[1]: keys is given twice")
+    let lagged: std.json.Value = json("{\"kept\":true,\"frames\":4,\"from\":1,\"clocks\":[7,8,9],\"lag_frames\":[2]}")
+    is_text(get(json(asked(lagged, ",\"fields\":[\"lag&1\"]")), "rows"), "[[1,0],[2,1],[3,0]]")
+    is_text(get(json(asked(lagged, "")), "rows"), "[[1,7,false],[2,8,true],[3,9,false]]")
+    is_text(asked(a, ",\"fields\":[\"secnod\"]"), "bad_request fields[0]: secnod is not one of clock, lag, count, keys, second, register, null, bytes or address")
+    is_text(asked(a, ",\"source\":\"hits:stor\""), "bad_request source: stor is not one of store, odd, other or never")
+    is_text(asked(json("{\"ok\":true}"), ""), "bad_run not a kept run: it has no kept member")
+
+    // a table that is short says so, and is not called identical
+    let short: str = compared(a, a, ",\"source\":\"writes:count\"")
+    is_text(get(json(short), "identical"), "null")
+    let more: u64 = number(a, "watches.count.writes") - 3u64
+    is_text(get(json(short), "b.dropped"), "\"$more writes counted and not stored: raise max_hits\"")
+    is_text(get(json(asked(a, ",\"source\":\"hits:store\"")), "dropped"), get(a, "breaks.store.dropped"))
+    let other: std.json.Value = json(ran(state, ",\"frames\":3,\"trace\":{\"count\":\"0x02000100@u32\"}", mut ar).answer)
+    let wider: std.json.Value = json(compared(b, other, ""))
+    assert get(wider, "only_in_a.0") == "\"keys\"" && get(wider, "only_in_b") == "\"no such member\""
+    assert get(wider, "identical") == "null" && get(wider, "fields.count.differing") == "0"
+    is_text(get(json(compared(b, b, "")), "identical"), "true")
+
+    // the same entries on other frames are not the same walk
+    let still: str = "\"walks\":{\"w\":{\"fields\":[],\"changes\":[{\"frame\":FROM,\"entries\":[{\"at\":\"0x02000000\"}]}]}}"
+    let early: std.json.Value = json("{\"kept\":true,\"from\":0,\"frames\":2,${still.replace("FROM", "0")}}")
+    let later: std.json.Value = json("{\"kept\":true,\"from\":3,\"frames\":5,${still.replace("FROM", "3")}}")
+    let moved: std.json.Value = json(compared(early, later, ",\"source\":\"walk:w\""))
+    is_text(get(moved, "identical"), "false")
+    is_text(get(moved, "fields.frame.first"), "{\"frame\":0,\"frame_in_b\":3,\"row\":0,\"a\":0,\"b\":3}")
+    assert get(moved, "fields.at.differing") == "0"
+
+    let same: str = compared(b, b, ",\"fields\":[\"second\"]")
+    is_text(get(json(same), "identical"), "true")
+    let differ: std.json.Value = json(compared(a, b, ",\"fields\":[\"second\",\"keys\"]"))
+    is_text(get(differ, "identical"), "false")
+    is_text(get(differ, "fields.second"), "{\"differing\":1,\"first\":{\"frame\":2,\"row\":2,\"a\":null,\"b\":20}}")
+    is_text(get(differ, "fields.keys"), "{\"differing\":0}")
+    is_text(get(json(compared(a, b, ",\"source\":\"walk:array\",\"fields\":[\"v\"]")), "fields.v.first"), "{\"frame\":1,\"row\":2,\"a\":266,\"b\":10}")
+}
+
+/// A walk whose base in memory is 0 has no entries, an address below the null limit is
+/// taken when the request writes it, and a word that runs into a register names the register.
+fn odd_addresses(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let v: std.json.Value = json(ran(state, ",\"frames\":1,\"trace\":{\"edge\":{\"at\":\"[0x03FFFFFE]@u8\",\"cpu\":7}},\"walks\":{
+\"empty\":{\"array\":\"[0x02000300]\",\"stride\":4,\"count\":2,\"fields\":{\"x\":\"0@u32\"}},
+\"low\":{\"array\":\"0x40\",\"stride\":4,\"count\":1,\"fields\":{\"x\":\"node+4@u32\"}},
+\"head\":{\"list\":\"0x40\",\"next\":0,\"fields\":{\"x\":\"0@u32\"}}}", mut ar).answer)
+    is_text(get(v, "trace.edge.changes.0.3"), "\"[0x03FFFFFE]: 0x04000000 is an I/O register, which is not read; watch it to see what is written\"")
+    assert get(v, "walks.empty.changes.0.end") == "\"broken\"" && get(v, "walks.empty.changes.0.count") == "0"
+    is_text(get(v, "walks.empty.changes.0.why"), "\"[0x02000300]: 0x00000000 is a null pointer\"")
+    is_text(get(v, "walks.low.changes.0.entries.0.why.x"), "\"node+4@u32: nothing is mapped at 0x00000044\"")
+    is_text(get(v, "walks.head.changes.0.why"), "\"the next entry at 0x00000040 is not mapped\"")
+}
+
+/// A run that fills its memory says which frame to go on from, also when it is the last.
+fn out_of_memory(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let members: str = "\"breaks\":[{\"name\":\"b\",\"pc\":\"0x0200001C\"}]"
+    let first: u64 = number(json(ran(state, ",\"frames\":1,$members", mut ar).answer), "breaks.b.hits")
+    let how: str = "the run kept its 67108864 bytes; ask for fewer or smaller values"
+    // room for one hit of frame 0
+    let v: std.json.Value = json(ran_from(state, ",\"frames\":1,$members", MAX_BYTES - 90u64, mut ar).answer)
+    assert get(v, "stopped") == "\"memory\"" && get(v, "breaks.b.stored") == "1"
+    is_text(get(v, "breaks.b.dropped"), "\"${first - 1u64} hits counted and not stored: $how\"")
+    is_text(get(v, "next"), "\"the run stopped after frame 0 with 67108864 bytes kept: ask for fewer or smaller values\"")
+    // room for all of frame 0 and one of frame 1
+    let w: std.json.Value = json(ran_from(state, ",\"frames\":3,$members", MAX_BYTES - 96u64 * first - 90u64, mut ar).answer)
+    assert get(w, "frames") == "2" && number(w, "breaks.b.stored") == first + 1u64
+    is_text(get(w, "breaks.b.dropped"), "\"${number(w, "breaks.b.hits") - first - 1u64} hits counted and not stored: $how, or run again with \\\"from\\\": 1\"")
+    is_text(get(w, "next"), "\"the run stopped after frame 1 with 67108864 bytes kept: ask for fewer or smaller values, or go on with \\\"from\\\": 1\"")
+}
+
+/// Kept files that no run wrote are refused, not trusted.
+fn damaged_runs() needs { std.sys.Stdio } {
+    let step: str = "{\"frame\":0,\"entries\":[]}"
+    let cases: [(str, str, str); 8] = [
+        ("\"breaks\":{\"b\":{\"captures\":[],\"rows\":[{\"frame\":5},{\"frame\":2}]}}", "hits:b", "its rows are not in the order of their frames"),
+        ("\"breaks\":{\"b\":{\"captures\":[],\"rows\":[{\"frame\":4294967295}]}}", "hits:b", "a frame number is not a frame number"),
+        ("\"breaks\":[]", "hits:b", "breaks is a list, not an object"),
+        ("\"from\":0,\"frames\":1,\"clocks\":\"bad\"", "rows", "clocks is a string, not a list"),
+        ("\"from\":0,\"frames\":1,\"clocks\":[1],\"lag_frames\":[],\"trace\":[]", "rows", "trace is a list, not an object"),
+        ("\"from\":0,\"frames\":1,\"clocks\":[1],\"lag_frames\":[],\"trace\":{\"a\":{\"changes\":[3]}}", "rows", "a change is a number, not a list"),
+        ("\"from\":0,\"frames\":4000000000,\"walks\":{\"b\":{\"fields\":[],\"changes\":[]}}", "walk:b", "a frame number is not a frame number"),
+        ("\"from\":0,\"frames\":2,\"walks\":{\"b\":{\"fields\":[],\"changes\":[$step,$step]}}", "walk:b", "its changes are not in the order of their frames"),
+    ]
+    for i in 0u64..8u64 {
+        let (members, source, why) = cases[i]
+        is_text(asked(json("{\"kept\":true,$members}"), ",\"source\":\"$source\",\"streaks\":true"), "bad_run not a kept run: $why")
+    }
+    let entries: str = "{\"at\":\"0x02000000\"}"
+    for _ in 0u32..40u32 { entries = "$entries,{\"at\":\"0x02000000\"}" }
+    let long: std.json.Value = json("{\"kept\":true,\"from\":0,\"frames\":100000,\"walks\":{\"b\":{\"fields\":[],\"changes\":[{\"frame\":0,\"entries\":[$entries]}]}}}")
+    is_text(asked(long, ",\"source\":\"walk:b\""), "too_many_rows walk:b has more than 4000000 rows")
+    is_text(get(json(asked(long, ",\"source\":\"walk:b\",\"frames\":[7,8]")), "matched"), "82")
+}
+
+/// A console on which a poke is refused is as it was: the first byte is in the palette of
+/// the engine with power, the second in that of the one without.
+fn refused_poke(state: [u8], mut ar: nds.Arena) -> bool {
+    let sys: nds.Sys = nds.Sys.new()
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let none: Vec<u8> = []
+    try { load(state, none.view_of(), mut c9, mut c7, mut sys, mut ar)? } catch { Fail { .. } => return false }
+    !poke(mut sys, mut ar, nds.ARM9, 0x0500_03FFu32, 2u32, 0x0101u32) && peek(sys, ar, nds.ARM9, 0x0500_03FFu32) == Option.Some(0u8)
+}
+
+/// A held poke returns after another has changed the bytes, `or` and `andnot` change bits of
+/// what is there, and a byte of palette is written with its neighbour kept.
+fn pokes_over_frames(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let v: std.json.Value = json(ran(state, ",\"frames\":3,\"pokes\":[
+{\"at\":0,\"addr\":\"0x02000460@u32\",\"value\":1,\"hold\":true},{\"at\":1,\"addr\":\"0x02000460@u32\",\"value\":2},
+{\"at\":0,\"addr\":\"0x02000464@s8\",\"value\":-1},{\"at\":1,\"addr\":\"0x02000464@u8\",\"op\":\"andnot\",\"value\":2},
+{\"at\":0,\"addr\":\"0x05000001@u8\",\"value\":171}],
+\"trace\":{\"held\":\"0x02000460@u32\",\"bits\":\"0x02000464@u8\",\"colour\":\"0x05000000@u16\"}", mut ar).answer)
+    is_text(asked(v, ",\"fields\":[\"held\",\"bits\",\"colour\"]"),
+        "{\"ok\":true,\"run\":\"a\",$ID,\"source\":\"rows\",\"matched\":3,\"columns\":[\"frame\",\"held\",\"bits\",\"colour\"],\"total\":3,\"rows\":[[0,1,255,43776],[1,2,253,43776],[2,1,253,43776]]}")
+}
+
+/// Everything switched on, the console ends where a run that observes nothing ends it.
+fn unobserved(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let plain: Ran = ran(state, ",\"frames\":3", mut ar)
+    let seen: Ran = ran(state, "$WHOLE,\"expect\":[[\"0x02000100@u32\",\"==\",0]],\"until\":[\"0x02000100@u32\",\"==\",1]", mut ar)
+    // until is not reached: the counter passes 1 within the first frame
+    is_text(get(json(seen.answer), "stopped"), "\"frames\"")
+    let without_inputs: Ran = ran(state, ",\"frames\":3,\"trace\":{\"a\":\"0x02000404@u32\"},\"breaks\":[{\"name\":\"b\",\"pc\":\"0x02000024\"}],\"watches\":[{\"name\":\"w\",\"addr\":\"0x02000100\",\"len\":8}]", mut ar)
+    assert without_inputs.ts9 == plain.ts9 && without_inputs.r == plain.r && without_inputs.memory == plain.memory
+}
+
+fn stops_and_refusals(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let v: std.json.Value = json(ran(state, ",\"frames\":9,\"until\":[\"0x02000100@u32\",\">\",0]", mut ar).answer)
+    assert get(v, "stopped") == "\"until\"" && get(v, "frames") == "1"
+    let late: std.json.Value = json(ran(state, ",\"frames\":3,\"from\":2,\"trace\":{\"n\":\"0x02000100@u32\"},\"breaks\":[{\"name\":\"b\",\"pc\":\"0x0200001C\"}]", mut ar).answer)
+    assert get(late, "trace.n.changes.0.0") == "2" && get(late, "trace.n.changes.1") == "\"no such item\""
+    assert number(late, "breaks.b.hits") < number(late, "trace.n.changes.0.2")
+    is_text(get(late, "breaks.b.rows.0.frame"), "2")
+    let wants: [str; 6] = [
+        ",\"expect\":[[\"0x02000100@u32\",\"!=\",0]]",
+        ",\"expect\":[[\"[0x02000300]@u8\",\"==\",0]]",
+        ",\"pokes\":[{\"at\":0,\"addr\":\"0x04000130@u16\",\"value\":0}]",
+        ",\"watches\":[{\"name\":\"w\",\"addr\":\"[0x02000300]\",\"len\":4}]",
+        ",\"frames\":1,\"watches\":[{\"name\":\"w\",\"addr\":\"0xFFFF0000\",\"len\":4}]",
+        ",\"pokes\":[{\"at\":0,\"addr\":\"0x06000000@u16\",\"value\":0}]",
+    ]
+    let answers: [str; 6] = [
+        "\"expect_failed\" \"expect[0]: 0x02000100@u32 != 0 is false when the state loads\"",
+        "\"expect_failed\" \"expect[0]: [0x02000300]@u8 == 0 has a null side ([0x02000300]@u8: 0x00000000 is a null pointer) when the state loads\"",
+        "\"poke_failed\" \"pokes[0] on frame 0: the address does not hold memory that can be written\"",
+        "\"watch_failed\" \"watch w: [0x02000300] is a null pointer at the load\"",
+        "\"watch_failed\" \"watch w: its bytes reach empty space or a BIOS\"",
+        "\"poke_failed\" \"pokes[0] on frame 0: the address does not hold memory that can be written\"",
+    ]
+    // a run that fails keeps what it saw: frame 0 here, and the values at the load
+    let failed: std.json.Value = json(ran(state, ",\"frames\":3,\"at_load\":{\"head\":\"0x02000204@u32\"},\"trace\":{\"head\":\"0x02000204@u32\"},\"pokes\":[{\"at\":1,\"addr\":\"0x04000130@u16\",\"value\":0}]", mut ar).answer)
+    assert get(failed, "stopped") == "\"error\"" && get(failed, "frames") == "1"
+    assert get(failed, "at_load.head") == "33555456" && get(failed, "trace.head.changes.0.2") == "33555456"
+    is_text(get(json(asked(failed, "")), "rows.0.0"), "0")
+    // so does one that ends before its first observed frame
+    let early: std.json.Value = json(ran(state, ",\"frames\":9,\"from\":5,\"until\":[\"0x02000100@u32\",\">\",0]", mut ar).answer)
+    is_text(get(json(asked(early, "")), "total"), "0")
+
+    // a side without a value is told apart from a condition that is false
+    let nulls: std.json.Value = json(ran(state, ",\"frames\":2,\"until\":[1,\"==\",\"[0x02000300]@u8\"],\"breaks\":[{\"name\":\"b\",\"pc\":\"0x0200001C\",\"when\":[\"[r1+0x200]@u8\",\"==\",0]}]", mut ar).answer)
+    is_text(get(nulls, "null_in_until"), "{\"times\":2,\"first\":\"[0x02000300]@u8: 0x00000000 is a null pointer\"}")
+    assert number(nulls, "breaks.b.null_in_when.times") == number(nulls, "breaks.b.reached")
+    assert get(nulls, "breaks.b.skipped_by_when") == "0" && get(nulls, "breaks.b.hits") == "0"
+
+    // every comparison, at the value where it turns
+    let ten: str = "\"0x02000404@u8\""
+    let true_ones: str = "[$ten,\"==\",10],[$ten,\"!=\",11],[$ten,\"<\",11],[$ten,\">\",9],[$ten,\"<=\",10],[10,\">=\",$ten],[$ten,\"&\",2],[$ten,\"!&\",5]"
+    let _: Ran = ran(state, ",\"frames\":0,\"expect\":[$true_ones]", mut ar)
+    let false_ones: [str; 8] = ["\"==\",11", "\"!=\",10", "\"<\",10", "\">\",10", "\"<=\",9", "\">=\",11", "\"&\",5", "\"!&\",2"]
+    for i in 0u64..8u64 {
+        let v: std.json.Value = json(ran(state, ",\"frames\":0,\"expect\":[[$ten,${false_ones[i]}]]", mut ar).answer)
+        is_text(get(v, "error.code"), "\"expect_failed\"")
+    }
+    for i in 0u64..6u64 {
+        let v: std.json.Value = json(ran(state, wants[i], mut ar).answer)
+        is_text(get(v, "ok"), "false")
+        is_text("${get(v, "error.code")} ${get(v, "error.message")}", answers[i])
+    }
+}
+
+/// DMA channels 4 to 7 are the ARM7's.
+/// A console loaded for a request has a firmware image, though a savestate holds none.
+fn firmware_is_there(state: [u8], mut ar: nds.Arena) -> bool {
+    std.slice.fill(mut ar.b[nds.FIRMWARE..nds.FIRMWARE + 0x200u64], 0u8)
+    let sys: nds.Sys = nds.Sys.new()
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let none: Vec<u8> = Vec.new()
+    try { load(state, none.view_of(), mut c9, mut c7, mut sys, mut ar)? } catch {
+        _ => { return false },
+    }
+    let identifier: [u8; 4] = ['M', 'E', 'L', 'N']
+    std.bytes.load_u32_le(ar.b, nds.FIRMWARE + 8u64) == std.bytes.load_u32_le(identifier, 0u64)
+}
+
+fn clocks_of_writers() {
+    let on7: [bool; 11] = [false, true, false, false, false, false, true, true, true, true, true]
+    for i in 0u32..11u32 { assert on_arm7(i) == on7[i.to_u64()] }
+    assert nds.WRITER_DMA == 2u32 && nds.WRITER_CAPTURE == 10u32
+}
+
+/// Each bad request and its whole answer: the message, then what to do.
+fn bad_requests() needs { std.sys.Stdio } {
+    let cases: [(str, str); 33] = [
+        (",\"frames\":0,\"inputs\":[{\"at\":0,\"keys\":[\"A\"]}]",
+            "inputs[0].at: frame 0 is past the run, which has no frames | ask for more frames"),
+        (",\"frame\":3",
+            "frame: unknown field; the fields here are state, rom, save, bios, keep, frames, from, max_hits, inputs, pokes, expect, until, at_load, trace, walks, breaks or watches | did you mean frames?"),
+        (",\"frames\":1,\"frames\":2",
+            "frames: given twice | keep one of them"),
+        (",\"frames\":\"ten\"",
+            "frames: ten is not an integer from 0 to 100000 | give an integer from 0 to 100000"),
+        (",\"max_hits\":0",
+            "max_hits: 0 is not an integer from 1 to 1000000 | give an integer from 1 to 1000000"),
+        (",\"save\":\"x\"",
+            "save: a save belongs to a cartridge | name its ROM in rom"),
+        (",\"trace\":{\"a\":\"0x02000000+@u16\"}",
+            "trace.a: 0x02000000+@u16, character 12: expected a number, a name or [ | write an expression like [0x02000000]+8, with no spaces"),
+        (",\"trace\":{\"a\":\"0x02000000@u17\"}",
+            "trace.a: 0x02000000@u17, character 11: u17 is not a type | use u8, s8, u16, s16, u32, s32 or hex:N with N from 1 to 65536"),
+        (",\"trace\":{\"a\":\"r0@u32\"}",
+            "trace.a: r0@u32, character 1: r0 has a value only in a break's capture and when | use an address here"),
+        (",\"trace\":{\"a\":\"0x02000000\"}",
+            "trace.a: 0x02000000 reports the number itself | to read memory there write 0x02000000@u16, or another type"),
+        (",\"trace\":{\"a\":7}",
+            "trace.a: a number reports itself | to read memory there write it as \"0x...@u16\""),
+        (",\"trace\":{\"frame\":\"0x02000000@u32\"}",
+            "trace.frame: frame is a column every result has | rename it"),
+        (",\"trace\":{\"a\":{\"at\":\"0x0@u8\",\"cpu\":8}}",
+            "trace.a.cpu: 8 is not a CPU | give 9 for the ARM9 or 7 for the ARM7"),
+        (",\"inputs\":[{\"at\":0,\"keys\":[\"Start\"]}]",
+            "inputs[0].keys[0]: Start is not one of A, B, SELECT, START, RIGHT, LEFT, UP, DOWN, R, L, X or Y | did you mean START?"),
+        (",\"inputs\":[{\"at\":99,\"keys\":[\"A\"]}]",
+            "inputs[0].at: frame 99 is past the run, which has frames 0 to 59 | ask for more frames or an earlier one"),
+        (",\"inputs\":[{\"at\":0}]",
+            "inputs[0]: it holds nothing | give keys or touch"),
+        (",\"inputs\":[{\"at\":0,\"touch\":[1,192]}]",
+            "inputs[0].touch[1]: 192 is not an integer from 0 to 191 | give an integer from 0 to 191"),
+        (",\"inputs\":[{\"at\":0,\"for\":2,\"touch\":[1,2]},{\"at\":1,\"touch\":[3,4]}]",
+            "inputs[1].touch: inputs[0] touches in the same frames | one pen touches one point at a time"),
+        (",\"pokes\":[{\"at\":0,\"addr\":\"0x02000000\",\"value\":1}]",
+            "pokes[0].addr: 0x02000000 does not say how many bytes to write | add @u8, @u16, @u32 or a signed type"),
+        (",\"pokes\":[{\"at\":0,\"addr\":\"0x02000000@u8\",\"value\":256}]",
+            "pokes[0].value: 256 is not an integer from 0 to 255 | give an integer from 0 to 255"),
+        (",\"pokes\":[{\"at\":0,\"addr\":\"0x02000000@u8\",\"value\":1,\"op\":\"xor\"}]",
+            "pokes[0].op: xor is not one of set, or or andnot | did you mean or?"),
+        (",\"expect\":[[\"0x02000000@u16\",\"=\",0]]",
+            "expect[0][1]: = is not a comparison | use ==, !=, <, >, <=, >=, & or !&"),
+        (",\"until\":[\"0x02000000@hex:2\",\"==\",0]",
+            "until[0]: 0x02000000@hex:2 is bytes; a condition compares numbers | use u8, u16 or u32"),
+        (",\"until\":[\"0x02000000\",\"==\",1]",
+            "until: 0x02000000 == 1 compares two numbers | to read memory at an address write it as \"0x...@u16\", or another type"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"capture\":{\"pc\":\"pc\",\"a\":\"r00\"}}]",
+            "breaks[0].capture.a: r00, character 1: r00 is not a register or a number | use r0 to r15, sp, lr, pc, a number or [..]"),
+        (",\"walks\":{\"w\":{\"array\":\"0x02000000\",\"stride\":1,\"count\":4096,\"fields\":{\"v\":\"0@hex:8192\"}}}",
+            "the request: its traces and walks can take 67223592 bytes a frame, and a run keeps 67108864 | ask for fewer entries or shorter hex values"),
+        (",\"walks\":{\"w\":{\"list\":\"0x02000000\",\"array\":\"0x02000000\",\"fields\":{\"v\":\"0@u8\"}}}",
+            "walks.w: a walk has list or array, one of the two | give one"),
+        (",\"walks\":{\"w\":{\"list\":\"0x02000000\",\"next\":0,\"fields\":{\"v\":\"8\"}}}",
+            "walks.w.fields.v: the offset 8 needs a type | write 8@u32, or another type"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":\"0x02000001\"}]",
+            "breaks[0].pc: an instruction's address is even, also in Thumb code | give the address without bit 0"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0},{\"name\":\"b\",\"pc\":2}]",
+            "breaks[1].name: the name b is used twice | give each its own name"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"capture\":{\"r0\":\"r1\"}}]",
+            "breaks[0].capture.r0: r0 is a register, which every hit has | rename it"),
+        (",\"watches\":[{\"name\":\"w\",\"addr\":\"0x02000000@u32\",\"len\":4}]",
+            "watches[0].addr: 0x02000000@u32 reads at the address; this wants the address itself | leave out the @type, or write [..] for the word there"),
+        (",\"watches\":[{\"name\":\"w\",\"addr\":\"0x02000000\"}]",
+            "watches[0].len: missing | add it"),
+    ]
+    for i in 0u64..33u64 {
+        let (members, answer) = cases[i]
+        try {
+            let _: Request = parse_request(request(members))?
+            std.sys.Stdio.eprintln("accepted $members")
+            assert false
+        } catch {
+            Fail { code, message, next } => is_text("$code $message | $next", "bad_request $answer"),
+        }
+    }
+}
+
+@c_fn("core_observe_test")
+fn observe_test(mut ar: nds.Arena) -> u32 {
+    provide { std.sys.Host } {
+        let state: Vec<u8> = made_state(mut ar)
+        values_and_walks(state.view_of(), mut ar)
+        queries(state.view_of(), mut ar)
+        odd_addresses(state.view_of(), mut ar)
+        out_of_memory(state.view_of(), mut ar)
+        damaged_runs()
+        assert refused_poke(state.view_of(), mut ar)
+        pokes_over_frames(state.view_of(), mut ar)
+        unobserved(state.view_of(), mut ar)
+        stops_and_refusals(state.view_of(), mut ar)
+        assert firmware_is_there(state.view_of(), mut ar)
+        clocks_of_writers()
+        bad_requests()
+        1u32
+    }
+}
+
+test "a run answers what was asked, queries it again, and changes nothing by looking" {
+    provide { std.os.Libc } {
+        provide { std.Unsafe } {
+            provide { std.sys.Host, TestOs, TestEntry, TestCall } {
+                std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
+                let at: i64 = TestOs.mmap(0u64, std.mem.size_of<nds.Arena>(), 3i32, 34i32, -1i32, 0i64)
+                assert at > 0i64
+                assert TestCall.enter(std.ffi.CFn.raw(TestEntry.enter()), at.to_u64()) == 1u32
+            }
+        }
+    }
+}

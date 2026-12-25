@@ -1,0 +1,618 @@
+/// The `run` request: every part is parsed and checked before anything runs.
+namespace observe;
+
+pub const MAX_FRAMES: u32 = 100000
+pub const MAX_BREAKS: u64 = 256
+pub const MAX_WATCHES: u64 = 64
+pub const MAX_OBSERVED: u64 = 256
+pub const MAX_WALKS: u64 = 64
+pub const MAX_WATCH_LEN: u32 = 4096
+pub const MAX_NODES: u32 = 4096
+pub const DEFAULT_FRAMES: u32 = 60
+pub const DEFAULT_MAX_HITS: u32 = 20000
+
+const KEYS: [str; 12] = ["A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y"]
+
+/// An expression read with the memory of one CPU, or a number given as such.
+pub struct Observed {
+    pub num: u32,
+    pub expr: Expr,
+    pub number: Option<i64>,
+}
+
+pub struct Named {
+    pub name: str,
+    pub value: Observed,
+}
+
+@derive(Copy, Eq)
+pub enum Compare {
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    /// Some bit of the right side is set in the left.
+    And,
+    /// No bit of the right side is set in the left.
+    NotAnd,
+}
+
+pub struct Condition {
+    pub left: Observed,
+    pub op: Compare,
+    pub right: Observed,
+}
+
+/// Keys held and the pen down from frame `at` for `len` frames.
+@derive(Copy)
+pub struct Input {
+    pub at: u32,
+    pub len: u32,
+    /// One bit a pressed key, in the order of `KEYS`.
+    pub keys: u32,
+    pub touch: bool,
+    pub x: u8,
+    pub y: u8,
+}
+
+@derive(Copy, Eq)
+pub enum PokeOp {
+    Set,
+    Or,
+    AndNot,
+}
+
+/// A write made before frame `at`, and before every later one when `hold`.
+pub struct Poke {
+    pub at: u32,
+    pub addr: Observed,
+    pub op: PokeOp,
+    pub value: u32,
+    pub hold: bool,
+}
+
+pub enum WalkKind {
+    /// Follow the word at `node + next` from `head` until it is 0.
+    List { head: Expr, next: u32, max: u32 },
+    Array { base: Expr, stride: u32, count: u32 },
+}
+
+pub enum FieldKind {
+    /// The value at `node + offset`.
+    At { offset: u32, ty: Type },
+    Expr { expr: Expr },
+}
+
+pub struct Field {
+    pub name: str,
+    pub kind: FieldKind,
+}
+
+pub struct Walk {
+    pub name: str,
+    pub num: u32,
+    pub kind: WalkKind,
+    pub fields: Vec<Field>,
+}
+
+pub struct CaptureValue {
+    pub name: str,
+    pub expr: Expr,
+}
+
+/// A stop before the instruction at `pc`, recorded as a hit.
+pub struct Break {
+    pub name: str,
+    pub num: u32,
+    pub pc: u32,
+    pub capture: Vec<CaptureValue>,
+    pub when: Option<Condition>,
+    /// The instruction a hit must have there.
+    pub opcode: Option<u32>,
+}
+
+pub struct Watch {
+    pub name: str,
+    pub num: u32,
+    pub addr: Expr,
+    pub len: u32,
+}
+
+pub struct Request {
+    pub state: str,
+    pub rom: str,
+    pub save: str,
+    pub bios: str,
+    /// Where to keep the whole result for `query` and `compare`, or nothing.
+    pub keep: str,
+    pub frames: u32,
+    /// The first frame observed; the frames before it run as usual.
+    pub from: u32,
+    pub max_hits: u32,
+    pub inputs: Vec<Input>,
+    pub pokes: Vec<Poke>,
+    pub expect: Vec<Condition>,
+    pub until: Option<Condition>,
+    pub at_load: Vec<Named>,
+    pub trace: Vec<Named>,
+    pub walks: Vec<Walk>,
+    pub breaks: Vec<Break>,
+    pub watches: Vec<Watch>,
+}
+
+fn cpu_field(path: str, v: std.json.Value) -> u32 fails { Fail } {
+    match member(v, "cpu") {
+        Option.None => nds.ARM9,
+        Option.Some(c) => {
+            let at: str = join_path(path, "cpu")
+            let n: i64 = integer(at, c, 7i64, 9i64)?
+            if n == 8i64 { fail bad(at, "8 is not a CPU", "give 9 for the ARM9 or 7 for the ARM7") }
+            if n == 9i64 { nds.ARM9 } else { nds.ARM7 }
+        }
+    }
+}
+
+/// An expression given as a string, or as {"at": string, "cpu": 7}; `num` is the CPU when
+/// none is given. A number stands for itself.
+fn observed(path: str, v: std.json.Value, num: u32, scope: Scope) -> Observed fails { Fail } {
+    match v {
+        .Str { value } => Observed { num, expr: parse_expr(path, value, scope)?, number: Option.None },
+        .Number { value } => {
+            let n: i64 = integer(path, v, -0x8000_0000i64, 0xFFFF_FFFFi64)?
+            let expr: Expr = Expr { ops: [], steps: [], ty: Option.None, text: value.text.clone() }
+            Observed { num, expr: move expr, number: Option.Some(n) }
+        }
+        .Object { keys: _, values: _ } => {
+            let allowed: [str; 2] = ["at", "cpu"]
+            members(path, v, allowed[0u64..2u64])?
+            let at: std.json.Value = required(path, v, "at")?
+            let text: str = string(join_path(path, "at"), at)?
+            let own: u32 = if member(v, "cpu") is .None { num } else { cpu_field(path, v)? }
+            Observed { num: own, expr: parse_expr(join_path(path, "at"), text, scope)?, number: Option.None }
+        }
+        _ => fail bad(path, "expected an expression, got ${kind_of(v)}", "give a string like \"0x02000000@u32\""),
+    }
+}
+
+/// A value to report, which must be able to change: a bare number would report itself.
+fn reported(path: str, v: std.json.Value, num: u32, scope: Scope) -> Observed fails { Fail } {
+    if v is .Number { .. } { fail bad(path, "a number reports itself", "to read memory there write it as \"0x...@u16\"") }
+    let o: Observed = observed(path, v, num, scope)?
+    if !can_change(o) {
+        fail bad(path, "${o.expr.text} reports the number itself", "to read memory there write ${o.expr.text}@u16, or another type")
+    }
+    o
+}
+
+fn named_values(path: str, v: std.json.Value, scope: Scope) -> Vec<Named> fails { Fail } {
+    let keys: Vec<str> = object_keys(path, v)?
+    if keys.len() > MAX_OBSERVED { fail bad(path, "more than $MAX_OBSERVED values", "ask for fewer") }
+    let out: Vec<Named> = []
+    for i in 0..keys.len() {
+        let at: str = join_path(path, keys[i])
+        check_name(at, keys[i])?
+        let item: std.json.Value = required(path, v, keys[i])?
+        out.push(Named { name: keys[i].clone(), value: reported(at, item, nds.ARM9, scope)? })
+    }
+    out
+}
+
+fn compare_op(path: str, word: str) -> Compare fails { Fail } {
+    match word {
+        "==" => Compare.Eq,
+        "!=" => Compare.Ne,
+        "<" => Compare.Lt,
+        ">" => Compare.Gt,
+        "<=" => Compare.Le,
+        ">=" => Compare.Ge,
+        "&" => Compare.And,
+        "!&" => Compare.NotAnd,
+        _ => fail bad(path, "$word is not a comparison", "use ==, !=, <, >, <=, >=, & or !&"),
+    }
+}
+
+/// The comparison as a request writes it.
+pub fn op_word(op: Compare) -> str {
+    match op {
+        .Eq => "==",
+        .Ne => "!=",
+        .Lt => "<",
+        .Gt => ">",
+        .Le => "<=",
+        .Ge => ">=",
+        .And => "&",
+        .NotAnd => "!&",
+    }
+}
+
+/// Whether the value comes from memory or a register.
+fn can_change(o: Observed) -> bool { o.expr.ty is .Some(_) || reads(o.expr) }
+
+/// [value, op, value], of which one side at least can change.
+fn condition(path: str, v: std.json.Value, num: u32, scope: Scope) -> Condition fails { Fail } {
+    let items: Vec<std.json.Value> = list_items(path, v)?
+    if items.len() != 3u64 { fail bad(path, "a condition has three parts: a value, a comparison and a value", "write it like [\"0x02000000@u16\", \"!=\", 0]") }
+    let left: Observed = observed("$path[0]", items[0u64], num, scope)?
+    let word: str = string("$path[1]", items[1u64])?
+    let op: Compare = compare_op("$path[1]", word)?
+    let right: Observed = observed("$path[2]", items[2u64], num, scope)?
+    for i in 0u64..2u64 {
+        let side: str = if i == 0u64 { "$path[0]" } else { "$path[2]" }
+        let text: str = if i == 0u64 { left.expr.text.clone() } else { right.expr.text.clone() }
+        let ty: Option<Type> = if i == 0u64 { left.expr.ty } else { right.expr.ty }
+        if ty is .Some(t) {
+            if t.hex { fail bad(side, "$text is bytes; a condition compares numbers", "use u8, u16 or u32") }
+        }
+    }
+    if !can_change(left) && !can_change(right) {
+        fail bad(path, "${left.expr.text} $word ${right.expr.text} compares two numbers", "to read memory at an address write it as \"0x...@u16\", or another type")
+    }
+    Condition { left: move left, op, right: move right }
+}
+
+fn key_bit(path: str, name: str) -> u32 fails { Fail } {
+    for i in 0u32..12u32 {
+        if KEYS[i.to_u64()] == name { return 1u32 << i }
+    }
+    fail not_one_of(path, name, KEYS[0u64..12u64])
+}
+
+/// A frame of the run.
+fn frame_field(path: str, v: std.json.Value, frames: u32) -> u32 fails { Fail } {
+    let at: u32 = u32_value(path, v, 0u32, MAX_FRAMES)?
+    if frames == 0u32 { fail bad(path, "frame $at is past the run, which has no frames", "ask for more frames") }
+    if at >= frames { fail bad(path, "frame $at is past the run, which has frames 0 to ${frames - 1u32}", "ask for more frames or an earlier one") }
+    at
+}
+
+fn parse_input(path: str, v: std.json.Value, frames: u32) -> Input fails { Fail } {
+    let allowed: [str; 4] = ["at", "for", "keys", "touch"]
+    members(path, v, allowed[0u64..4u64])?
+    let at: u32 = frame_field(join_path(path, "at"), required(path, v, "at")?, frames)?
+    let len: u32 = match member(v, "for") {
+        Option.Some(x) => u32_value(join_path(path, "for"), x, 1u32, MAX_FRAMES)?,
+        Option.None => 1u32,
+    }
+    let keys: u32 = 0u32
+    if member(v, "keys") is .Some(x) {
+        let names: Vec<std.json.Value> = list_items(join_path(path, "keys"), x)?
+        for i in 0..names.len() {
+            let at_key: str = "$path.keys[$i]"
+            keys |= key_bit(at_key, string(at_key, names[i])?)?
+        }
+    }
+    let touch: bool = false
+    let x: u8 = 0u8
+    let y: u8 = 0u8
+    if member(v, "touch") is .Some(t) {
+        let where: str = join_path(path, "touch")
+        let point: Vec<std.json.Value> = list_items(where, t)?
+        if point.len() != 2u64 { fail bad(where, "a touch is [x, y]", "give two numbers") }
+        x = u32_value("$where[0]", point[0u64], 0u32, 255u32)?.to_u8()
+        y = u32_value("$where[1]", point[1u64], 0u32, 191u32)?.to_u8()
+        touch = true
+    }
+    if keys == 0u32 && !touch { fail bad(path, "it holds nothing", "give keys or touch") }
+    Input { at, len, keys, touch, x, y }
+}
+
+/// The value of a poke, in the range of its type.
+fn poke_value(path: str, v: std.json.Value, ty: Type, op: PokeOp) -> u32 fails { Fail } {
+    let bits: u32 = ty.size << 3u32
+    let top: i64 = (1i64 << bits.to_i64()) - 1i64
+    let signed: bool = ty.signed && op == PokeOp.Set
+    let lo: i64 = if signed { -(1i64 << (bits - 1u32).to_i64()) } else { 0i64 }
+    let hi: i64 = if signed { (1i64 << (bits - 1u32).to_i64()) - 1i64 } else { top }
+    let n: i64 = integer(path, v, lo, hi)?
+    (n.to_u64() & top.to_u64()).to_u32()
+}
+
+fn parse_poke(path: str, v: std.json.Value, frames: u32) -> Poke fails { Fail } {
+    let allowed: [str; 5] = ["at", "addr", "op", "value", "hold"]
+    members(path, v, allowed[0u64..5u64])?
+    let at: u32 = frame_field(join_path(path, "at"), required(path, v, "at")?, frames)?
+    let addr: Observed = observed(join_path(path, "addr"), required(path, v, "addr")?, nds.ARM9, PLAIN)?
+    let at_addr: str = join_path(path, "addr")
+    let Option.Some(ty) = addr.expr.ty else { fail bad(at_addr, "${addr.expr.text} does not say how many bytes to write", "add @u8, @u16, @u32 or a signed type") }
+    if ty.hex { fail bad(at_addr, "a poke writes a number", "use @u8, @u16 or @u32, one poke each") }
+    let op: PokeOp = match member(v, "op") {
+        Option.None => PokeOp.Set,
+        Option.Some(x) => {
+            let word: str = string(join_path(path, "op"), x)?
+            let names: [str; 3] = ["set", "or", "andnot"]
+            match word {
+                "set" => PokeOp.Set,
+                "or" => PokeOp.Or,
+                "andnot" => PokeOp.AndNot,
+                _ => fail not_one_of(join_path(path, "op"), word, names[0u64..3u64]),
+            }
+        }
+    }
+    let value: u32 = poke_value(join_path(path, "value"), required(path, v, "value")?, ty, op)?
+    let hold: bool = match member(v, "hold") {
+        Option.Some(x) => boolean(join_path(path, "hold"), x)?,
+        Option.None => false,
+    }
+    Poke { at, addr: move addr, op, value, hold }
+}
+
+fn parse_field(path: str, name: str, v: std.json.Value) -> Field fails { Fail } {
+    let text: str = string(path, v)?
+    let expr: Expr = parse_expr(path, text, Scope { registers: false, node: true })?
+    let at_node: bool = false
+    for i in 0..expr.ops.len() {
+        if expr.ops[i] is .Node { at_node = true }
+    }
+    let kind: FieldKind = if at_node {
+        FieldKind.Expr { expr: move expr }
+    } else {
+        let offset: u32 = match (expr.ops.len() == 1u64, expr.ops[0u64]) {
+            (true, .Const { v }) => v,
+            _ => fail bad(path, "$text does not use node, so every entry would give the same", "write an offset like 8@u32, or [node+8]+4@u16"),
+        }
+        let Option.Some(ty) = expr.ty else { fail bad(path, "the offset $text needs a type", "write $text@u32, or another type") }
+        FieldKind.At { offset, ty }
+    }
+    Field { name: name.clone(), kind: move kind }
+}
+
+/// An address without a type.
+fn address(path: str, v: std.json.Value) -> Expr fails { Fail } {
+    let text: str = string(path, v)?
+    let e: Expr = parse_expr(path, text, PLAIN)?
+    if e.ty is .Some(_) { fail bad(path, "$text reads at the address; this wants the address itself", "leave out the @type, or write [..] for the word there") }
+    e
+}
+
+fn parse_walk(path: str, name: str, v: std.json.Value) -> Walk fails { Fail } {
+    let allowed: [str; 8] = ["list", "array", "next", "max", "stride", "count", "fields", "cpu"]
+    members(path, v, allowed[0u64..8u64])?
+    let list: Option<std.json.Value> = member(v, "list")
+    let array: Option<std.json.Value> = member(v, "array")
+    if (list is .Some(_)) == (array is .Some(_)) { fail bad(path, "a walk has list or array, one of the two", "give one") }
+    let kind: WalkKind = match list {
+        Option.Some(head) => {
+            if member(v, "stride") is .Some(_) || member(v, "count") is .Some(_) { fail bad(path, "stride and count are an array's", "a list has next and max") }
+            let next: u32 = u32_value(join_path(path, "next"), required(path, v, "next")?, 0u32, 0x10_0000u32)?
+            let max: u32 = match member(v, "max") {
+                Option.Some(x) => u32_value(join_path(path, "max"), x, 1u32, MAX_NODES)?,
+                Option.None => 64u32,
+            }
+            WalkKind.List { head: address(join_path(path, "list"), head)?, next, max }
+        }
+        Option.None => {
+            if member(v, "next") is .Some(_) || member(v, "max") is .Some(_) { fail bad(path, "next and max are a list's", "an array has stride and count") }
+            let base: std.json.Value = required(path, v, "array")?
+            let stride: u32 = u32_value(join_path(path, "stride"), required(path, v, "stride")?, 1u32, 0x10_0000u32)?
+            let count: u32 = u32_value(join_path(path, "count"), required(path, v, "count")?, 1u32, MAX_NODES)?
+            WalkKind.Array { base: address(join_path(path, "array"), base)?, stride, count }
+        }
+    }
+    let fields_at: str = join_path(path, "fields")
+    let given: std.json.Value = required(path, v, "fields")?
+    let names: Vec<str> = object_keys(fields_at, given)?
+    if names.len() == 0u64 || names.len() > MAX_OBSERVED { fail bad(fields_at, "a walk has 1 to $MAX_OBSERVED fields", "name what to read of each entry") }
+    let fields: Vec<Field> = []
+    for i in 0..names.len() {
+        let at: str = join_path(fields_at, names[i])
+        check_name(at, names[i])?
+        fields.push(parse_field(at, names[i], required(fields_at, given, names[i])?)?)
+    }
+    Walk { name: name.clone(), num: cpu_field(path, v)?, kind: move kind, fields: move fields }
+}
+
+fn parse_break(path: str, v: std.json.Value) -> Break fails { Fail } {
+    let allowed: [str; 6] = ["name", "pc", "cpu", "capture", "when", "expect_opcode"]
+    members(path, v, allowed[0u64..6u64])?
+    let name: str = string(join_path(path, "name"), required(path, v, "name")?)?
+    check_name(join_path(path, "name"), name)?
+    let num: u32 = cpu_field(path, v)?
+    let pc: u32 = u32_value(join_path(path, "pc"), required(path, v, "pc")?, 0u32, 0xFFFF_FFFFu32)?
+    if (pc & 1u32) != 0u32 { fail bad(join_path(path, "pc"), "an instruction's address is even, also in Thumb code", "give the address without bit 0") }
+    let scope: Scope = Scope { registers: true, node: false }
+    let capture: Vec<CaptureValue> = []
+    if member(v, "capture") is .Some(given) {
+        let at: str = join_path(path, "capture")
+        let names: Vec<str> = object_keys(at, given)?
+        if names.len() > MAX_OBSERVED { fail bad(at, "more than $MAX_OBSERVED values", "ask for fewer") }
+        for i in 0..names.len() {
+            let field: str = join_path(at, names[i])
+            check_name(field, names[i])?
+            if is_register_name(names[i]) { fail bad(field, "${names[i]} is a register, which every hit has", "rename it") }
+            let text: str = string(field, required(at, given, names[i])?)?
+            let expr: Expr = parse_expr(field, text, scope)?
+            if expr.ty is .None && !reads(expr) { fail bad(field, "$text captures the number itself", "to read memory there write $text@u16, or another type") }
+            capture.push(CaptureValue { name: names[i].clone(), expr: move expr })
+        }
+    }
+    let when: Option<Condition> = match member(v, "when") {
+        Option.Some(c) => Option.Some(condition(join_path(path, "when"), c, num, scope)?),
+        Option.None => Option.None,
+    }
+    let opcode: Option<u32> = match member(v, "expect_opcode") {
+        Option.Some(x) => Option.Some(u32_value(join_path(path, "expect_opcode"), x, 0u32, 0xFFFF_FFFFu32)?),
+        Option.None => Option.None,
+    }
+    Break { name: move name, num, pc, capture: move capture, when: move when, opcode }
+}
+
+fn is_register_name(name: str) -> bool {
+    if name == "cpsr" { return true }
+    for i in 0u32..16u32 {
+        if name == "r$i" { return true }
+    }
+    false
+}
+
+fn parse_watch(path: str, v: std.json.Value) -> Watch fails { Fail } {
+    let allowed: [str; 4] = ["name", "addr", "len", "cpu"]
+    members(path, v, allowed[0u64..4u64])?
+    let name: str = string(join_path(path, "name"), required(path, v, "name")?)?
+    check_name(join_path(path, "name"), name)?
+    let addr: Expr = address(join_path(path, "addr"), required(path, v, "addr")?)?
+    let len: u32 = u32_value(join_path(path, "len"), required(path, v, "len")?, 1u32, MAX_WATCH_LEN)?
+    Watch { name: move name, num: cpu_field(path, v)?, addr: move addr, len }
+}
+
+/// Most bytes one frame of the traces and walks can take.
+fn frame_bytes(trace: [Named], walks: [Walk]) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..trace.len() { n += 32u64 + text_bytes(trace[i].value.expr.ty) }
+    for i in 0..walks.len() {
+        let entry: u64 = 4u64
+        for k in 0..walks[i].fields.len() {
+            entry += 24u64 + match walks[i].fields[k].kind {
+                .At { offset: _, ty } => text_bytes(Option.Some(ty)),
+                .Expr { expr } => text_bytes(expr.ty),
+            }
+        }
+        let entries: u32 = match walks[i].kind {
+            .List { head: _, next: _, max } => max,
+            .Array { base: _, stride: _, count } => count,
+        }
+        n += 40u64 + entries.to_u64() * entry
+    }
+    n
+}
+
+fn text_bytes(ty: Option<Type>) -> u64 {
+    let Option.Some(t) = ty else { return 0u64 }
+    if t.hex { t.size.to_u64() * 2u64 } else { 0u64 }
+}
+
+fn unique(path: str, names: [str], name: str) fails { Fail } {
+    for i in 0..names.len() {
+        if names[i] == name { fail bad(path, "the name $name is used twice", "give each its own name") }
+    }
+}
+
+const RUN_FIELDS: [str; 17] = ["state", "rom", "save", "bios", "keep", "frames", "from", "max_hits", "inputs",
+    "pokes", "expect", "until", "at_load", "trace", "walks", "breaks", "watches"]
+
+fn path_field(v: std.json.Value, key: str) -> str fails { Fail } {
+    match member(v, key) {
+        Option.Some(x) => {
+            let s: str = string(key, x)?
+            if s == "" { fail bad(key, "an empty path", "name a file or leave the field out") }
+            s
+        }
+        Option.None => "",
+    }
+}
+
+/// Checks a `run` request.
+pub fn parse_request(v: std.json.Value) -> Request fails { Fail } {
+    members("", v, RUN_FIELDS[0u64..17u64])?
+    let state: str = path_field(v, "state")?
+    if state == "" { fail bad("state", "missing", "name the savestate to run from") }
+    let rom: str = path_field(v, "rom")?
+    let save: str = path_field(v, "save")?
+    if save != "" && rom == "" { fail bad("save", "a save belongs to a cartridge", "name its ROM in rom") }
+    let bios: str = path_field(v, "bios")?
+    if bios == "" { fail bad("bios", "missing", "name the directory with bios9.bin and bios7.bin") }
+    let frames: u32 = match member(v, "frames") {
+        Option.Some(x) => u32_value("frames", x, 0u32, MAX_FRAMES)?,
+        Option.None => DEFAULT_FRAMES,
+    }
+    let from: u32 = match member(v, "from") {
+        Option.Some(x) => frame_field("from", x, frames)?,
+        Option.None => 0u32,
+    }
+    let max_hits: u32 = match member(v, "max_hits") {
+        Option.Some(x) => u32_value("max_hits", x, 1u32, 1_000_000u32)?,
+        Option.None => DEFAULT_MAX_HITS,
+    }
+    let inputs: Vec<Input> = []
+    if member(v, "inputs") is .Some(x) {
+        let items: Vec<std.json.Value> = list_items("inputs", x)?
+        for i in 0..items.len() {
+            let next: Input = parse_input("inputs[$i]", items[i], frames)?
+            for j in 0..inputs.len() {
+                let other: Input = inputs[j]
+                if next.touch && other.touch && next.at < other.at + other.len && other.at < next.at + next.len {
+                    fail bad("inputs[$i].touch", "inputs[$j] touches in the same frames", "one pen touches one point at a time")
+                }
+            }
+            inputs.push(next)
+        }
+    }
+    let pokes: Vec<Poke> = []
+    if member(v, "pokes") is .Some(x) {
+        let items: Vec<std.json.Value> = list_items("pokes", x)?
+        for i in 0..items.len() { pokes.push(parse_poke("pokes[$i]", items[i], frames)?) }
+    }
+    let expect: Vec<Condition> = []
+    if member(v, "expect") is .Some(x) {
+        let items: Vec<std.json.Value> = list_items("expect", x)?
+        for i in 0..items.len() { expect.push(condition("expect[$i]", items[i], nds.ARM9, PLAIN)?) }
+    }
+    let until: Option<Condition> = match member(v, "until") {
+        Option.Some(x) => Option.Some(condition("until", x, nds.ARM9, PLAIN)?),
+        Option.None => Option.None,
+    }
+    let at_load: Vec<Named> = match member(v, "at_load") {
+        Option.Some(x) => named_values("at_load", x, PLAIN)?,
+        Option.None => [],
+    }
+    let trace: Vec<Named> = match member(v, "trace") {
+        Option.Some(x) => named_values("trace", x, PLAIN)?,
+        Option.None => [],
+    }
+    let walks: Vec<Walk> = []
+    if member(v, "walks") is .Some(x) {
+        let names: Vec<str> = object_keys("walks", x)?
+        if names.len() > MAX_WALKS { fail bad("walks", "more than $MAX_WALKS walks", "ask for fewer") }
+        for i in 0..names.len() {
+            let at: str = join_path("walks", names[i])
+            check_name(at, names[i])?
+            for t in 0..trace.len() {
+                if trace[t].name == names[i] { fail bad(at, "${names[i]} is also a trace", "give each its own name") }
+            }
+            walks.push(parse_walk(at, names[i], required("walks", x, names[i])?)?)
+        }
+    }
+    let most: u64 = frame_bytes(trace.view_of(), walks.view_of())
+    if most > MAX_BYTES { fail bad("", "its traces and walks can take $most bytes a frame, and a run keeps $MAX_BYTES", "ask for fewer entries or shorter hex values") }
+    let breaks: Vec<Break> = []
+    if member(v, "breaks") is .Some(x) {
+        let items: Vec<std.json.Value> = list_items("breaks", x)?
+        if items.len() > MAX_BREAKS { fail bad("breaks", "more than $MAX_BREAKS breaks", "ask for fewer") }
+        let names: Vec<str> = []
+        let places: [Vec<u32>; 2] = [[], []]
+        for i in 0..items.len() {
+            let b: Break = parse_break("breaks[$i]", items[i])?
+            unique("breaks[$i].name", names.view_of(), b.name)?
+            names.push(b.name.clone())
+            let n: u64 = b.num.to_u64()
+            let fresh: bool = true
+            for k in 0..places[n].len() {
+                if places[n][k] == b.pc { fresh = false }
+            }
+            if fresh {
+                if places[n].len() >= nds.MAX_HOOKS.to_u64() { fail bad("breaks[$i].pc", "a CPU has at most ${nds.MAX_HOOKS} break addresses", "ask for fewer") }
+                places[n].push(b.pc)
+            }
+            breaks.push(move b)
+        }
+    }
+    let watches: Vec<Watch> = []
+    if member(v, "watches") is .Some(x) {
+        let items: Vec<std.json.Value> = list_items("watches", x)?
+        if items.len() > MAX_WATCHES { fail bad("watches", "more than $MAX_WATCHES watches", "ask for fewer") }
+        let names: Vec<str> = []
+        for i in 0..items.len() {
+            let w: Watch = parse_watch("watches[$i]", items[i])?
+            unique("watches[$i].name", names.view_of(), w.name)?
+            names.push(w.name.clone())
+            watches.push(move w)
+        }
+    }
+    let keep: str = path_field(v, "keep")?
+    Request {
+        state: move state, rom: move rom, save: move save, bios: move bios, keep: move keep, frames, from, max_hits,
+        inputs: move inputs, pokes: move pokes, expect: move expect, until: move until, at_load: move at_load,
+        trace: move trace, walks: move walks, breaks: move breaks, watches: move watches,
+    }
+}

@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Where an address leads, and write watches.
+///
+/// A watch is a set of byte ranges in the memories. Every write of a CPU, a DMA channel or
+/// sound capture that overlaps one is recorded at the write, and `run` returns at the next
+/// phase boundary. The translation cache never holds a watched page, so such a write takes a
+/// slow path. An unwatched console tests one length for each write that misses the cache,
+/// each DMA run and each sound capture write.
+namespace nds;
+
+// the memories an address can lead to
+pub const SPACE_NONE: u32 = 0
+pub const SPACE_ITCM: u32 = 1
+pub const SPACE_DTCM: u32 = 2
+pub const SPACE_MAIN: u32 = 3
+pub const SPACE_SWRAM: u32 = 4
+pub const SPACE_WRAM7: u32 = 5
+pub const SPACE_PALETTE: u32 = 6
+pub const SPACE_OAM: u32 = 7
+pub const SPACE_VRAM9: u32 = 8
+pub const SPACE_VRAM7: u32 = 9
+pub const SPACE_BIOS9: u32 = 10
+pub const SPACE_BIOS7: u32 = 11
+pub const SPACE_IO9: u32 = 12
+pub const SPACE_IO7: u32 = 13
+
+/// An offset in a memory. For video memory and registers it is the address itself, which
+/// each CPU maps in its own way.
+@derive(Copy, Eq)
+pub struct Place {
+    pub space: u32,
+    pub at: u32,
+}
+
+/// What CPU `num` reaches at `addr` on its bus, which is what its DMA channels reach: the
+/// tightly coupled memories are not on it.
+pub fn bus_place(sys: Sys, num: u32, addr: u32) -> Place {
+    let top: u32 = addr >> 24u32
+    let space: u32 = SPACE_NONE
+    let at: u32 = addr
+    if top == 2u32 {
+        space = SPACE_MAIN
+        at = addr & 0x3F_FFFFu32
+    } else if top == 3u32 {
+        if num == ARM9 {
+            if sys.guest.swram9.mapped {
+                space = SPACE_SWRAM
+                at = sys.guest.swram9.base.to_u32().wrapping_add(addr & sys.guest.swram9.mask)
+            }
+        } else if (addr & 0x0080_0000u32) == 0u32 && sys.guest.swram7.mapped {
+            space = SPACE_SWRAM
+            at = sys.guest.swram7.base.to_u32().wrapping_add(addr & sys.guest.swram7.mask)
+        } else {
+            space = SPACE_WRAM7
+            at = addr & 0xFFFFu32
+        }
+    } else if top == 4u32 {
+        space = if num == ARM9 { SPACE_IO9 } else { SPACE_IO7 }
+    } else if top == 6u32 {
+        space = if num == ARM9 { SPACE_VRAM9 } else { SPACE_VRAM7 }
+    } else if num == ARM9 && (top == 5u32 || top == 7u32) {
+        space = if top == 5u32 { SPACE_PALETTE } else { SPACE_OAM }
+        at = addr & 0x7FFu32
+    } else if num == ARM9 && (addr & 0xFFFF_F000u32) == 0xFFFF_0000u32 {
+        space = SPACE_BIOS9
+        at = addr & 0xFFFu32
+    } else if num == ARM7 && addr < 0x4000u32 {
+        space = SPACE_BIOS7
+    }
+    Place { space, at }
+}
+
+/// What a load of CPU `num` at `addr` reaches.
+pub fn cpu_place(sys: Sys, num: u32, addr: u32) -> Place {
+    if num == ARM9 {
+        if addr < sys.derived.itcm_size { return Place { space: SPACE_ITCM, at: addr & 0x7FFFu32 } }
+        if (addr & sys.derived.dtcm_mask) == sys.derived.dtcm_base {
+            return Place { space: SPACE_DTCM, at: addr & 0x3FFFu32 }
+        }
+    }
+    bus_place(sys, num, addr)
+}
+
+/// The arena offset of a place in a RAM, or nothing for video memory, registers and empty
+/// space.
+pub fn ram_offset(p: Place) -> Option<u64> {
+    let base: u64 = match p.space {
+        SPACE_ITCM => ITCM,
+        SPACE_DTCM => DTCM,
+        SPACE_MAIN => MAIN_RAM,
+        SPACE_SWRAM => SWRAM,
+        SPACE_WRAM7 => WRAM7,
+        SPACE_BIOS9 => BIOS9,
+        SPACE_BIOS7 => BIOS7,
+        _ => return Option.None,
+    }
+    Option.Some(base + p.at.to_u64())
+}
+
+// who wrote
+pub const WRITER_ARM9: u32 = 0
+pub const WRITER_ARM7: u32 = 1
+pub const WRITER_DMA: u32 = 2            // plus the channel, 0 to 7
+pub const WRITER_CAPTURE: u32 = 10       // sound capture
+
+/// One watched range, `from..to` in `space`.
+@derive(Copy)
+pub struct Watched {
+    pub watch: u32,
+    pub space: u32,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// One write that touched a watch.
+@derive(Copy)
+pub struct WriteHit {
+    pub watch: u32,
+    pub writer: u32,                     // WRITER_*
+    /// The writing instruction, for a CPU.
+    pub pc: u32,
+    pub addr: u32,
+    pub size: u32,
+    pub value: u32,
+    /// What was there, where reading it has no effect: not for registers.
+    pub old: Option<u32>,
+    pub ts9: u64,
+    pub ts7: u64,
+}
+
+pub struct Watches {
+    pub ranges: Vec<Watched> = [],
+    /// In the order made. The host takes them.
+    pub hits: Vec<WriteHit> = [],
+}
+
+/// Watches the `len` bytes CPU `num` reaches from `addr` on, as `watch`. False, adding
+/// nothing, when one of them lies in empty space or a BIOS.
+pub fn add_watch(mut sys: Sys, num: u32, watch: u32, addr: u32, len: u32) -> bool {
+    let first: u64 = sys.host.watches.ranges.len()
+    for i in 0u32..len {
+        let p: Place = cpu_place(sys, num, addr.wrapping_add(i))
+        if p.space == SPACE_NONE || p.space == SPACE_BIOS9 || p.space == SPACE_BIOS7 {
+            sys.host.watches.ranges.truncate(first)
+            return false
+        }
+        let n: u64 = sys.host.watches.ranges.len()
+        if n > first && sys.host.watches.ranges[n - 1u64].space == p.space && sys.host.watches.ranges[n - 1u64].to == p.at {
+            sys.host.watches.ranges[n - 1u64].to += 1u32
+        } else {
+            sys.host.watches.ranges.push(Watched { watch, space: p.space, from: p.at, to: p.at + 1u32 })
+        }
+    }
+    // pages cached before are dropped
+    tlb_flush(mut sys)
+    true
+}
+
+/// Whether a watch overlaps the `len` bytes at `p`.
+@cold
+pub fn watches_place(sys: Sys, p: Place, len: u32) -> bool {
+    for i in 0..sys.host.watches.ranges.len() {
+        let w: Watched = sys.host.watches.ranges[i]
+        if w.space == p.space && w.from < p.at + len && p.at < w.to { return true }
+    }
+    false
+}
+
+/// The address of the instruction that is storing.
+@overflow(wrap)
+fn storing_pc(c: Cpu) -> u32 {
+    // a block whose first word aborts goes on storing after the jump to the vector, with the
+    // instruction's address in LR
+    if c.num == ARM9 && (c.cpsr & 0x1Fu32) == 0x17u32 && c.r[15u64] == c.exc_base + 0x14u32 { return c.r[14u64] - 8u32 }
+    let step: u32 = if (c.cpsr & FLAG_T) != 0u32 { 2u32 } else { 4u32 }
+    c.r[15u64] - (step << 1u32)
+}
+
+/// A CPU's write of `size` bytes at `addr`, aligned, before it is made.
+@cold
+pub fn watch_store(mut sys: Sys, ar: Arena, c: Cpu, addr: u32, size: u32, val: u32) {
+    let p: Place = cpu_place(sys, c.num, addr)
+    if !watches_place(sys, p, size) { return }
+    let pc: u32 = storing_pc(c)
+    let ts9: u64 = if c.num == ARM9 { c.ts } else { sys.guest.lines[0u64].ts }
+    let ts7: u64 = if c.num == ARM7 { c.ts } else { sys.guest.lines[1u64].ts }
+    record_hit(mut sys, ar, c.num, p, WriteHit { watch: 0u32, writer: c.num, pc, addr, size, value: val, old: Option.None, ts9, ts7 })
+}
+
+/// A write of `size` bytes by a DMA channel or sound capture on the bus of CPU `num`,
+/// before it is made.
+@cold
+pub fn watch_unit(mut sys: Sys, ar: Arena, num: u32, writer: u32, addr: u32, size: u32, val: u32) {
+    let al: u32 = addr & ~(size - 1u32)
+    let p: Place = bus_place(sys, num, al)
+    if !watches_place(sys, p, size) { return }
+    let ts9: u64 = sys.guest.lines[0u64].ts
+    let ts7: u64 = sys.guest.lines[1u64].ts
+    record_hit(mut sys, ar, num, p, WriteHit { watch: 0u32, writer, pc: 0u32, addr: al, size, value: val, old: Option.None, ts9, ts7 })
+}
+
+/// One hit for each watch the write touches.
+fn record_hit(mut sys: Sys, ar: Arena, num: u32, p: Place, hit: WriteHit) {
+    let h: WriteHit = hit
+    h.old = if p.space == SPACE_IO9 || p.space == SPACE_IO7 {
+        Option.None
+    } else if ram_offset(p) is .Some(at) {
+        Option.Some(load(ar.b[0u64..ar.b.len()], at, h.size))
+    } else {
+        Option.Some(video_read(sys, ar, num, h.size << 3u32, h.addr))
+    }
+    let last: u32 = 0xFFFF_FFFFu32
+    for i in 0..sys.host.watches.ranges.len() {
+        let w: Watched = sys.host.watches.ranges[i]
+        // the ranges of one watch follow each other
+        if w.watch != last && w.space == p.space && w.from < p.at + h.size && p.at < w.to {
+            last = w.watch
+            h.watch = w.watch
+            sys.host.watches.hits.push(h)
+            sys.host.pause = true
+        }
+    }
+}

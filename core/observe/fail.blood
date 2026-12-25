@@ -1,0 +1,223 @@
+/// Failures, and reading the members of a request strictly: an unknown, repeated or
+/// misspelt field, a wrong type and a value out of range are all errors that say what is
+/// allowed.
+namespace observe;
+
+/// What went wrong, with what to do about it.
+pub struct Fail {
+    pub code: str,
+    pub message: str,
+    pub next: str,
+}
+
+pub fn failure(code: str, message: str, next: str) -> Fail {
+    Fail { code: code.clone(), message: message.clone(), next: next.clone() }
+}
+
+/// An error in the request. `path` names the field: `breaks[1].pc`.
+pub fn bad(path: str, message: str, next: str) -> Fail {
+    let at: str = if path == "" { "the request" } else { path.clone() }
+    Fail { code: "bad_request", message: "$at: $message", next: next.clone() }
+}
+
+/// The name in `names` closest to `word`, when one is close enough to be a slip.
+pub fn closest(word: str, names: [str]) -> str {
+    let best: str = ""
+    let score: u64 = 3u64
+    if word.len() < 3u64 { score = 2u64 }
+    for i in 0..names.len() {
+        if same_but_case(word, names[i]) { return names[i].clone() }
+        let Option.Some(d) = std.text.damerau_levenshtein(word, names[i], 2u64) else { continue }
+        if d < score {
+            score = d
+            best = names[i].clone()
+        }
+    }
+    best
+}
+
+fn lower(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }
+
+fn same_but_case(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if lower(a.byte(i)) != lower(b.byte(i)) { return false }
+    }
+    true
+}
+
+fn joined(names: [str]) -> str {
+    let out: str = ""
+    for i in 0..names.len() {
+        let between: str = if i == 0u64 { "" } else if i + 1u64 == names.len() { " or " } else { ", " }
+        out = "$out$between${names[i]}"
+    }
+    out
+}
+
+/// "`word` is not one of A, B or C" and a suggestion.
+pub fn not_one_of(path: str, word: str, names: [str]) -> Fail {
+    let near: str = closest(word, names)
+    let next: str = if near != "" { "did you mean $near?" } else { "use ${joined(names)}" }
+    bad(path, "$word is not one of ${joined(names)}", next)
+}
+
+pub fn kind_of(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "true or false",
+        .Number { .. } => "a number",
+        .Str { .. } => "a string",
+        .List { .. } => "a list",
+        .Object { .. } => "an object",
+    }
+}
+
+fn wrong_type(path: str, want: str, got: std.json.Value) -> Fail {
+    bad(path, "expected $want, got ${kind_of(got)}", "give $want")
+}
+
+pub fn join_path(path: str, key: str) -> str {
+    if path == "" { key.clone() } else { "$path.$key" }
+}
+
+/// The members of an object whose names are all in `allowed`, each at most once.
+pub fn members(path: str, v: std.json.Value, allowed: [str]) fails { Fail } {
+    let keys: Vec<str> = object_keys(path, v)?
+    for i in 0..keys.len() {
+        let known: bool = false
+        for a in 0..allowed.len() {
+            if allowed[a] == keys[i] { known = true }
+        }
+        if !known {
+            let near: str = closest(keys[i], allowed)
+            let next: str = if near != "" { "did you mean $near?" } else { "use ${joined(allowed)}" }
+            fail bad(join_path(path, keys[i]), "unknown field; the fields here are ${joined(allowed)}", next)
+        }
+    }
+}
+
+/// The member names of an object, none repeated.
+pub fn object_keys(path: str, v: std.json.Value) -> Vec<str> fails { Fail } {
+    let out: Vec<str> = []
+    let seen: std.Map<str, bool> = std.Map.new()
+    match v {
+        .Object { keys, values: _ } => {
+            for i in 0u64..keys.len() {
+                let k: str = keys.get(i).clone()
+                if seen.get(k.clone()) ?? false { fail bad(join_path(path, k), "given twice", "keep one of them") }
+                seen.insert(k.clone(), true)
+                out.push(move k)
+            }
+        }
+        _ => fail wrong_type(path, "an object", v),
+    }
+    out
+}
+
+pub fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        Option.Some(x) => Option.Some(x.to_owned()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn required(path: str, v: std.json.Value, key: str) -> std.json.Value fails { Fail } {
+    match member(v, key) {
+        Option.Some(x) => x,
+        Option.None => fail bad(join_path(path, key), "missing", "add it"),
+    }
+}
+
+pub fn list_items(path: str, v: std.json.Value) -> Vec<std.json.Value> fails { Fail } {
+    let out: Vec<std.json.Value> = []
+    match v {
+        .List { items } => {
+            for i in 0u64..items.len() { out.push(items.get(i).clone()) }
+        }
+        _ => fail wrong_type(path, "a list", v),
+    }
+    out
+}
+
+pub fn string(path: str, v: std.json.Value) -> str fails { Fail } {
+    match v {
+        .Str { value } => value.clone(),
+        _ => fail wrong_type(path, "a string", v),
+    }
+}
+
+pub fn boolean(path: str, v: std.json.Value) -> bool fails { Fail } {
+    match v {
+        .Bool { value } => value,
+        _ => fail wrong_type(path, "true or false", v),
+    }
+}
+
+/// An unsigned integer written in decimal or as `0x...`.
+pub fn parse_number(text: str) -> Option<u64> {
+    let b: [u8] = std.bytes.of_str(text)
+    let hex: bool = b.len() > 2u64 && b[0u64] == 48u8 && (b[1u64] == 120u8 || b[1u64] == 88u8)
+    let base: u64 = if hex { 16u64 } else { 10u64 }
+    let i: u64 = if hex { 2u64 } else { 0u64 }
+    if i >= b.len() { return Option.None }
+    let v: u64 = 0u64
+    while i < b.len() {
+        let d: u64 = digit_value(b[i])
+        if d >= base || v > (0xFFFF_FFFF_FFFF_FFFFu64 - d) / base { return Option.None }
+        v = v * base + d
+        i += 1u64
+    }
+    Option.Some(v)
+}
+
+/// 0 to 15 for a hexadecimal digit, else 99.
+pub fn digit_value(c: u8) -> u64 {
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8).to_u64() }
+    if c >= 97u8 && c <= 102u8 { return (c - 87u8).to_u64() }
+    if c >= 65u8 && c <= 70u8 { return (c - 55u8).to_u64() }
+    99u64
+}
+
+/// An integer in `lo..=hi`, given as a number or as a string like "0x02000000".
+pub fn integer(path: str, v: std.json.Value, lo: i64, hi: i64) -> i64 fails { Fail } {
+    let want: str = "an integer from $lo to $hi"
+    let text: str = match v {
+        .Number { value } => value.text.clone(),
+        .Str { value } => value.clone(),
+        _ => fail wrong_type(path, want, v),
+    }
+    let negative: bool = std.text.starts_with(text, "-")
+    let digits: str = if negative { std.text.strip_prefix(text, "-") ?? "" } else { text.clone() }
+    let n: i64 = match parse_number(digits) {
+        Option.Some(u) => if u <= 0x7FFF_FFFF_FFFF_FFFFu64 {
+            if negative { -(u.to_i64()) } else { u.to_i64() }
+        } else {
+            fail bad(path, "$text is not $want", "give $want")
+        },
+        Option.None => fail bad(path, "$text is not $want", "give $want"),
+    }
+    if n < lo || n > hi { fail bad(path, "$text is not $want", "give $want") }
+    n
+}
+
+pub fn u32_value(path: str, v: std.json.Value, lo: u32, hi: u32) -> u32 fails { Fail } {
+    integer(path, v, lo.to_i64(), hi.to_i64())?.to_u32()
+}
+
+/// A name the answer and queries use: letters, digits and `_`, not starting with a digit.
+pub fn check_name(path: str, name: str) fails { Fail } {
+    let b: [u8] = std.bytes.of_str(name)
+    let ok: bool = b.len() > 0u64 && b.len() <= 64u64 && !(b[0u64] >= 48u8 && b[0u64] <= 57u8)
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        let word: bool = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+        if !word { ok = false }
+    }
+    if !ok { fail bad(path, "$name is not a name: use letters, digits and _, not starting with a digit", "rename it") }
+    // columns every query has
+    let reserved: [str; 9] = ["frame", "clock", "cpu", "lag", "i", "at", "ran", "why", "r"]
+    for i in 0u64..9u64 {
+        if name == reserved[i] { fail bad(path, "$name is a column every result has", "rename it") }
+    }
+}

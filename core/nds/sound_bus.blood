@@ -29,6 +29,7 @@ pub fn sound_read_bus(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
 }
 
 pub fn sound_write_bus(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if sys.host.watches.ranges.len() != 0u64 { watch_unit(mut sys, ar, ARM7, WRITER_CAPTURE, addr, 4u32, val) }
     if ram_write7(sys, mut ar, addr, 4u32, val) {
         if recording(sys) { record_ram_write(mut sys, ARM7, 32u32, addr, val) }
     } else {

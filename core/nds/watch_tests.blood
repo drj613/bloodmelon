@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Write watches: every way of writing reaches them, and only the bytes watched.
+namespace nds;
+
+extern service WatchTest {
+    @c_symbol("core_watch_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+/// The one hit since the last look.
+fn only_hit(mut sys: Sys) -> WriteHit {
+    assert sys.host.watches.hits.len() == 1u64
+    let h: WriteHit = sys.host.watches.hits[0u64]
+    sys.host.watches.hits.clear()
+    h
+}
+
+fn none_hit(sys: Sys) { assert sys.host.watches.hits.len() == 0u64 }
+
+/// The CPUs' stores: every width, a mirror, a page cached before the watch was set, and the
+/// block transfers' way in.
+fn stores(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    rederive(mut c9, mut sys, mut ar)
+    update_pu_regions(mut sys, mut ar, true)
+    store(mut ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], 0x10u64, 4u32, 0x1111_2222u32)
+    write32(ARM9, mut c9, mut sys, mut ar, 0x0200_0010u32, 0x1111_2222u32)   // the page is cached
+    assert add_watch(mut sys, ARM9, 7u32, 0x0240_0010u32, 4u32)
+
+    c9.r[15u64] = 0x0200_1008u32
+    c9.ts = 100u64
+    sys.guest.lines[1u64].ts = 40u64
+    write32(ARM9, mut c9, mut sys, mut ar, 0x0200_0010u32, 0xAABB_CCDDu32)
+    let h: WriteHit = only_hit(mut sys)
+    assert h.watch == 7u32 && h.writer == WRITER_ARM9 && h.pc == 0x0200_1000u32
+    assert h.addr == 0x0200_0010u32 && h.size == 4u32 && h.value == 0xAABB_CCDDu32
+    assert h.old == Option.Some(0x1111_2222u32) && h.ts9 == 100u64 && h.ts7 == 40u64
+    assert sys.host.pause
+
+    write8(ARM9, mut c9, mut sys, mut ar, 0x0200_000Fu32, 1u32)
+    write8(ARM9, mut c9, mut sys, mut ar, 0x0200_0014u32, 1u32)
+    write32(ARM9, mut c9, mut sys, mut ar, 0x0200_0014u32, 1u32)
+    write16(ARM9, mut c9, mut sys, mut ar, 0x0200_000Eu32, 1u32)
+    none_hit(sys)
+    write8(ARM9, mut c9, mut sys, mut ar, 0x0200_0013u32, 0x1FFu32)
+    let b: WriteHit = only_hit(mut sys)
+    assert b.value == 0xFFu32 && b.old == Option.Some(0xAAu32)
+
+    c7.cpsr |= FLAG_T
+    c7.r[15u64] = 0x0200_2004u32
+    write16(ARM7, mut c7, mut sys, mut ar, 0x0200_0012u32, 0x5555u32)
+    let t: WriteHit = only_hit(mut sys)
+    assert t.writer == WRITER_ARM7 && t.pc == 0x0200_2000u32 && t.size == 2u32
+
+    write32s(ARM9, mut c9, mut sys, mut ar, 0x0200_0010u32, 5u32)
+    assert only_hit(mut sys).value == 5u32
+    // the first word of the block aborts, and the second is still written
+    for thumb in 0u32..2u32 {
+        c9.cpsr = 0x1Fu32 | (if thumb == 1u32 { FLAG_T } else { 0u32 })
+        c9.r[15u64] = 0x0200_1000u32 + (8u32 >> thumb)
+        data_abort(ARM9, mut c9, mut sys, mut ar)
+        write32s(ARM9, mut c9, mut sys, mut ar, 0x0200_0010u32, 5u32)
+        assert only_hit(mut sys).pc == 0x0200_1000u32
+    }
+    write32s(ARM7, mut c7, mut sys, mut ar, 0x0200_0010u32, 6u32)
+    assert only_hit(mut sys).value == 6u32
+}
+
+/// Tightly coupled memory is the ARM9's alone: a DMA channel writing the same address
+/// writes what is under it.
+fn tcm_and_dma(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    rederive(mut c9, mut sys, mut ar)
+    update_pu_regions(mut sys, mut ar, true)
+    sys.derived.itcm_size = 0x0200_0000u32
+    sys.derived.dtcm_base = 0x027E_0000u32
+    sys.derived.dtcm_mask = 0xFFFF_C000u32
+    assert add_watch(mut sys, ARM9, 0u32, 0x027E_0100u32, 8u32)
+    assert add_watch(mut sys, ARM9, 1u32, 0x0100_8040u32, 2u32)
+    write32(ARM9, mut c9, mut sys, mut ar, 0x027E_0104u32, 3u32)
+    let d: WriteHit = only_hit(mut sys)
+    assert d.watch == 0u32 && d.old == Option.Some(0u32)
+    write16(ARM9, mut c9, mut sys, mut ar, 0x0000_0040u32, 4u32)     // an ITCM mirror
+    assert only_hit(mut sys).watch == 1u32
+    watch_unit(mut sys, ar, ARM9, WRITER_DMA + 2u32, 0x027E_0104u32, 4u32, 9u32)
+    none_hit(sys)
+
+    assert add_watch(mut sys, ARM7, 2u32, 0x027E_0104u32, 4u32)
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_00BCu32, 0x0200_0200u32)     // channel 1
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_00C0u32, 0x027E_0104u32)
+    store(mut ar.b[MAIN_RAM..MAIN_RAM + MAIN_RAM_LEN], 0x200u64, 4u32, 0x7777_0001u32)
+    io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_00C4u32, 0x8400_0001u32)
+    sys.guest.lines[0u64].target = 0x10_0000u64
+    sys.host.pause = false
+    dma_run(mut sys, mut ar, 1u32)
+    let h: WriteHit = only_hit(mut sys)
+    assert h.watch == 2u32 && h.writer == WRITER_DMA + 1u32 && h.addr == 0x027E_0104u32
+    assert h.value == 0x7777_0001u32 && sys.host.pause
+}
+
+/// Shared WRAM is one memory to both CPUs, sound capture writes through the ARM7's bus, and
+/// video memory gives its old value.
+fn shared_capture_and_video(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    rederive(mut c9, mut sys, mut ar)
+    update_pu_regions(mut sys, mut ar, true)
+    map_swram(mut sys, 3u32)     // all of it to the ARM7
+    assert add_watch(mut sys, ARM7, 0u32, 0x0300_0020u32, 4u32)
+    write32(ARM7, mut c7, mut sys, mut ar, 0x0300_8020u32, 1u32)      // its mirror
+    assert only_hit(mut sys).watch == 0u32
+    map_swram(mut sys, 0u32)     // to the ARM9
+    write32(ARM9, mut c9, mut sys, mut ar, 0x0300_0020u32, 2u32)
+    assert only_hit(mut sys).old == Option.Some(1u32)
+
+    assert add_watch(mut sys, ARM7, 1u32, 0x0200_0300u32, 4u32)
+    sound_write_bus(mut sys, mut ar, 0x0200_0300u32, 0x8000_7FFFu32)
+    assert only_hit(mut sys).writer == WRITER_CAPTURE
+
+    io_write(mut sys, mut ar, ARM9, 8u32, 0x0400_0240u32, 0x80u32)
+    sys.guest.io9.powcnt1 = 0x0002u32
+    write32(ARM9, mut c9, mut sys, mut ar, 0x0680_0008u32, 0x0BAD_F00Du32)
+    assert add_watch(mut sys, ARM9, 2u32, 0x0680_0008u32, 4u32)
+    write16(ARM9, mut c9, mut sys, mut ar, 0x0680_000Au32, 0x1234u32)
+    assert only_hit(mut sys).old == Option.Some(0x0BADu32)
+
+    assert add_watch(mut sys, ARM9, 3u32, 0x0400_0014u32, 2u32)
+    write16(ARM9, mut c9, mut sys, mut ar, 0x0400_0014u32, 0x33u32)
+    let r: WriteHit = only_hit(mut sys)
+    assert r.old == Option.None && r.value == 0x33u32
+
+    assert !add_watch(mut sys, ARM7, 4u32, 0x0500_0000u32, 2u32)
+    assert !add_watch(mut sys, ARM9, 4u32, 0x01FF_FFFCu32, 8u32)     // runs off into nothing
+    write32(ARM7, mut c7, mut sys, mut ar, 0x0200_0400u32, 1u32)
+    none_hit(sys)
+}
+
+@c_fn("core_watch_test")
+fn watch_test(mut ar: Arena) -> u32 {
+    stores(mut ar)
+    tcm_and_dma(mut ar)
+    shared_capture_and_video(mut ar)
+    1u32
+}
+
+test "writes reach the watches" {
+    provide { std.os.Libc } {
+        provide { std.Unsafe } {
+            provide { std.sys.Host, Os, WatchTest, Call } { with_arena(WatchTest.enter()) }
+        }
+    }
+}

@@ -1,8 +1,54 @@
 # core
 
 The emulator core, in Blood. `nds/` is the console. `geometry/`, `render2d/` and `render3d/`
-are parts of the video hardware. `capture/` is the [file format for recorded
-runs](capture/README.md), with its writer, reader and queries.
+are parts of the video hardware. `bloodmelon/` is a program that runs a savestate and reports
+what it is asked about, and `observe/` is the library behind it. `capture/` is the [file format
+for recorded runs](capture/README.md), with its writer, reader and queries.
+
+## bloodmelon
+
+One request in, one JSON answer out: load a savestate, run frames, report values, pointer
+chains, lists, breakpoint hits and writes. There is no server and no session.
+
+```sh
+cd core/bloodmelon
+blood build --release --lto thin -o bloodmelon .
+```
+
+```sh
+bloodmelon run --stream stream.bin '{"state":"state.mln","rom":"game.nds","bios":"bios",
+    "frames":30,"trace":{"first":"[0x02000000]+4@u32"},
+    "breaks":[{"name":"irq","pc":"0xFFFF0018","capture":{"back":"lr"}}],"keep":"a.json"}'
+bloodmelon query '{"run":"a.json","fields":["first"],"changes":true}'
+```
+
+`bloodmelon help` lists every operation, field and expression, with an example of each.
+
+A request is checked whole before anything runs. A failure is
+`{"ok":false,"error":{"code","message","next"}}` with exit status 1. A run that fails after its
+savestate has loaded also answers with what it observed until then. Every answer carries hashes
+of the program, the BIOS, the ROM, the save and the savestate, and its frame numbers.
+
+Observing changes nothing: a read takes no bus clocks and makes no address-cache entry, a
+hardware register is never read, and breaks and watches leave every clock as it was. Hits and
+writes past `max_hits` are counted. A run keeps at most 64 MiB of results and stops with
+`"stopped":"memory"` when it reaches that; `from` goes on from there.
+
+Known limits:
+
+- The devices that are not written need `--stream`, a recording by tools/refcore of the same
+  savestate. It is for testing: the request's inputs must be the recording's, and a poke
+  that changes what the program does parts from it.
+- While a CPU has a break, its loop looks up every instruction. On one game scene a frame
+  takes 3% more host instructions with a break on the ARM9 and 0.2% more with one on the
+  ARM7, and each hit about 700 to 900 more.
+- A CPU has at most 128 break addresses.
+- A watch's address is worked out once, when the state loads.
+- A watch on video memory is by address: a write through another mapping of the same bank
+  is not seen. A write a recording makes for a missing device, such as display capture, is
+  not seen either.
+- A watch lists a write before the bus takes it, so it also lists one that the hardware drops,
+  such as an ARM9 byte store to video memory.
 
 ## nds
 
@@ -52,7 +98,7 @@ first call into a missing device, so it is for reading the generated code, not f
 |---|---|
 | `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, and the registers and buffers of every device |
 | `Sys.derived` | Translation cache, TCM placement, ARM7 code times |
-| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output, the ROM, the save and firmware ranges to write and, in a console that draws, the picture block |
+| `Sys.host` | Hooks, write watches, trace switch and hashes, instruction counts, the stream, the audio output, the ROM, the save and firmware ranges to write and, in a console that draws, the picture block |
 | `Cpu` (one per CPU) | Registers, banks, pipeline, fetch state and working copies of its lines |
 | `Arena` | One array `b` with every RAM and per-page table, and beside it the flat views of VRAM that the renderers read. Mapped by the host |
 
@@ -184,6 +230,15 @@ set, when `pause_in` runs out inside a turn. `set_pc` and `load_state` forget th
 so a hook on the new instruction stops again. A CPU with no hooks, no trace and no pending pause
 runs a loop that looks none of them up.
 
+### Write watches
+
+`add_watch` watches bytes of the memory a CPU reaches. Each write of a CPU, a DMA channel or
+sound capture into them is added to `host.watches.hits` with the writer, the instruction's
+address, the value, the old value and both clocks, and `run` pauses at the next phase
+boundary. The translation cache never holds a watched page. Without a watch the only cost is
+a test of one length on each write that misses the cache, each DMA run and each sound capture
+write.
+
 ### Checks
 
 | Command | What it shows |
@@ -194,6 +249,7 @@ runs a loop that looks none of them up.
 | [tools/cart-vectors](../tools/cart-vectors/README.md) | The cartridge slot matches the reference's, call for call, with the save memory and the state |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
 | `blood test` | Direct boot of two ROMs, stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit, the cartridge slots and the chips on the serial ports in the console |
+| `blood test` in `observe/` | Requests, answers and queries, and that an observed run changes nothing, on a program the test makes |
 | [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
 | [tools/spi-rtc-vectors](../tools/spi-rtc-vectors/README.md) | The SPI bus, its chips, the microphone and the clock match the reference's |
 | `../../tools/io-vectors/gate.sh WORK REF` | [IPC, the divider and root, the keys and the I/O registers](../tools/io-vectors/README.md) match on constructed accesses |

@@ -1,0 +1,63 @@
+/// Memory as a CPU sees it, read without any effect on the console, and written for pokes.
+///
+/// A read takes the bytes where they are: no bus clocks, no address-cache entry, no key
+/// read that would end a lag frame. A register is never read, since reading one can change
+/// it. The protection unit is not asked.
+namespace observe;
+
+/// Whether the bytes of `p` are video memory, which only the video bus can find.
+fn video(p: nds.Place) -> bool {
+    p.space == nds.SPACE_PALETTE || p.space == nds.SPACE_OAM || p.space == nds.SPACE_VRAM9 || p.space == nds.SPACE_VRAM7
+}
+
+/// The byte CPU `num` reads at `addr`: nothing for a register or empty space.
+pub fn peek(sys: nds.Sys, ar: nds.Arena, num: u32, addr: u32) -> Option<u8> {
+    let p: nds.Place = nds.cpu_place(sys, num, addr)
+    if nds.ram_offset(p) is .Some(at) { return Option.Some(ar.b[at]) }
+    if video(p) { return Option.Some(nds.video_read(sys, ar, num, 8u32, addr).to_u8()) }
+    Option.None
+}
+
+/// The low `size` bytes at `addr`, little end first: nothing when one of them cannot be read.
+pub fn peek_word(sys: nds.Sys, ar: nds.Arena, num: u32, addr: u32, size: u32) -> Option<u32> {
+    let v: u32 = 0u32
+    for i in 0u32..size {
+        let Option.Some(b) = peek(sys, ar, num, addr.wrapping_add(i)) else { return Option.None }
+        v |= b.to_u32() << (i << 3u32)
+    }
+    Option.Some(v)
+}
+
+/// Whether `addr` is a register, as against empty space.
+pub fn is_register(sys: nds.Sys, num: u32, addr: u32) -> bool {
+    let space: u32 = nds.cpu_place(sys, num, addr).space
+    space == nds.SPACE_IO9 || space == nds.SPACE_IO7
+}
+
+/// Writes the low `size` bytes of `value` at `addr` as a debugger would, with no clocks.
+/// False, having written nothing, when a byte is a register, BIOS, empty space, or video
+/// memory that is not mapped or has no power.
+pub fn poke(mut sys: nds.Sys, mut ar: nds.Arena, num: u32, addr: u32, size: u32, value: u32) -> bool {
+    for i in 0u32..size {
+        let p: nds.Place = nds.cpu_place(sys, num, addr.wrapping_add(i))
+        let ram: bool = nds.ram_offset(p) is .Some(_) && p.space != nds.SPACE_BIOS9 && p.space != nds.SPACE_BIOS7
+        if !ram && !(video(p) && nds.video_mapped(sys, num, addr.wrapping_add(i))) { return false }
+    }
+    for i in 0u32..size {
+        let at: u32 = addr.wrapping_add(i)
+        let byte: u32 = (value >> (i << 3u32)) & 0xFFu32
+        let p: nds.Place = nds.cpu_place(sys, num, at)
+        match nds.ram_offset(p) {
+            Option.Some(o) => ar.b[o] = byte.to_u8(),
+            Option.None => {
+                // the video bus takes no byte writes: write the halfword around it
+                let half: u32 = at & ~1u32
+                let shift: u32 = (at & 1u32) << 3u32
+                let old: u32 = nds.video_read(sys, ar, num, 16u32, half)
+                let new: u32 = (old & ~(0xFFu32 << shift)) | (byte << shift)
+                nds.video_write(mut sys, mut ar, num, 16u32, half, new)
+            }
+        }
+    }
+    true
+}

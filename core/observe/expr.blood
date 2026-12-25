@@ -1,0 +1,327 @@
+/// Expressions over registers and memory, compiled once to a postfix list and evaluated
+/// with no allocation.
+///
+///     EXPR[@TYPE]
+///     EXPR = TERM (("+" | "-") TERM)*
+///     TERM = number | r0..r15 | sp | lr | pc | node | "[" EXPR "]"
+///     TYPE = u8 | s8 | u16 | s16 | u32 | s32 | hex:N
+///
+/// `[x]` is the word at x. `x@TYPE` reads the memory at x. Sums wrap at 32 bits.
+namespace observe;
+
+const MAX_OPS: u64 = 64
+/// Brackets inside brackets; the value stack is two more than this.
+const MAX_NEST: u64 = 16
+pub const MAX_HEX: u32 = 65536
+/// An address from a register or memory below this is a null pointer. The ARM9's ITCM is
+/// there, and a pointer to it is written as a number.
+pub const NULL_LIMIT: u32 = 0x1_0000
+
+@derive(Copy, Eq)
+pub struct Type {
+    /// Bytes read.
+    pub size: u32,
+    pub signed: bool,
+    /// Kept as hex text, not a number.
+    pub hex: bool,
+}
+
+pub const U32: Type = Type { size: 4u32, signed: false, hex: false }
+
+@derive(Copy)
+pub enum Op {
+    Const { v: u32 },
+    Reg { n: u32 },
+    /// The address of the hooked instruction.
+    Pc,
+    /// The walk entry's address.
+    Node,
+    /// The word at the value on top; `step` indexes `Expr.steps`.
+    Load { step: u32 },
+    Add,
+    Sub,
+}
+
+pub struct Expr {
+    pub ops: Vec<Op>,
+    /// The source of each `Load`, for saying which one failed.
+    pub steps: Vec<str>,
+    pub ty: Option<Type>,
+    pub text: str,
+}
+
+/// What names an expression may use.
+@derive(Copy)
+pub struct Scope {
+    pub registers: bool,
+    pub node: bool,
+}
+
+pub const PLAIN: Scope = Scope { registers: false, node: false }
+
+struct Parser {
+    text: str,
+    at: u64,
+    scope: Scope,
+    path: str,
+    nest: u64,
+    ops: Vec<Op>,
+    steps: Vec<str>,
+}
+
+fn piece(text: str, from: u64, to: u64) -> str {
+    std.text.from_utf8_lossy(std.bytes.of_str(text)[from..to])
+}
+
+fn Parser.fault(p: Parser, message: str, next: str) -> Fail {
+    bad(p.path, "${p.text}, character ${p.at + 1u64}: $message", next)
+}
+
+fn Parser.peek(p: Parser) -> u8 {
+    if p.at < p.text.len() { p.text.byte(p.at) } else { 0u8 }
+}
+
+fn Parser.push(mut p: Parser, op: Op) fails { Fail } {
+    if p.ops.len() >= MAX_OPS { fail p.fault("the expression has more than $MAX_OPS parts", "split it into two observed values") }
+    p.ops.push(op)
+}
+
+/// A run of letters and digits.
+fn Parser.word(mut p: Parser) -> str {
+    let from: u64 = p.at
+    while p.at < p.text.len() {
+        let c: u8 = p.text.byte(p.at)
+        if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8)) { break }
+        p.at += 1u64
+    }
+    piece(p.text, from, p.at)
+}
+
+fn Parser.sum(mut p: Parser) fails { Fail } {
+    p.term()?
+    loop {
+        let c: u8 = p.peek()
+        if c != 43u8 && c != 45u8 { break }
+        p.at += 1u64
+        p.term()?
+        p.push(if c == 43u8 { Op.Add } else { Op.Sub })?
+    }
+}
+
+fn register_number(word: str) -> Option<u32> {
+    if word == "sp" { return Option.Some(13u32) }
+    if word == "lr" { return Option.Some(14u32) }
+    if word.len() >= 2u64 && word.len() <= 3u64 && word.byte(0u64) == 114u8 {
+        if parse_number(piece(word, 1u64, word.len())) is .Some(n) {
+            if n < 16u64 && (n >= 10u64) == (word.len() == 3u64) { return Option.Some(n.to_u32()) }
+        }
+    }
+    Option.None
+}
+
+fn Parser.term(mut p: Parser) fails { Fail } {
+    let from: u64 = p.at
+    if p.peek() == 91u8 {
+        p.nest += 1u64
+        if p.nest > MAX_NEST { fail p.fault("more than $MAX_NEST brackets inside each other", "use a walk for a long chain") }
+        p.at += 1u64
+        p.sum()?
+        if p.peek() != 93u8 { fail p.fault("expected ]", "close the bracket") }
+        p.at += 1u64
+        p.nest -= 1u64
+        let step: u32 = p.steps.len().to_u32()
+        p.steps.push(piece(p.text, from, p.at))
+        p.push(Op.Load { step })?
+        return
+    }
+    let word: str = p.word()
+    if word == "" {
+        fail p.fault("expected a number, a name or [", "write an expression like [0x02000000]+8, with no spaces")
+    }
+    let first: u8 = word.byte(0u64)
+    if first >= 48u8 && first <= 57u8 {
+        match parse_number(word) {
+            Option.Some(v) => {
+                if v > 0xFFFF_FFFFu64 { p.at = from; fail p.fault("$word does not fit in 32 bits", "use a 32-bit number") }
+                p.push(Op.Const { v: v.to_u32() })?
+            }
+            Option.None => {
+                p.at = from
+                fail p.fault("$word is not a number", "write it in decimal or as 0x and hex digits")
+            }
+        }
+        return
+    }
+    p.at = from
+    if word == "node" {
+        if !p.scope.node { fail p.fault("node has a value only in a walk's field", "use an address here") }
+        p.push(Op.Node)?
+    } else if word == "pc" {
+        if !p.scope.registers { fail p.fault("pc has a value only in a break's capture and when", "use an address here") }
+        p.push(Op.Pc)?
+    } else if register_number(word) is .Some(n) {
+        if p.scope.node && !p.scope.registers { fail p.fault("$word has no value in a walk; the entry's address is node", "write node") }
+        if !p.scope.registers { fail p.fault("$word has a value only in a break's capture and when", "use an address here") }
+        p.push(Op.Reg { n })?
+    } else {
+        fail p.fault("$word is not a register or a number", "use r0 to r15, sp, lr, pc, a number or [..]")
+    }
+    p.at += word.len()
+}
+
+fn parse_type(word: str) -> Option<Type> {
+    match word {
+        "u8" => Option.Some(Type { size: 1u32, signed: false, hex: false }),
+        "s8" => Option.Some(Type { size: 1u32, signed: true, hex: false }),
+        "u16" => Option.Some(Type { size: 2u32, signed: false, hex: false }),
+        "s16" => Option.Some(Type { size: 2u32, signed: true, hex: false }),
+        "u32" => Option.Some(U32),
+        "s32" => Option.Some(Type { size: 4u32, signed: true, hex: false }),
+        _ => {
+            if !std.text.starts_with(word, "hex:") { return Option.None }
+            match parse_number(piece(word, 4u64, word.len())) {
+                Option.Some(n) => if n >= 1u64 && n <= MAX_HEX.to_u64() {
+                    Option.Some(Type { size: n.to_u32(), signed: false, hex: true })
+                } else { Option.None },
+                Option.None => Option.None,
+            }
+        }
+    }
+}
+
+/// Parses `text`, the value of the field `path`.
+pub fn parse_expr(path: str, text: str, scope: Scope) -> Expr fails { Fail } {
+    let p: Parser = Parser { text: text.clone(), at: 0u64, scope, path: path.clone(), nest: 0u64, ops: [], steps: [] }
+    p.sum()?
+    let ty: Option<Type> = Option.None
+    if p.peek() == 64u8 {
+        let word: str = piece(text, p.at + 1u64, text.len())
+        ty = parse_type(word)
+        if ty is .None {
+            fail p.fault("$word is not a type", "use u8, s8, u16, s16, u32, s32 or hex:N with N from 1 to $MAX_HEX")
+        }
+    } else if p.at != text.len() {
+        fail p.fault("expected +, -, @ or the end", "write it with no spaces")
+    }
+    let Parser { text: source, at: _, scope: _, path: _, nest: _, ops, steps } = move p
+    Expr { ops: move ops, steps: move steps, ty, text: move source }
+}
+
+/// Whether the expression reads a register or memory, so that its value can change.
+pub fn reads(e: Expr) -> bool {
+    for i in 0..e.ops.len() {
+        match e.ops[i] {
+            .Const { v: _ } => {},
+            .Add => {},
+            .Sub => {},
+            _ => return true,
+        }
+    }
+    false
+}
+
+pub const FAULT_NULL: u32 = 1
+pub const FAULT_EMPTY: u32 = 2
+pub const FAULT_REGISTER: u32 = 3
+/// `step` of a fault at the typed read, after the last `Load`.
+pub const FINAL_STEP: u32 = 0xFFFF_FFFF
+
+/// Why there is no value: the address, and the read that used it.
+@derive(Copy, Eq)
+pub struct Fault {
+    pub why: u32,
+    pub addr: u32,
+    pub step: u32,
+}
+
+/// The registers and walk entry an expression is evaluated with.
+@derive(Copy)
+pub struct Env {
+    /// The CPU whose memory is read.
+    pub num: u32,
+    pub r: [u32; 16],
+    pub pc: u32,
+    pub node: u32,
+}
+
+pub fn env(num: u32) -> Env {
+    Env { num, r: [0u32; 16], pc: 0u32, node: 0u32 }
+}
+
+@derive(Copy)
+pub enum Eval {
+    Value { v: u32 },
+    Failed { fault: Fault },
+}
+
+/// Why the value at `addr` cannot be read, with the address of its first byte that cannot.
+pub fn fault_at(sys: nds.Sys, ar: nds.Arena, num: u32, from: u32, step: u32) -> Fault {
+    let addr: u32 = from
+    while peek(sys, ar, num, addr) is .Some(_) { addr = addr.wrapping_add(1u32) }
+    let why: u32 = if is_register(sys, num, addr) { FAULT_REGISTER } else { FAULT_EMPTY }
+    Fault { why, addr, step }
+}
+
+/// The value of the expression without its type: the address a typed one reads. A value that
+/// came from a register or memory and is used as an address is checked for null; the walk has
+/// checked `node`.
+pub fn evaluate(e: Expr, at: Env, sys: nds.Sys, ar: nds.Arena) -> Eval {
+    let stack: [u32; 18] = [0u32; 18]
+    let moving: u32 = 0u32      // bit i: stack[i] came from a register or memory
+    let top: u64 = 0u64
+    for i in 0..e.ops.len() {
+        match e.ops[i] {
+            .Const { v } => { stack[top] = v; moving &= ~(1u32 << top.to_u32()); top += 1u64 },
+            .Reg { n } => { stack[top] = at.r[n.to_u64()]; moving |= 1u32 << top.to_u32(); top += 1u64 },
+            .Pc => { stack[top] = at.pc; moving |= 1u32 << top.to_u32(); top += 1u64 },
+            .Node => { stack[top] = at.node; moving &= ~(1u32 << top.to_u32()); top += 1u64 },
+            .Load { step } => {
+                let addr: u32 = stack[top - 1u64]
+                let bit: u32 = 1u32 << (top - 1u64).to_u32()
+                if (moving & bit) != 0u32 && addr < NULL_LIMIT {
+                    return Eval.Failed { fault: Fault { why: FAULT_NULL, addr, step } }
+                }
+                match peek_word(sys, ar, at.num, addr, 4u32) {
+                    Option.Some(v) => { stack[top - 1u64] = v; moving |= bit },
+                    Option.None => return Eval.Failed { fault: fault_at(sys, ar, at.num, addr, step) },
+                }
+            }
+            .Add => {
+                top -= 1u64
+                stack[top - 1u64] = stack[top - 1u64].wrapping_add(stack[top])
+                if (moving & (1u32 << top.to_u32())) != 0u32 { moving |= 1u32 << (top - 1u64).to_u32() }
+            }
+            .Sub => {
+                top -= 1u64
+                stack[top - 1u64] = stack[top - 1u64].wrapping_sub(stack[top])
+                if (moving & (1u32 << top.to_u32())) != 0u32 { moving |= 1u32 << (top - 1u64).to_u32() }
+            }
+        }
+    }
+    let v: u32 = stack[0u64]
+    if e.ty is .Some(_) && (moving & 1u32) != 0u32 && v < NULL_LIMIT {
+        return Eval.Failed { fault: Fault { why: FAULT_NULL, addr: v, step: FINAL_STEP } }
+    }
+    Eval.Value { v }
+}
+
+fn hex8(v: u32) -> str {
+    let out: str = "0x"
+    let k: u32 = 8u32
+    while k > 0u32 {
+        k -= 1u32
+        out.push_byte("0123456789ABCDEF".byte(((v >> (k * 4u32)) & 0xFu32).to_u64()))
+    }
+    out
+}
+
+/// A fault of `e` in words.
+pub fn describe(e: Expr, f: Fault) -> str {
+    let step: str = if f.step == FINAL_STEP { e.text.clone() } else { e.steps[f.step.to_u64()].clone() }
+    let at: str = hex8(f.addr)
+    match f.why {
+        FAULT_NULL => "$step: $at is a null pointer",
+        FAULT_REGISTER => "$step: $at is an I/O register, which is not read; watch it to see what is written",
+        _ => "$step: nothing is mapped at $at",
+    }
+}

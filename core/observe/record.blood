@@ -1,0 +1,374 @@
+/// What a run collects. Values are kept when they change; hits and writes are kept up to
+/// `max_hits` each and counted past it; the whole is bounded by `MAX_BYTES`.
+namespace observe;
+
+/// Most bytes of values, rows and hits one run keeps.
+pub const MAX_BYTES: u64 = 0x400_0000
+
+@derive(Copy)
+pub enum Val {
+    Int { v: i64 },
+    /// Hex text in the pool.
+    Text { at: u64, len: u64 },
+    Null { fault: Fault },
+}
+
+/// One observed value over the run: an entry for each frame on which it changed.
+pub struct Series {
+    pub frames: Vec<u32>,
+    pub values: Vec<Val>,
+    pub pool: Vec<u8>,
+}
+
+pub fn Series.new() -> Series {
+    Series { frames: [], values: [], pool: [] }
+}
+
+pub struct Hit {
+    pub frame: u32,
+    /// System clocks (33.51 MHz) on the hitting CPU's clock.
+    pub clock: u64,
+    /// False when the instruction's condition fails, so that it does nothing.
+    pub ran: bool,
+    pub cpsr: u32,
+    pub r: [u32; 16],
+}
+
+/// Times a side of a condition had no value, so that it could not hold, and the first reason.
+pub struct NullSide {
+    pub count: u64,
+    pub why: str,
+}
+
+const NEVER_NULL: NullSide = NullSide { count: 0u64, why: "" }
+
+fn NullSide.note(mut n: NullSide, c: Condition, at: Env, sys: nds.Sys, ar: nds.Arena) {
+    if n.count == 0u64 { n.why = null_side(c, at, sys, ar) }
+    n.count += 1u64
+}
+
+pub struct BreakLog {
+    /// Times the address was reached, before `when` and `expect_opcode`.
+    pub reached: u64,
+    /// `when` was false.
+    pub skipped: u64,
+    pub null_when: NullSide,
+    pub wrong_opcode: u64,
+    pub hits: u64,
+    pub opcode_at_load: Option<u32>,
+    pub rows: Vec<Hit>,
+    /// The captured values of every row, row after row.
+    pub values: Vec<Val>,
+    pub pool: Vec<u8>,
+}
+
+pub struct WriteRow {
+    pub frame: u32,
+    pub write: nds.WriteHit,
+}
+
+/// Writes of one instruction, or of one channel.
+pub struct Writer {
+    pub writer: u32,
+    pub pc: u32,
+    pub count: u64,
+}
+
+pub struct WatchLog {
+    pub writes: u64,
+    pub rows: Vec<WriteRow>,
+    pub writers: Vec<Writer>,
+}
+
+/// How a walk ended.
+pub const WALK_DONE: u32 = 0
+/// `max` entries were read and the list goes on.
+pub const WALK_CUT: u32 = 1
+pub const WALK_CYCLE: u32 = 2
+pub const WALK_BROKEN: u32 = 3
+
+/// A walk on one frame: `count` entries from `first` on.
+@derive(Copy)
+pub struct Snapshot {
+    pub frame: u32,
+    pub first: u64,
+    pub count: u64,
+    pub end: u32,
+    /// Why, when `end` is `WALK_BROKEN`.
+    pub fault: Fault,
+}
+
+pub struct WalkLog {
+    pub snapshots: Vec<Snapshot>,
+    /// Each entry's address.
+    pub nodes: Vec<u32>,
+    /// The fields of every entry, entry after entry.
+    pub values: Vec<Val>,
+    pub pool: Vec<u8>,
+}
+
+/// Why a run stopped.
+pub const STOP_FRAMES: u32 = 0
+pub const STOP_UNTIL: u32 = 1
+pub const STOP_MEMORY: u32 = 2
+pub const STOP_ERROR: u32 = 3
+
+pub struct Results {
+    /// Frames run, the unobserved ones included.
+    pub frames: u32,
+    pub stopped: u32,
+    /// Why, when `stopped` is `STOP_ERROR`.
+    pub failed: Option<Fail>,
+    pub null_until: NullSide,
+    /// System clock at the end of each observed frame.
+    pub clocks: Vec<u64>,
+    /// 1 where the game did not read the keys.
+    pub lag: Vec<u8>,
+    pub at_load: Vec<Series>,
+    pub trace: Vec<Series>,
+    pub walks: Vec<WalkLog>,
+    pub breaks: Vec<BreakLog>,
+    pub watches: Vec<WatchLog>,
+    pub bytes: u64,
+    /// The frame in which a hit or write was not stored because `bytes` had reached
+    /// `MAX_BYTES`.
+    pub lost_in: Option<u32>,
+}
+
+pub fn Results.new(q: Request) -> Results {
+    let at_load: Vec<Series> = []
+    for _ in 0..q.at_load.len() { at_load.push(Series.new()) }
+    let trace: Vec<Series> = []
+    for _ in 0..q.trace.len() { trace.push(Series.new()) }
+    let walks: Vec<WalkLog> = []
+    for _ in 0..q.walks.len() { walks.push(WalkLog { snapshots: [], nodes: [], values: [], pool: [] }) }
+    let breaks: Vec<BreakLog> = []
+    for _ in 0..q.breaks.len() {
+        breaks.push(BreakLog { reached: 0u64, skipped: 0u64, null_when: NEVER_NULL, wrong_opcode: 0u64, hits: 0u64, opcode_at_load: Option.None, rows: [], values: [], pool: [] })
+    }
+    let watches: Vec<WatchLog> = []
+    for _ in 0..q.watches.len() { watches.push(WatchLog { writes: 0u64, rows: [], writers: [] }) }
+    Results {
+        frames: 0u32, stopped: STOP_FRAMES, failed: Option.None, null_until: NEVER_NULL, clocks: [], lag: [], at_load: move at_load, trace: move trace,
+        walks: move walks, breaks: move breaks, watches: move watches, bytes: 0u64, lost_in: Option.None,
+    }
+}
+
+/// Whether one more hit or write is stored, next to the `stored` of its break or watch.
+fn Results.room(mut out: Results, q: Request, frame: u32, stored: u64) -> bool {
+    if stored >= q.max_hits.to_u64() { return false }
+    if out.bytes < MAX_BYTES { return true }
+    if out.lost_in is .None { out.lost_in = Option.Some(frame) }
+    false
+}
+
+/// Whether the two values read the same, each with the pool its text is in.
+pub fn same(a: Val, pa: [u8], b: Val, pb: [u8]) -> bool {
+    match (a, b) {
+        (.Int { v: x }, .Int { v: y }) => x == y,
+        (.Null { fault: x }, .Null { fault: y }) => x == y,
+        (.Text { at: i, len: n }, .Text { at: j, len: m }) => n == m && pa[i..i + n] == pb[j..j + m],
+        _ => false,
+    }
+}
+
+fn push_hex_byte(mut out: Vec<u8>, b: u8) {
+    out.push("0123456789abcdef".byte((b >> 4u8).to_u64()))
+    out.push("0123456789abcdef".byte((b & 15u8).to_u64()))
+}
+
+/// The value of type `ty` at `addr`; hex text goes to `pool`. Bytes of text that cannot be
+/// read show as `??`; a number with such a byte is null.
+pub fn read_value(sys: nds.Sys, ar: nds.Arena, num: u32, addr: u32, ty: Type, mut pool: Vec<u8>) -> Val {
+    if ty.hex {
+        let at: u64 = pool.len()
+        let readable: bool = false
+        for i in 0u32..ty.size {
+            match peek(sys, ar, num, addr.wrapping_add(i)) {
+                Option.Some(b) => { push_hex_byte(mut pool, b); readable = true },
+                Option.None => { pool.push(63u8); pool.push(63u8) },
+            }
+        }
+        if !readable {
+            pool.truncate(at)
+            return Val.Null { fault: fault_at(sys, ar, num, addr, FINAL_STEP) }
+        }
+        return Val.Text { at, len: pool.len() - at }
+    }
+    let Option.Some(v) = peek_word(sys, ar, num, addr, ty.size) else {
+        return Val.Null { fault: fault_at(sys, ar, num, addr, FINAL_STEP) }
+    }
+    let bits: u32 = ty.size << 3u32
+    let wide: i64 = if ty.signed && (v >> (bits - 1u32)) != 0u32 { v.to_i64() - (1i64 << bits.to_i64()) } else { v.to_i64() }
+    Val.Int { v: wide }
+}
+
+/// The value of an expression: what it reads with a type, else the number it comes to.
+pub fn sample(e: Expr, at: Env, sys: nds.Sys, ar: nds.Arena, mut pool: Vec<u8>) -> Val {
+    match evaluate(e, at, sys, ar) {
+        .Failed { fault } => Val.Null { fault },
+        .Value { v } => match e.ty {
+            Option.Some(ty) => read_value(sys, ar, at.num, v, ty, mut pool),
+            Option.None => Val.Int { v: v.to_i64() },
+        },
+    }
+}
+
+/// One side of a condition as a number, or nothing when it is null.
+fn operand(o: Observed, at: Env, sys: nds.Sys, ar: nds.Arena) -> Option<i64> {
+    if o.number is .Some(n) { return Option.Some(n) }
+    let own: Env = at
+    own.num = o.num
+    let pool: Vec<u8> = []
+    match sample(o.expr, own, sys, ar, mut pool) {
+        .Int { v } => Option.Some(v),
+        _ => Option.None,
+    }
+}
+
+/// Whether the condition holds: nothing when one side is null.
+pub fn holds(c: Condition, at: Env, sys: nds.Sys, ar: nds.Arena) -> Option<bool> {
+    let Option.Some(a) = operand(c.left, at, sys, ar) else { return Option.None }
+    let Option.Some(b) = operand(c.right, at, sys, ar) else { return Option.None }
+    Option.Some(match c.op {
+        .Eq => a == b,
+        .Ne => a != b,
+        .Lt => a < b,
+        .Gt => a > b,
+        .Le => a <= b,
+        .Ge => a >= b,
+        .And => (a & b) != 0i64,
+        .NotAnd => (a & b) == 0i64,
+    })
+}
+
+/// Why the first side without a value has none.
+fn null_side(c: Condition, at: Env, sys: nds.Sys, ar: nds.Arena) -> str {
+    let left: str = null_operand(c.left, at, sys, ar)
+    if left != "" { left } else { null_operand(c.right, at, sys, ar) }
+}
+
+fn null_operand(o: Observed, at: Env, sys: nds.Sys, ar: nds.Arena) -> str {
+    if o.number is .Some(_) { return "" }
+    let own: Env = at
+    own.num = o.num
+    let pool: Vec<u8> = []
+    match sample(o.expr, own, sys, ar, mut pool) {
+        .Null { fault } => describe(o.expr, fault),
+        _ => "",
+    }
+}
+
+/// Records `v`, whose text is at the end of `s.pool`, when it differs from the last one.
+fn Series.note(mut s: Series, frame: u32, v: Val) -> u64 {
+    let n: u64 = s.values.len()
+    if n != 0u64 && same(s.values[n - 1u64], s.pool.view_of(), v, s.pool.view_of()) {
+        if v is .Text { at, len: _ } { s.pool.truncate(at) }
+        return 0u64
+    }
+    s.frames.push(frame)
+    s.values.push(v)
+    32u64 + (match v { .Text { at: _, len } => len, _ => 0u64 })
+}
+
+/// Samples `o` for the frame into `s`; the bytes it took.
+pub fn Series.sample(mut s: Series, frame: u32, o: Observed, sys: nds.Sys, ar: nds.Arena) -> u64 {
+    let v: Val = match o.number {
+        Option.Some(n) => Val.Int { v: n },
+        Option.None => sample(o.expr, env(o.num), sys, ar, mut s.pool),
+    }
+    s.note(frame, v)
+}
+
+fn WalkLog.entry(mut log: WalkLog, num: u32, fields: [Field], node: u32, sys: nds.Sys, ar: nds.Arena) {
+    log.nodes.push(node)
+    for i in 0..fields.len() {
+        let v: Val = match fields[i].kind {
+            .At { offset, ty } => read_value(sys, ar, num, node.wrapping_add(offset), ty, mut log.pool),
+            .Expr { expr } => {
+                let at: Env = env(num)
+                at.node = node
+                sample(expr, at, sys, ar, mut log.pool)
+            }
+        }
+        log.values.push(v)
+    }
+}
+
+const NO_FAULT: Fault = Fault { why: 0u32, addr: 0u32, step: 0u32 }
+
+/// Walks the list or array into the log; the snapshot is kept when it differs from the last.
+pub fn WalkLog.sample(mut log: WalkLog, frame: u32, q: Walk, sys: nds.Sys, ar: nds.Arena) -> u64 {
+    let first: u64 = log.nodes.len()
+    let text: u64 = log.pool.len()
+    let end: u32 = WALK_DONE
+    let fault: Fault = NO_FAULT
+    match q.kind {
+        .List { head, next, max } => {
+            match evaluate(head, env(q.num), sys, ar) {
+                .Failed { fault: f } => { end = WALK_BROKEN; fault = f },
+                .Value { v } => {
+                    let node: u32 = v
+                    while node != 0u32 {
+                        let seen: bool = false
+                        for i in first..log.nodes.len() {
+                            if log.nodes[i] == node { seen = true }
+                        }
+                        if seen { end = WALK_CYCLE; break }
+                        let given: bool = log.nodes.len() == first && !reads(head)
+                        if node < NULL_LIMIT && !given {
+                            end = WALK_BROKEN
+                            fault = Fault { why: FAULT_NULL, addr: node, step: FINAL_STEP }
+                            break
+                        }
+                        if log.nodes.len() - first >= max.to_u64() { end = WALK_CUT; break }
+                        let link: u32 = node.wrapping_add(next)
+                        let after: Option<u32> = peek_word(sys, ar, q.num, link, 4u32)
+                        let Option.Some(n) = after else {
+                            end = WALK_BROKEN
+                            fault = fault_at(sys, ar, q.num, link, FINAL_STEP)
+                            break
+                        }
+                        log.entry(q.num, q.fields.view_of(), node, sys, ar)
+                        node = n
+                    }
+                }
+            }
+        }
+        .Array { base, stride, count } => {
+            match evaluate(base, env(q.num), sys, ar) {
+                .Failed { fault: f } => { end = WALK_BROKEN; fault = f },
+                .Value { v } if v < NULL_LIMIT && reads(base) => {
+                    end = WALK_BROKEN
+                    fault = Fault { why: FAULT_NULL, addr: v, step: FINAL_STEP }
+                }
+                .Value { v } => {
+                    for i in 0u32..count {
+                        log.entry(q.num, q.fields.view_of(), v.wrapping_add(i.wrapping_mul(stride)), sys, ar)
+                    }
+                }
+            }
+        }
+    }
+    let s: Snapshot = Snapshot { frame, first, count: log.nodes.len() - first, end, fault }
+    let n: u64 = log.snapshots.len()
+    if n != 0u64 && log.same_as(log.snapshots[n - 1u64], s, q.fields.len()) {
+        log.nodes.truncate(first)
+        log.values.truncate(first * q.fields.len())
+        log.pool.truncate(text)
+        return 0u64
+    }
+    log.snapshots.push(s)
+    40u64 + s.count * (4u64 + 24u64 * q.fields.len()) + (log.pool.len() - text)
+}
+
+fn WalkLog.same_as(log: WalkLog, a: Snapshot, b: Snapshot, width: u64) -> bool {
+    if a.count != b.count || a.end != b.end || a.fault != b.fault { return false }
+    for i in 0..a.count {
+        if log.nodes[a.first + i] != log.nodes[b.first + i] { return false }
+    }
+    for i in 0..a.count * width {
+        if !same(log.values[a.first * width + i], log.pool.view_of(), log.values[b.first * width + i], log.pool.view_of()) { return false }
+    }
+    true
+}
