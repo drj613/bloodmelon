@@ -96,6 +96,7 @@ pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -
         // WRAMCNT and BIOSPROT share their words with other parts
         0x0100_0091u32 if at == 0x0400_0247u32 => memctl_read(sys, num, width, at),
         0x0100_00C2u32 if at == 0x0400_0308u32 => memctl_read(sys, num, width, at),
+        _ if num == ARM7 && at.wrapping_sub(0x0400_0400u32) < 0x120u32 => sound_read(sys, width, at),
         _ => {
             no_register(mut sys, num, at)
             0u32
@@ -113,6 +114,7 @@ pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, 
         0x0100_0081u32 | 0x0100_00C0u32 | 0x0100_00C1u32 => memctl_write(mut sys, mut ar, num, width, at, val),
         0x0100_0091u32 if at == 0x0400_0247u32 => memctl_write(mut sys, mut ar, num, width, at, val),
         0x0100_00C2u32 if at == 0x0400_0308u32 => memctl_write(mut sys, mut ar, num, width, at, val),
+        _ if num == ARM7 && at.wrapping_sub(0x0400_0400u32) < 0x120u32 => sound_write(mut sys, width, at, val),
         _ => no_register(mut sys, num, at),
     }
 }

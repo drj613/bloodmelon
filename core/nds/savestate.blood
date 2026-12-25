@@ -64,6 +64,7 @@ fn power_on_for_load(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     c9 = Cpu {}
     c7 = Cpu { num: ARM7 }
     reset_guest(mut sys.guest)
+    sys.host.audio.clear()
     // a run value no page has: the protection maps in the arena are written again in full
     sys.guest.runs.val[0u64] = 0xFFFF_FFFFu32
     forget_stop(mut sys.host.hooks[0u64])
@@ -137,7 +138,7 @@ fn set_power_registers(mut sys: Sys) {
     sys.guest.gx.rendering_enabled = (p & 0x0004u32) != 0u32
     if !sys.guest.gx.rendering_enabled { reset_rendering_state(mut sys.guest.gx) }
     sys.guest.video.screen_swap = (p & 0x8000u32) != 0u32
-    sys.guest.sound.mute = (sys.guest.powcnt2 & 1u32) == 0u32
+    sound_set_power(mut sys, sys.guest.powcnt2)
 }
 
 // The walk.

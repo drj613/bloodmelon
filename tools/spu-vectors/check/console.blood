@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The console around the sound unit, as the checker provides it: the unit's
+/// state, the host's audio ring, and the calls the unit makes, answered and
+/// checked from the recorded stream.
+namespace nds;
+
+pub struct Guest { sound: Sound = Sound {} }
+pub struct Host {
+    audio: AudioOut = AudioOut {},
+    feed: Feed,
+}
+pub struct Sys {
+    guest: Guest = Guest {},
+    host: Host,
+}
+pub struct Arena { unused: u8 = 0 }
+
+fn Sys.new(audio: bool) -> Sys {
+    Sys { host: Host { audio: AudioOut { on: audio }, feed: Feed {} } }
+}
+
+// The stream's record kinds and tags, in the order of RefcoreHooks.h.
+const KIND_FRAME: u8 = 1
+const KIND_READ: u8 = 4
+const KIND_WRITE: u8 = 5
+const KIND_FIRE: u8 = 7
+const KIND_SCHEDULE: u8 = 8
+const KIND_SPU_POWER: u8 = 40
+const KIND_SAMPLE: u8 = 41
+const TAG_SPU: u8 = 8
+
+const RECORD_BYTES: u64 = 40
+
+struct Record {
+    kind: u8,
+    from: u8,
+    to: u8,
+    depth: u8,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+}
+
+/// Differences found in one case. The first few are kept for printing.
+struct Report {
+    name: Vec<u8> = Vec.new(),
+    mix: u64 = 0,
+    failures: u64 = 0,
+    messages: Vec<str> = Vec.new(),
+}
+
+const PRINTED: u64 = 8
+
+fn Report.differs(mut r: Report, what: str, at: u64, ours: i64, reference: i64) {
+    r.failures += 1
+    if r.failures <= PRINTED {
+        let name: str = std.text.from_utf8_lossy(r.name.view_of())
+        r.messages.push("  $name, after ${r.mix} mixes: $what $at is $ours, reference $reference")
+    }
+}
+
+struct Feed {
+    /// The records of the chunk being checked.
+    records: Vec<u8> = Vec.new(),
+    next: u64 = 0,
+    count: u64 = 0,
+    /// Depth of the call being driven; its own calls are deeper.
+    depth: u8 = 0,
+    mic_cycles: u64 = 0,
+    /// Set around a call the stream does not record.
+    unrecorded: bool = false,
+    scheduled: u32 = 0,
+    report: Report = Report {},
+    /// `--bench` answers reads from here and checks nothing.
+    bench: bool = false,
+    reads: Vec<u32> = Vec.new(),
+    next_read: u64 = 0,
+}
+
+fn Feed.record(f: Feed, index: u64) -> Record {
+    let at: u64 = index * RECORD_BYTES
+    Record {
+        kind: f.records[at],
+        from: f.records[at + 1],
+        to: f.records[at + 2],
+        depth: f.records[at + 3],
+        a: std.bytes.load_u32_le(f.records, at + 24),
+        b: std.bytes.load_u32_le(f.records, at + 28),
+        c: std.bytes.load_u32_le(f.records, at + 32),
+        d: std.bytes.load_u32_le(f.records, at + 36),
+    }
+}
+
+/// Whether a record lies inside a driven call of `depth`. The stream holds only
+/// calls from or into the unit, so a later call whose caller is not recorded,
+/// such as a POWCNT2 write, can follow at a greater depth.
+fn Record.inside(r: Record, depth: u8) -> bool {
+    r.depth > depth && !(r.depth == depth + 1 && r.from != TAG_SPU)
+}
+
+/// The next call the reference's unit made inside the call being driven.
+fn Feed.expect(mut f: Feed, kind: u8) -> Option<Record> {
+    while f.next < f.count {
+        let r: Record = f.record(f.next)
+        if !r.inside(f.depth) { break }
+        f.next += 1
+        if r.kind != kind {
+            f.report.differs("kind of the call at record", f.next - 1, kind.to_i64(), r.kind.to_i64())
+            return .None
+        }
+        return .Some(r)
+    }
+    let at: u64 = f.next
+    f.report.differs("kind of a call the reference does not make, at record", at, kind.to_i64(), 0)
+    .None
+}
+
+fn sound_register(address: u32) -> bool {
+    address >= 0x0400_0400 && address < 0x0400_0520
+}
+
+const POWCNT2: u32 = 0x0400_0304
+
+fn sound_read_bus(mut sys: Sys, mut ar: Arena, address: u32) -> u32 {
+    if sys.host.feed.bench {
+        if sound_register(address) { return sound_read32(sys, address) }
+        let value: u32 = sys.host.feed.reads[sys.host.feed.next_read]
+        sys.host.feed.next_read += 1
+        return value
+    }
+    match sys.host.feed.expect(KIND_READ) {
+        .Some(r) => {
+            if r.a != address { sys.host.feed.report.differs("bus read address", 0, address.to_i64(), r.a.to_i64()) }
+            if r.b != 32 { sys.host.feed.report.differs("bus read width", 0, 32, r.b.to_i64()) }
+            if sound_register(address) {
+                let own: u32 = sound_read32(sys, address)
+                if own != r.d { sys.host.feed.report.differs("register read by the unit", address.to_u64(), own.to_i64(), r.d.to_i64()) }
+            }
+            r.d
+        }
+        .None => 0u32,
+    }
+}
+
+fn sound_write_bus(mut sys: Sys, mut ar: Arena, address: u32, value: u32) {
+    if sys.host.feed.bench {
+        if sound_register(address) { sound_write32(mut sys, address, value) }
+        else if address == POWCNT2 { sound_set_power(mut sys, value) }
+        return
+    }
+    match sys.host.feed.expect(KIND_WRITE) {
+        .Some(r) => {
+            if r.a != address { sys.host.feed.report.differs("bus write address", 0, address.to_i64(), r.a.to_i64()) }
+            if r.b != 32 { sys.host.feed.report.differs("bus write width", 0, 32, r.b.to_i64()) }
+            if r.d != value { sys.host.feed.report.differs("bus write value", address.to_u64(), value.to_i64(), r.d.to_i64()) }
+            if sound_register(address) { sound_write32(mut sys, address, value) }
+            // calls the write made back into the unit
+            while sys.host.feed.next < sys.host.feed.count {
+                let inner: Record = sys.host.feed.record(sys.host.feed.next)
+                if inner.depth <= r.depth { break }
+                sys.host.feed.next += 1
+                if inner.to == TAG_SPU && inner.from != TAG_SPU && inner.kind == KIND_SPU_POWER {
+                    sound_set_power(mut sys, inner.a)
+                }
+            }
+        }
+        .None => {}
+    }
+}
+
+fn sound_schedule(mut sys: Sys, periodic: bool, delay: u32, param: u32) {
+    if sys.host.feed.bench { return }
+    sys.host.feed.scheduled += 1
+    if sys.host.feed.unrecorded {
+        if delay != 1024 { sys.host.feed.report.differs("first event's delay", 0, delay.to_i64(), 1024) }
+        if periodic { sys.host.feed.report.differs("first event's periodic flag", 0, 1, 0) }
+        if param != 0 { sys.host.feed.report.differs("first event's parameter", 0, param.to_i64(), 0) }
+        return
+    }
+    match sys.host.feed.expect(KIND_SCHEDULE) {
+        .Some(r) => {
+            // a: event, function, then the periodic flag
+            let event: u32 = r.a & 0x1_FFFF
+            let ours: u32 = 1u32 | (if periodic { 0x1_0000u32 } else { 0u32 })
+            if event != ours { sys.host.feed.report.differs("scheduled event", 0, ours.to_i64(), event.to_i64()) }
+            if r.b != param { sys.host.feed.report.differs("event parameter", 0, param.to_i64(), r.b.to_i64()) }
+            if r.c != delay { sys.host.feed.report.differs("event delay", 0, delay.to_i64(), r.c.to_i64()) }
+        }
+        .None => {}
+    }
+}
+
+fn mic_advance(mut sys: Sys, cycles: u32) {
+    sys.host.feed.mic_cycles += cycles.to_u64()
+}
+
+fn sound_sample(mut sys: Sys, left: i16, right: i16) {
+    if sys.host.feed.bench { return }
+    match sys.host.feed.expect(KIND_SAMPLE) {
+        .Some(r) => {
+            if left != r.a.to_u16().to_i16() { sys.host.feed.report.differs("output sample, side", 0, left.to_i64(), r.a.to_u16().to_i16().to_i64()) }
+            if right != r.b.to_u16().to_i16() { sys.host.feed.report.differs("output sample, side", 1, right.to_i64(), r.b.to_u16().to_i16().to_i64()) }
+        }
+        .None => {}
+    }
+}

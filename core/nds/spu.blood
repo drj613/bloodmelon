@@ -1,0 +1,721 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPU.h, SPU.cpp). Copyright 2016-2026 melonDS team.
+
+/// The sound unit: sixteen channels, two capture units, their registers and the
+/// mixer. `sound_mix` runs on the sound event and makes one stereo sample. The
+/// event comes every `mix_interval` system cycles: 1024, or 704 in a savestate
+/// made at 47 kHz.
+///
+/// The console that holds the unit defines what it calls:
+///   sound_read_bus(sys, ar, addr) -> u32       the ARM7's 32-bit read
+///   sound_write_bus(sys, ar, addr, value)      the ARM7's 32-bit write
+///   sound_schedule(sys, periodic, delay, param)     the sound event
+///   mic_advance(sys, cycles)                   the microphone's clock
+///   sound_sample(sys, left, right)             each mix's output
+namespace nds;
+
+@derive(Copy)
+pub struct Channel {
+    cnt: u32 = 0,                 // SOUNDxCNT
+    src_addr: u32 = 0,
+    timer_reload: u16 = 0,
+    loop_pos: u32 = 0,            // in bytes
+    length: u32 = 0,              // in bytes, after the loop point
+    volume: u8 = 0,
+    volume_shift: u8 = 0,
+    pan: u8 = 0,
+    key_on: bool = false,
+    timer: u32 = 0,
+    pos: i32 = 0,
+    // only the reference's interpolation writes it; a savestate carries it
+    prev_sample: [i16; 3] = [0i16; 3],
+    cur_sample: i16 = 0,
+    noise_val: u16 = 0,
+    adpcm_val: i32 = 0,
+    adpcm_index: i32 = 0,
+    adpcm_val_loop: i32 = 0,
+    adpcm_index_loop: i32 = 0,
+    adpcm_cur_byte: u8 = 0,
+    fifo_read_pos: u32 = 0,
+    fifo_write_pos: u32 = 0,
+    fifo_read_offset: u32 = 0,
+    fifo_level: u32 = 0,
+    fifo: [u32; 8] = [0u32; 8],
+}
+
+@derive(Copy)
+pub struct Capture {
+    cnt: u8 = 0,                  // SNDCAPxCNT
+    dst_addr: u32 = 0,
+    timer_reload: u16 = 0,
+    length: u32 = 0,
+    timer: u32 = 0,
+    pos: i32 = 0,
+    fifo_read_pos: u32 = 0,
+    fifo_write_pos: u32 = 0,
+    fifo_write_offset: u32 = 0,
+    fifo_level: u32 = 0,
+    fifo: [u32; 4] = [0u32; 4],
+}
+
+@derive(Copy)
+pub struct Sound {
+    cnt: u16 = 0,                 // SOUNDCNT
+    master_volume: u8 = 0,
+    bias: u16 = 0,                // SOUNDBIAS
+    output_last_samples: [i16; 2] = [0i16; 2],
+    mix_interval: u32 = 1024,
+    mute: bool = true,            // POWCNT2 bit 0 clear
+    channel: [Channel; 16] = [Channel {}; 16],
+    capture: [Capture; 2] = [Capture {}; 2],
+    // the resampler's state, which a savestate does not hold
+    blip_timer: u32 = 0,
+    blip: Blip = Blip {},
+}
+
+/// The IMA ADPCM step sizes.
+const ADPCM_STEP: [u16; 89] = [
+    0x0007u16, 0x0008, 0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x000E,
+    0x0010, 0x0011, 0x0013, 0x0015, 0x0017, 0x0019, 0x001C, 0x001F,
+    0x0022, 0x0025, 0x0029, 0x002D, 0x0032, 0x0037, 0x003C, 0x0042,
+    0x0049, 0x0050, 0x0058, 0x0061, 0x006B, 0x0076, 0x0082, 0x008F,
+    0x009D, 0x00AD, 0x00BE, 0x00D1, 0x00E6, 0x00FD, 0x0117, 0x0133,
+    0x0151, 0x0173, 0x0198, 0x01C1, 0x01EE, 0x0220, 0x0256, 0x0292,
+    0x02D4, 0x031C, 0x036C, 0x03C3, 0x0424, 0x048E, 0x0502, 0x0583,
+    0x0610, 0x06AB, 0x0756, 0x0812, 0x08E0, 0x09C3, 0x0ABD, 0x0BD0,
+    0x0CFF, 0x0E4C, 0x0FBA, 0x114C, 0x1307, 0x14EE, 0x1706, 0x1954,
+    0x1BDC, 0x1EA5, 0x21B6, 0x2515, 0x28CA, 0x2CDF, 0x315B, 0x364B,
+    0x3BB9, 0x41B2, 0x4844, 0x4F7E, 0x5771, 0x602F, 0x69CE, 0x7462,
+    0x7FFF,
+]
+
+const ADPCM_INDEX_STEP: [i32; 8] = [-1i32, -1, -1, -1, 2, 4, 6, 8]
+
+fn Channel.set_cnt(mut c: Channel, value: u32) {
+    let old: u32 = c.cnt
+    c.cnt = value & 0xFF7F_837F
+    c.volume = (c.cnt & 0x7F).to_u8()
+    if c.volume == 127 { c.volume = 128 }
+    let divider: u32 = (c.cnt >> 8) & 3
+    c.volume_shift = if divider == 0 { 4u8 } else if divider == 1 { 3u8 } else if divider == 2 { 2u8 } else { 0u8 }
+    c.pan = ((c.cnt >> 16) & 0x7F).to_u8()
+    if c.pan == 127 { c.pan = 128 }
+    // latched until the channel next runs, whatever is written meanwhile
+    if (value & 0x8000_0000) != 0 && (old & 0x8000_0000) == 0 { c.key_on = true }
+}
+
+/// The next `size` bytes of the FIFO. A read past the eight words continues into
+/// the read position, which follows them in the reference. It happens when the
+/// format changes while the channel plays.
+@inline
+fn Channel.fifo_take(mut c: Channel, size: u32) -> u32 {
+    let at: u32 = c.fifo_read_pos
+    let value: u32 = 0
+    if (at & (size - 1)) == 0 && at < 32 {
+        let word: u32 = c.fifo[((at >> 2) & 7).to_u64()] >> ((at & 3) * 8)
+        value = if size == 4 { word } else if size == 2 { word & 0xFFFF } else { word & 0xFF }
+    } else {
+        for i in 0u32..size {
+            let byte_at: u32 = at.wrapping_add(i)
+            let word: u32 = if byte_at < 32 { c.fifo[((byte_at >> 2) & 7).to_u64()] } else { at }
+            value |= ((word >> ((byte_at & 3) * 8)) & 0xFF) << (i * 8)
+        }
+    }
+    c.fifo_read_pos = at.wrapping_add(size) & 0x1F
+    c.fifo_level = c.fifo_level.wrapping_sub(size)
+    value
+}
+
+// The three FIFO readers make the next sample and answer whether the FIFO ran
+// low. They stay out of line: inlined, their state is loaded and spilled for
+// every channel of every mix, whatever its format.
+@inline(never)
+fn Channel.next_pcm8(mut c: Channel) -> bool {
+    c.pos = c.pos.wrapping_add(1)
+    if c.pos < 0 { return false }
+    if c.pos.to_u32() >= c.loop_pos.wrapping_add(c.length) {
+        if (c.cnt & (1u32 << 27)) != 0 {
+            c.pos = c.loop_pos.to_i32()
+        } else if (c.cnt & (1u32 << 28)) != 0 {
+            c.cur_sample = 0
+            c.cnt &= 0x7FFF_FFFF
+            return false
+        }
+    }
+    c.cur_sample = (c.fifo_take(1) << 8).to_u16().to_i16()
+    c.fifo_level <= 16
+}
+
+@inline(never)
+fn Channel.next_pcm16(mut c: Channel) -> bool {
+    c.pos = c.pos.wrapping_add(1)
+    if c.pos < 0 { return false }
+    if c.pos.wrapping_mul(2).to_u32() >= c.loop_pos.wrapping_add(c.length) {
+        if (c.cnt & (1u32 << 27)) != 0 {
+            c.pos = (c.loop_pos >> 1).to_i32()
+        } else if (c.cnt & (1u32 << 28)) != 0 {
+            c.cur_sample = 0
+            c.cnt &= 0x7FFF_FFFF
+            return false
+        }
+    }
+    c.cur_sample = c.fifo_take(2).to_u16().to_i16()
+    c.fifo_level <= 16
+}
+
+@inline(never)
+fn Channel.next_adpcm(mut c: Channel) -> bool {
+    c.pos = c.pos.wrapping_add(1)
+    if c.pos < 8 {
+        if c.pos != 0 { return false }
+        let header: u32 = c.fifo_take(4)
+        c.adpcm_val = header.to_u16().to_i16().to_i32()
+        c.adpcm_index = ((header >> 16) & 0x7F).to_i32()
+        if c.adpcm_index > 88 { c.adpcm_index = 88 }
+        c.adpcm_val_loop = c.adpcm_val
+        c.adpcm_index_loop = c.adpcm_index
+        return c.fifo_level <= 16
+    }
+    let low: bool = false
+    if (c.pos >> 1).to_u32() >= c.loop_pos.wrapping_add(c.length) {
+        // the pass that restarts repeats the value and takes no step
+        if (c.cnt & (1u32 << 27)) != 0 {
+            c.pos = c.loop_pos.wrapping_mul(2).to_i32()
+            c.adpcm_val = c.adpcm_val_loop
+            c.adpcm_index = c.adpcm_index_loop
+            c.adpcm_cur_byte = c.fifo_take(1).to_u8()
+            low = c.fifo_level <= 16
+        } else if (c.cnt & (1u32 << 28)) != 0 {
+            c.cur_sample = 0
+            c.cnt &= 0x7FFF_FFFF
+            return false
+        }
+    } else {
+        if (c.pos & 1) == 0 {
+            c.adpcm_cur_byte = c.fifo_take(1).to_u8()
+            low = c.fifo_level <= 16
+        } else {
+            c.adpcm_cur_byte >>= 4
+        }
+        let code: u32 = c.adpcm_cur_byte.to_u32()
+        let step: i32 = ADPCM_STEP[c.adpcm_index.to_u32().to_u64()].to_i32()
+        let diff: i32 = step >> 3
+        if (code & 1) != 0 { diff = diff.wrapping_add(step >> 2) }
+        if (code & 2) != 0 { diff = diff.wrapping_add(step >> 1) }
+        if (code & 4) != 0 { diff = diff.wrapping_add(step) }
+        if (code & 8) != 0 {
+            c.adpcm_val = c.adpcm_val.wrapping_sub(diff)
+            if c.adpcm_val < -0x7FFF { c.adpcm_val = -0x7FFF }
+        } else {
+            c.adpcm_val = c.adpcm_val.wrapping_add(diff)
+            if c.adpcm_val > 0x7FFF { c.adpcm_val = 0x7FFF }
+        }
+        c.adpcm_index = c.adpcm_index.wrapping_add(ADPCM_INDEX_STEP[(code & 7).to_u64()])
+        if c.adpcm_index < 0 { c.adpcm_index = 0 } else if c.adpcm_index > 88 { c.adpcm_index = 88 }
+        if c.pos.to_u32() == c.loop_pos.wrapping_mul(2) {
+            c.adpcm_val_loop = c.adpcm_val
+            c.adpcm_index_loop = c.adpcm_index
+        }
+    }
+    c.cur_sample = c.adpcm_val.to_i16()
+    low
+}
+
+/// Duty cycle n is high for the last n+1 of 8 steps. Duty 7 is never high.
+fn Channel.next_psg(mut c: Channel) {
+    c.pos = c.pos.wrapping_add(1)
+    let duty: u32 = (c.cnt >> 24) & 7
+    let high: bool = duty != 7 && (c.pos & 7).to_u32() >= 7 - duty
+    c.cur_sample = if high { 0x7FFFi16 } else { -0x7FFFi16 }
+}
+
+fn Channel.next_noise(mut c: Channel) {
+    if (c.noise_val & 1) != 0 {
+        c.noise_val = (c.noise_val >> 1) ^ 0x6000
+        c.cur_sample = -0x7FFF
+    } else {
+        c.noise_val >>= 1
+        c.cur_sample = 0x7FFF
+    }
+}
+
+/// Makes the samples the timer has overflowed for. True when the FIFO ran low:
+/// the caller fills it and calls again. `kind` is the format register's value, or
+/// 4 for noise.
+fn Channel.advance(mut c: Channel, kind: u32) -> bool {
+    while (c.timer >> 16) != 0 {
+        c.timer = c.timer_reload.to_u32().wrapping_add(c.timer.wrapping_sub(0x10000))
+        let low: bool = match kind {
+            0 => c.next_pcm8(),
+            1 => c.next_pcm16(),
+            2 => c.next_adpcm(),
+            3 => { c.next_psg(); false }
+            _ => { c.next_noise(); false }
+        }
+        if low { return true }
+        if (c.cnt & 0x8000_0000) == 0 { break }     // a one-shot sound ended
+    }
+    false
+}
+
+/// Reads the next 16 bytes of channel `n`'s sample into its FIFO.
+@inline(never)
+fn sound_fill_fifo(mut sys: Sys, mut ar: Arena, n: u64) {
+    let total: u32 = sys.guest.sound.channel[n].loop_pos.wrapping_add(sys.guest.sound.channel[n].length)
+    if sys.guest.sound.channel[n].fifo_read_offset >= total {
+        let cnt: u32 = sys.guest.sound.channel[n].cnt
+        if (cnt & (1u32 << 27)) != 0 {
+            sys.guest.sound.channel[n].fifo_read_offset = sys.guest.sound.channel[n].loop_pos
+        } else if (cnt & (1u32 << 28)) != 0 {
+            return
+        }
+    }
+    let offset: u32 = sys.guest.sound.channel[n].fifo_read_offset
+    // In manual mode a length shortened below the offset makes this wrap, and the
+    // channel then reads almost 4 GiB, as the reference does.
+    let burst: u32 = if offset.wrapping_add(16) > total { total.wrapping_sub(offset) } else { 16u32 }
+    let from: u32 = sys.guest.sound.channel[n].src_addr.wrapping_add(offset)
+    // sound that starts in the ARM7's BIOS is silent
+    let audible: bool = from >= 0x4000
+    // a bus read never writes the sound unit, so the positions are kept here
+    let to: u32 = sys.guest.sound.channel[n].fifo_write_pos
+    let done: u32 = 0
+    while done < burst {
+        let word: u32 = if audible { sound_read_bus(mut sys, mut ar, from.wrapping_add(done)) } else { 0u32 }
+        sys.guest.sound.channel[n].fifo[(to & 7).to_u64()] = word
+        to = to.wrapping_add(1) & 7
+        done = done.wrapping_add(4)
+    }
+    sys.guest.sound.channel[n].fifo_read_offset = offset.wrapping_add(done)
+    sys.guest.sound.channel[n].fifo_write_pos = to
+    sys.guest.sound.channel[n].fifo_level = sys.guest.sound.channel[n].fifo_level.wrapping_add(burst)
+}
+
+@cold
+fn sound_start_channel(mut sys: Sys, mut ar: Arena, n: u64) {
+    let samples: bool = ((sys.guest.sound.channel[n].cnt >> 29) & 3) != 3
+    sys.guest.sound.channel[n].timer = sys.guest.sound.channel[n].timer_reload.to_u32()
+    // the pipeline delay: sample memory is heard from the fourth overflow
+    sys.guest.sound.channel[n].pos = if samples { -3 } else { -1 }
+    sys.guest.sound.channel[n].noise_val = 0x7FFF
+    sys.guest.sound.channel[n].prev_sample = [0i16; 3]
+    sys.guest.sound.channel[n].cur_sample = 0
+    sys.guest.sound.channel[n].fifo_read_pos = 0
+    sys.guest.sound.channel[n].fifo_write_pos = 0
+    sys.guest.sound.channel[n].fifo_read_offset = 0
+    sys.guest.sound.channel[n].fifo_level = 0
+    if samples {
+        sound_fill_fifo(mut sys, mut ar, n)
+        sound_fill_fifo(mut sys, mut ar, n)
+    }
+}
+
+/// One mix of enabled channel `n`: its level after volume, before panning.
+fn sound_run_channel(mut sys: Sys, mut ar: Arena, n: u64, cycles: u32) -> i32 {
+    let format: u32 = (sys.guest.sound.channel[n].cnt >> 29) & 3
+    let kind: u32 = if format != 3 { format } else if n >= 14 { 4u32 } else if n >= 8 { 3u32 } else { return 0 }
+    if kind < 3 && sys.guest.sound.channel[n].length.wrapping_add(sys.guest.sound.channel[n].loop_pos) < 16 {
+        return 0
+    }
+    if sys.guest.sound.channel[n].key_on {
+        sound_start_channel(mut sys, mut ar, n)
+        sys.guest.sound.channel[n].key_on = false
+    }
+    sys.guest.sound.channel[n].timer = sys.guest.sound.channel[n].timer.wrapping_add(cycles)
+    while sys.guest.sound.channel[n].advance(kind) { sound_fill_fifo(mut sys, mut ar, n) }
+    sound_amplify(sys.guest.sound.channel[n].cur_sample, sys.guest.sound.channel[n].volume_shift,
+        sys.guest.sound.channel[n].volume)
+}
+
+/// The reference shifts by the low five bits of the count.
+@inline
+@overflow(wrap)
+fn sound_amplify(sample: i16, shift: u8, volume: u8) -> i32 {
+    (sample.to_i32() << shift.to_i32()) * volume.to_i32()
+}
+
+/// `level * weight / 1024`, as the reference computes pans in 64 bits.
+@inline
+fn sound_weigh(level: i32, weight: i32) -> i32 {
+    (level.to_i64().wrapping_mul(weight.to_i64()) >> 10).to_i32()
+}
+
+fn Capture.set_cnt(mut c: Capture, value: u32) {
+    if (value & 0x80) != 0 && (c.cnt & 0x80) == 0 {
+        c.timer = c.timer_reload.to_u32()
+        c.pos = 0
+        c.fifo_read_pos = 0
+        c.fifo_write_pos = 0
+        c.fifo_write_offset = 0
+        c.fifo_level = 0
+    }
+    c.cnt = (value & 0x8F).to_u8()
+    if (c.cnt & 0x80) == 0 { c.cnt &= 0xFE }
+}
+
+fn Capture.set_length(mut c: Capture, words: u32) {
+    c.length = words.wrapping_mul(4)
+    if c.length == 0 { c.length = 4 }
+}
+
+/// 32-bit word `word` of the unit as the reference lays it out in memory.
+fn Capture.word(c: Capture, word: u32) -> u32 {
+    match word {
+        0 => 1,     // the unit's number: only capture 1's is ever read
+        1 => c.cnt.to_u32(),
+        2 => c.dst_addr,
+        3 => c.timer_reload.to_u32(),
+        4 => c.length,
+        5 => c.timer,
+        6 => c.pos.to_u32(),
+        7 => c.fifo[0],
+        8 => c.fifo[1],
+        9 => c.fifo[2],
+        10 => c.fifo[3],
+        11 => c.fifo_read_pos,
+        12 => c.fifo_write_pos,
+        13 => c.fifo_write_offset,
+        14 => c.fifo_level,
+        _ => 0,
+    }
+}
+
+/// What unit `u`'s flush reads at a FIFO index past 3, which a 16-bit push at
+/// byte 15 leaves. Indices 4 to 7 are the unit's own positions and level.
+/// Capture 0's 11 to 25 are capture 1, which follows it in the reference. The
+/// others are padding, host pointers and the microphone's input buffer, and
+/// read 0 here.
+@cold
+fn sound_capture_overread(sys: Sys, u: u64, index: u32) -> u32 {
+    if index < 8 { sys.guest.sound.capture[u].word(index + 7) }
+    else if u == 0 && index >= 11 { sys.guest.sound.capture[1].word(index - 11) }
+    else { 0 }
+}
+
+/// Writes up to four words of unit `u`'s FIFO to memory. The write can reach the
+/// sound registers, so every field is read again after it.
+fn sound_flush_capture(mut sys: Sys, mut ar: Arena, u: u64) {
+    for i in 0u32..4 {
+        let at: u32 = sys.guest.sound.capture[u].dst_addr.wrapping_add(sys.guest.sound.capture[u].fifo_write_offset)
+        let index: u32 = sys.guest.sound.capture[u].fifo_read_pos
+        let word: u32 = if index < 4 {
+            sys.guest.sound.capture[u].fifo[index.to_u64()]
+        } else {
+            sound_capture_overread(sys, u, index)
+        }
+        sound_write_bus(mut sys, mut ar, at, word)
+        sys.guest.sound.capture[u].fifo_read_pos = sys.guest.sound.capture[u].fifo_read_pos.wrapping_add(1) & 3
+        sys.guest.sound.capture[u].fifo_level = sys.guest.sound.capture[u].fifo_level.wrapping_sub(4)
+        sys.guest.sound.capture[u].fifo_write_offset = sys.guest.sound.capture[u].fifo_write_offset.wrapping_add(4)
+        if sys.guest.sound.capture[u].fifo_write_offset >= sys.guest.sound.capture[u].length {
+            sys.guest.sound.capture[u].fifo_write_offset = 0
+            break
+        }
+    }
+}
+
+/// Stores one sample of `size` bytes. A 16-bit one at byte 15, after a change
+/// from 8 bits, puts its high byte into the read position.
+fn Capture.push(mut c: Capture, value: u32, size: u32) {
+    for i in 0u32..size {
+        let at: u32 = c.fifo_write_pos.wrapping_add(i)
+        let byte: u32 = (value >> (i * 8)) & 0xFF
+        let shift: u32 = (at & 3) * 8
+        let keep: u32 = ~(0xFFu32 << shift)
+        if at < 16 {
+            let word: u64 = ((at >> 2) & 3).to_u64()
+            c.fifo[word] = (c.fifo[word] & keep) | (byte << shift)
+        } else {
+            c.fifo_read_pos = (c.fifo_read_pos & keep) | (byte << shift)
+        }
+    }
+    c.fifo_write_pos = c.fifo_write_pos.wrapping_add(size) & 0xF
+    c.fifo_level = c.fifo_level.wrapping_add(size)
+}
+
+/// Records `sample`, a signed 16-bit value, for each overflow of unit `u`'s timer.
+fn sound_run_capture(mut sys: Sys, mut ar: Arena, u: u64, cycles: u32, sample: i32) {
+    sys.guest.sound.capture[u].timer = sys.guest.sound.capture[u].timer.wrapping_add(cycles)
+    // the format is chosen once, whatever the flush below writes to the register
+    let size: u32 = if (sys.guest.sound.capture[u].cnt & 8) != 0 { 1u32 } else { 2u32 }
+    let value: u32 = if size == 1 { (sample >> 8).to_u32() & 0xFF } else { sample.to_u32() & 0xFFFF }
+    while (sys.guest.sound.capture[u].timer >> 16) != 0 {
+        sys.guest.sound.capture[u].timer = sys.guest.sound.capture[u].timer_reload.to_u32()
+            .wrapping_add(sys.guest.sound.capture[u].timer.wrapping_sub(0x10000))
+        sys.guest.sound.capture[u].push(value, size)
+        if sys.guest.sound.capture[u].fifo_level >= 16 { sound_flush_capture(mut sys, mut ar, u) }
+        sys.guest.sound.capture[u].pos = sys.guest.sound.capture[u].pos.wrapping_add(size.to_i32())
+        if sys.guest.sound.capture[u].pos.to_u32() >= sys.guest.sound.capture[u].length {
+            if sys.guest.sound.capture[u].fifo_level >= 4 { sound_flush_capture(mut sys, mut ar, u) }
+            if (sys.guest.sound.capture[u].cnt & 4) != 0 {
+                sys.guest.sound.capture[u].cnt &= 0x7F
+                return
+            }
+            sys.guest.sound.capture[u].pos = 0
+        }
+    }
+}
+
+/// What one output side takes, by its two SOUNDCNT bits: its mix, channel 1,
+/// channel 3 or both of them.
+fn sound_select(select: u32, mix: i32, ch1: i32, weight1: i32, ch3: i32, weight3: i32) -> i32 {
+    match select {
+        0 => mix,
+        1 => sound_weigh(ch1, weight1),
+        2 => sound_weigh(ch3, weight3),
+        _ => sound_weigh(ch1, weight1).wrapping_add(sound_weigh(ch3, weight3)),
+    }
+}
+
+/// The sound event. `cycles` is the sound-timer ticks to advance, half of
+/// `mix_interval`, and 0 at the first event after a reset.
+pub fn sound_mix(mut sys: Sys, mut ar: Arena, cycles: u32) {
+    let left_out: i32 = 0
+    let right_out: i32 = 0
+    if (sys.guest.sound.cnt & 0x8000) != 0 {
+        let left: i32 = 0
+        let right: i32 = 0
+        let ch1: i32 = 0
+        let ch3: i32 = 0
+        for n in 0u64..16 {
+            if (sys.guest.sound.channel[n].cnt & 0x8000_0000) == 0 { continue }
+            let level: i32 = sound_run_channel(mut sys, mut ar, n, cycles)
+            if n == 1 {
+                ch1 = level
+                if (sys.guest.sound.cnt & 0x1000) != 0 { continue }
+            } else if n == 3 {
+                ch3 = level
+                if (sys.guest.sound.cnt & 0x2000) != 0 { continue }
+            }
+            let pan: i32 = sys.guest.sound.channel[n].pan.to_i32()
+            left = left.wrapping_add(sound_weigh(level, 128 - pan))
+            right = right.wrapping_add(sound_weigh(level, pan))
+        }
+        // Capture 0 can write capture 1's register, so each is tested in turn.
+        for u in 0u64..2 {
+            if (sys.guest.sound.capture[u].cnt & 0x80) != 0 {
+                let sample: i32 = sound_clamp16((if u == 0 { left } else { right }) >> 8)
+                sound_run_capture(mut sys, mut ar, u, cycles, sample)
+            }
+        }
+        // read after capture, which can write any of these
+        let cnt: u32 = sys.guest.sound.cnt.to_u32()
+        let pan1: i32 = sys.guest.sound.channel[1].pan.to_i32()
+        let pan3: i32 = sys.guest.sound.channel[3].pan.to_i32()
+        left_out = sound_select((cnt >> 8) & 3, left, ch1, 128 - pan1, ch3, 128 - pan3)
+        right_out = sound_select((cnt >> 10) & 3, right, ch1, pan1, ch3, pan3)
+    }
+    mic_advance(mut sys, cycles.wrapping_mul(2))
+    sound_output(mut sys, cycles, left_out, right_out)
+    let interval: u32 = sys.guest.sound.mix_interval
+    sound_schedule(mut sys, true, interval, interval >> 1)
+}
+
+@inline
+fn sound_clamp16(value: i32) -> i32 {
+    if value < -0x8000 { -0x8000 } else if value > 0x7FFF { 0x7FFF } else { value }
+}
+
+/// The console's reset. It leaves what the reference leaves: the channels' sample
+/// state and FIFO contents, the last output samples and the resampler.
+pub fn sound_reset(mut sys: Sys) {
+    sys.host.audio.clear()
+    sys.guest.sound.cnt = 0
+    sys.guest.sound.master_volume = 0
+    sys.guest.sound.bias = 0
+    sys.guest.sound.mute = true
+    for n in 0u64..16 {
+        sys.guest.sound.channel[n].key_on = false
+        sys.guest.sound.channel[n].set_cnt(0)
+        sys.guest.sound.channel[n].src_addr = 0
+        sys.guest.sound.channel[n].timer_reload = 0
+        sys.guest.sound.channel[n].loop_pos = 0
+        sys.guest.sound.channel[n].length = 0
+        sys.guest.sound.channel[n].timer = 0
+        sys.guest.sound.channel[n].pos = 0
+        sys.guest.sound.channel[n].fifo_read_pos = 0
+        sys.guest.sound.channel[n].fifo_write_pos = 0
+        sys.guest.sound.channel[n].fifo_read_offset = 0
+        sys.guest.sound.channel[n].fifo_level = 0
+    }
+    for u in 0u64..2 {
+        sys.guest.sound.capture[u].set_cnt(0)
+        sys.guest.sound.capture[u].dst_addr = 0
+        sys.guest.sound.capture[u].timer_reload = 0
+        sys.guest.sound.capture[u].length = 0
+        sys.guest.sound.capture[u].timer = 0
+        sys.guest.sound.capture[u].pos = 0
+        sys.guest.sound.capture[u].fifo_read_pos = 0
+        sys.guest.sound.capture[u].fifo_write_pos = 0
+        sys.guest.sound.capture[u].fifo_write_offset = 0
+        sys.guest.sound.capture[u].fifo_level = 0
+    }
+    sound_schedule(mut sys, false, 1024, 0)
+}
+
+/// POWCNT2.
+pub fn sound_set_power(mut sys: Sys, value: u32) {
+    sys.guest.sound.mute = (value & 1) == 0
+}
+
+/// SOUNDBIAS as the firmware leaves it, for a boot that skips the firmware.
+pub fn sound_set_bias(mut sys: Sys, bias: u16) {
+    sys.guest.sound.bias = bias
+}
+
+// Addresses are 0x04000400 to 0x0400051F. What is not listed reads 0 and
+// ignores writes.
+
+fn sound_channel_of(address: u32) -> u64 {
+    ((address >> 4) & 0xF).to_u64()
+}
+
+fn sound_capture_cnts(sys: Sys) -> u32 {
+    sys.guest.sound.capture[0].cnt.to_u32() | (sys.guest.sound.capture[1].cnt.to_u32() << 8)
+}
+
+pub fn sound_read8(sys: Sys, address: u32) -> u8 {
+    if address < 0x0400_0500 {
+        let reg: u32 = address & 0xF
+        if reg < 4 { return (sys.guest.sound.channel[sound_channel_of(address)].cnt >> (reg * 8)).to_u8() }
+        return 0
+    }
+    match address {
+        0x0400_0500 => (sys.guest.sound.cnt & 0x7F).to_u8(),
+        0x0400_0501 => (sys.guest.sound.cnt >> 8).to_u8(),
+        0x0400_0508 => sys.guest.sound.capture[0].cnt,
+        0x0400_0509 => sys.guest.sound.capture[1].cnt,
+        _ => 0,
+    }
+}
+
+pub fn sound_read16(sys: Sys, address: u32) -> u16 {
+    if address < 0x0400_0500 {
+        let reg: u32 = address & 0xF
+        if reg == 0 { return sys.guest.sound.channel[sound_channel_of(address)].cnt.to_u16() }
+        if reg == 2 { return (sys.guest.sound.channel[sound_channel_of(address)].cnt >> 16).to_u16() }
+        return 0
+    }
+    match address {
+        0x0400_0500 => sys.guest.sound.cnt,
+        0x0400_0504 => sys.guest.sound.bias,
+        0x0400_0508 => sound_capture_cnts(sys).to_u16(),
+        _ => 0,
+    }
+}
+
+pub fn sound_read32(sys: Sys, address: u32) -> u32 {
+    if address < 0x0400_0500 {
+        if (address & 0xF) == 0 { return sys.guest.sound.channel[sound_channel_of(address)].cnt }
+        return 0
+    }
+    match address {
+        0x0400_0500 => sys.guest.sound.cnt.to_u32(),
+        0x0400_0504 => sys.guest.sound.bias.to_u32(),
+        0x0400_0508 => sound_capture_cnts(sys),
+        0x0400_0510 => sys.guest.sound.capture[0].dst_addr,
+        0x0400_0518 => sys.guest.sound.capture[1].dst_addr,
+        _ => 0,
+    }
+}
+
+fn Sound.set_cnt(mut s: Sound, value: u32) {
+    s.cnt = (value & 0xBF7F).to_u16()
+    s.master_volume = (s.cnt & 0x7F).to_u8()
+    if s.master_volume == 127 { s.master_volume = 128 }
+}
+
+pub fn sound_write8(mut sys: Sys, address: u32, value: u8) {
+    if address < 0x0400_0500 {
+        let reg: u32 = address & 0xF
+        if reg < 4 {
+            let n: u64 = sound_channel_of(address)
+            let shift: u32 = reg * 8
+            let merged: u32 = (sys.guest.sound.channel[n].cnt & ~(0xFFu32 << shift)) | (value.to_u32() << shift)
+            sys.guest.sound.channel[n].set_cnt(merged)
+        }
+        return
+    }
+    match address {
+        0x0400_0500 => {
+            let merged: u16 = (sys.guest.sound.cnt & 0xBF00) | (value.to_u16() & 0x7F)
+            sys.guest.sound.set_cnt(merged.to_u32())
+        }
+        0x0400_0501 => {
+            sys.guest.sound.cnt = (sys.guest.sound.cnt & 0x007F) | ((value.to_u16() & 0xBF) << 8)
+        }
+        0x0400_0508 => sys.guest.sound.capture[0].set_cnt(value.to_u32()),
+        0x0400_0509 => sys.guest.sound.capture[1].set_cnt(value.to_u32()),
+        _ => {}
+    }
+}
+
+/// Channels 1 and 3 also clock captures 0 and 1.
+fn sound_set_timer(mut sys: Sys, n: u64, value: u16) {
+    sys.guest.sound.channel[n].timer_reload = value
+    if n == 1 {
+        sys.guest.sound.capture[0].timer_reload = value
+    } else if n == 3 {
+        sys.guest.sound.capture[1].timer_reload = value
+    }
+}
+
+pub fn sound_write16(mut sys: Sys, address: u32, value: u16) {
+    let wide: u32 = value.to_u32()
+    if address < 0x0400_0500 {
+        let n: u64 = sound_channel_of(address)
+        let cnt: u32 = sys.guest.sound.channel[n].cnt
+        let words: u32 = sys.guest.sound.channel[n].length >> 2
+        match address & 0xF {
+            0x0 => sys.guest.sound.channel[n].set_cnt((cnt & 0xFFFF_0000) | wide),
+            0x2 => sys.guest.sound.channel[n].set_cnt((cnt & 0x0000_FFFF) | (wide << 16)),
+            0x8 => sound_set_timer(mut sys, n, value),
+            0xA => { sys.guest.sound.channel[n].loop_pos = wide << 2 }
+            0xC => { sys.guest.sound.channel[n].length = (((words & 0xFFFF_0000) | wide) & 0x001F_FFFF) << 2 }
+            0xE => { sys.guest.sound.channel[n].length = (((words & 0x0000_FFFF) | (wide << 16)) & 0x001F_FFFF) << 2 }
+            _ => {}
+        }
+        return
+    }
+    match address {
+        0x0400_0500 => sys.guest.sound.set_cnt(wide),
+        0x0400_0504 => { sys.guest.sound.bias = value & 0x3FF }
+        0x0400_0508 => {
+            sys.guest.sound.capture[0].set_cnt(wide & 0xFF)
+            sys.guest.sound.capture[1].set_cnt(wide >> 8)
+        }
+        0x0400_0514 => sys.guest.sound.capture[0].set_length(wide),
+        0x0400_051C => sys.guest.sound.capture[1].set_length(wide),
+        _ => {}
+    }
+}
+
+pub fn sound_write32(mut sys: Sys, address: u32, value: u32) {
+    if address < 0x0400_0500 {
+        let n: u64 = sound_channel_of(address)
+        match address & 0xF {
+            0x0 => sys.guest.sound.channel[n].set_cnt(value),
+            0x4 => { sys.guest.sound.channel[n].src_addr = value & 0x07FF_FFFC }
+            0x8 => {
+                sys.guest.sound.channel[n].loop_pos = (value >> 16) << 2
+                sound_set_timer(mut sys, n, value.to_u16())
+            }
+            0xC => { sys.guest.sound.channel[n].length = (value & 0x001F_FFFF) << 2 }
+            _ => {}
+        }
+        return
+    }
+    match address {
+        0x0400_0500 => sys.guest.sound.set_cnt(value),
+        0x0400_0504 => { sys.guest.sound.bias = (value & 0x3FF).to_u16() }
+        0x0400_0508 => {
+            sys.guest.sound.capture[0].set_cnt(value & 0xFF)
+            sys.guest.sound.capture[1].set_cnt((value >> 8) & 0xFF)
+        }
+        0x0400_0510 => { sys.guest.sound.capture[0].dst_addr = value & 0x07FF_FFFC }
+        0x0400_0514 => sys.guest.sound.capture[0].set_length(value & 0xFFFF),
+        0x0400_0518 => { sys.guest.sound.capture[1].dst_addr = value & 0x07FF_FFFC }
+        0x0400_051C => sys.guest.sound.capture[1].set_length(value & 0xFFFF),
+        _ => {}
+    }
+}

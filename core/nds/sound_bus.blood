@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp, SPU.cpp). Copyright 2016-2026 melonDS team.
+
+/// The console's side of the sound unit: the width of a register access, the calls the
+/// unit makes and its power switch.
+namespace nds;
+
+pub fn sound_read(sys: Sys, width: u32, addr: u32) -> u32 {
+    match width {
+        8u32 => sound_read8(sys, addr).to_u32(),
+        16u32 => sound_read16(sys, addr).to_u32(),
+        _ => sound_read32(sys, addr),
+    }
+}
+
+pub fn sound_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
+    match width {
+        8u32 => sound_write8(mut sys, addr, val.to_u8()),
+        16u32 => sound_write16(mut sys, addr, val.to_u16()),
+        _ => sound_write32(mut sys, addr, val),
+    }
+}
+
+/// The unit's read, `ARM7Read32`.
+pub fn sound_read_bus(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
+    let v: u32 = 0u32
+    if !ram_read7(sys, ar, sys.guest.lines[1u64].pc, addr, 4u32, mut v) { return io_read(mut sys, mut ar, ARM7, 32u32, addr) }
+    if recording(sys) { record_ram_read(mut sys, ARM7, 32u32, addr, v) } else { v }
+}
+
+pub fn sound_write_bus(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if ram_write7(sys, mut ar, addr, 4u32, val) {
+        if recording(sys) { record_ram_write(mut sys, ARM7, 32u32, addr, val) }
+    } else {
+        io_write(mut sys, mut ar, ARM7, 32u32, addr, val)
+    }
+}
+
+pub fn sound_schedule(mut sys: Sys, periodic: bool, delay: u32, param: u32) {
+    schedule_event(mut sys, EVENT_SPU, periodic, delay, 0u32, param)
+}
+
+/// A mix's output, for the stream. The host takes its samples from `sound_read_output`.
+pub fn sound_sample(mut sys: Sys, left: i16, right: i16) {
+    if recording(sys) { record_sample(mut sys, left, right) }
+}
+
+/// Bit 0 of the ARM7's `POWCNT2`.
+pub fn spu_power(mut sys: Sys, val: u32) {
+    if recording(sys) { record_spu_power(mut sys, val) }
+    sound_set_power(mut sys, val)
+}

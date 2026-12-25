@@ -7,8 +7,9 @@ are parts of the video hardware.
 
 Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM, BIOS), CP15
 with the protection unit, the access timing tables, the main loop with its event list,
-interrupts, halt and sleep, the timers, the DMA channels, the system control registers and
-the timing of the LCD. The behaviour is that of melonDS 94f9bf5, its bugs included.
+interrupts, halt and sleep, the timers, the DMA channels, the system control registers, the
+timing of the LCD and the sound unit with its mixer. The behaviour is that of melonDS 94f9bf5,
+its bugs included.
 
 The other devices are not in the loop yet. A run reads the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
@@ -46,7 +47,7 @@ first call into a missing device, so it is for reading the generated code, not f
 |---|---|
 | `Sys.guest` | Console state outside the CPUs and the arena: protection runs, the loop, the event list, and the registers and buffers of every device |
 | `Sys.derived` | Translation cache, TCM placement, ARM7 code times |
-| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream |
+| `Sys.host` | Hooks, trace switch and hashes, instruction counts, the stream, the audio output |
 | `Cpu` (one per CPU) | Registers, banks, pipeline, fetch state and working copies of its lines |
 | `Arena` | One array with every RAM and per-page table, mapped by the host |
 
@@ -107,6 +108,13 @@ inside a CPU's turn included, and the next call goes on as if there had been non
 A device is added by naming its tag in `WRITTEN` (`stream.blood`) and taking over its stubs
 there: its calls then run instead of being answered.
 
+### Audio
+
+The mixer's output goes into `sys.host.audio` as 48000 Hz stereo. `sound_read_output` takes
+it from there. The buffer holds 2047 frames, and a full one drops its oldest. With
+`sys.host.audio.on = false` there is no resampling and no output; registers, memory accesses,
+event times, mixed samples and savestate fields are the same.
+
 ### Execute hooks
 
 `run_cpu` returns true before the instruction at a hooked address runs, with the address in
@@ -123,7 +131,8 @@ runs a loop that looks none of them up.
 | `nds follow` on the streams of `refcore quirks` | Nine of the ten rare scheduler cases. It cannot make the sleeping pass of `sleep` |
 | `nds follow` on the streams of `refcore cases` | DMA and timer cases match, call for call |
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
-| `blood test` | Stops, savestates, snapshots and the loop's scheduling rules |
+| `blood test` | Stops, savestates, snapshots, the loop's scheduling rules and the sound unit's place in the console |
+| [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/mainloop` | [Programs for the main loop](../tools/testroms/mainloop/README.md) match |
@@ -140,10 +149,12 @@ runs a loop that looks none of them up.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- IPC, the cartridge, 3D, sound, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math registers,
-  the keys and the DMA fill registers are not in the loop: a run stops at its first call into
-  one without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels
-  are not kept. Their state loads and saves.
+- IPC, the cartridge, 3D, SPI, the clock chip, Wi-Fi, 2D, VRAM, the math registers, the keys
+  and the DMA fill registers are not in the loop: a run stops at its first call into one
+  without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels are not
+  kept. Their state loads and saves.
+- The sound unit has no interpolation, no 10-bit output and no output rate but 48000 Hz (see
+  [its other limits](../tools/spu-vectors/README.md#known-limits)). The microphone hears silence.
 - A request for GBA mode ends the run with an error.
 - A savestate with a slot-2 cartridge (`GBCS`) is refused.
 - A savestate holding a value this core would trap on, such as a timer shift of 3, is refused;

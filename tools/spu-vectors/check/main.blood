@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `spucheck [--silent] FILE...` drives core/nds's sound unit with the calls of
+/// vector files and compares every call it makes, its state, and its output.
+/// `--silent` turns the audio output off, and with it the output buffer's comparison.
+/// `spucheck --bench [--silent] FILE...` counts instructions instead.
+namespace nds;
+
+struct Chunk {
+    tag: u32,
+    at: u64,
+    length: u64,
+}
+
+const CASE: u32 = 0x4553_4143
+const STAT: u32 = 0x5441_5453
+const RECS: u32 = 0x5343_4552
+const AUDI: u32 = 0x4944_5541
+const RSET: u32 = 0x5445_5352
+const BIAS: u32 = 0x5341_4942
+
+fn chunk_at(file: Vec<u8>, at: u64) -> Option<Chunk> {
+    if at + 8 > file.len() { return .None }
+    let length: u64 = std.bytes.load_u32_le(file, at + 4).to_u64()
+    if at + 8 + length > file.len() { return .None }
+    .Some(Chunk { tag: std.bytes.load_u32_le(file, at), at: at + 8, length: length })
+}
+
+fn is_vector_file(file: Vec<u8>) -> bool {
+    file.len() >= 8 && std.bytes.load_u64_le(file, 0) == 0x3130_4345_5655_5053   // SPUVEC01
+}
+
+fn copy_name(file: Vec<u8>, chunk: Chunk) -> Vec<u8> {
+    let name: Vec<u8> = Vec.new()
+    for i in 0u64..chunk.length { name.push(file[chunk.at + i]) }
+    name
+}
+
+/// The reference's savestate section of the sound unit, read into the unit or
+/// compared with it.
+struct Walk {
+    at: u64,
+    load: bool,
+    index: u64 = 0,          // the channel or capture unit being walked
+}
+
+fn Walk.field(mut w: Walk, file: Vec<u8>, bytes: u64) -> u32 {
+    let at: u64 = w.at
+    w.at += bytes
+    if bytes == 1 { file[at].to_u32() }
+    else if bytes == 2 { std.bytes.load_u16_le(file, at).to_u32() }
+    else { std.bytes.load_u32_le(file, at) }
+}
+
+fn Walk.u8(mut w: Walk, file: Vec<u8>, mut v: u8, mut r: Report, what: str) {
+    let saved: u8 = w.field(file, 1).to_u8()
+    if w.load { v = saved } else if v != saved { r.differs(what, w.index, v.to_i64(), saved.to_i64()) }
+}
+
+fn Walk.u16(mut w: Walk, file: Vec<u8>, mut v: u16, mut r: Report, what: str) {
+    let saved: u16 = w.field(file, 2).to_u16()
+    if w.load { v = saved } else if v != saved { r.differs(what, w.index, v.to_i64(), saved.to_i64()) }
+}
+
+fn Walk.u32(mut w: Walk, file: Vec<u8>, mut v: u32, mut r: Report, what: str) {
+    let saved: u32 = w.field(file, 4)
+    if w.load { v = saved } else if v != saved { r.differs(what, w.index, v.to_i64(), saved.to_i64()) }
+}
+
+fn Walk.i16(mut w: Walk, file: Vec<u8>, mut v: i16, mut r: Report, what: str) {
+    let saved: i16 = w.field(file, 2).to_u16().to_i16()
+    if w.load { v = saved } else if v != saved { r.differs(what, w.index, v.to_i64(), saved.to_i64()) }
+}
+
+fn Walk.i32(mut w: Walk, file: Vec<u8>, mut v: i32, mut r: Report, what: str) {
+    let saved: i32 = w.field(file, 4).to_i32()
+    if w.load { v = saved } else if v != saved { r.differs(what, w.index, v.to_i64(), saved.to_i64()) }
+}
+
+fn Walk.flag(mut w: Walk, file: Vec<u8>, mut v: bool, mut r: Report, what: str, bytes: u64) {
+    let saved: bool = w.field(file, bytes) != 0
+    if w.load { v = saved } else if v != saved {
+        r.differs(what, w.index, if v { 1i64 } else { 0i64 }, if saved { 1i64 } else { 0i64 })
+    }
+}
+
+fn walk_state(mut s: Sound, mut r: Report, file: Vec<u8>, at: u64, load: bool) -> u64 {
+    let w: Walk = Walk { at: at, load: load }
+    w.u16(file, mut s.cnt, mut r, "SOUNDCNT")
+    w.u8(file, mut s.master_volume, mut r, "master volume")
+    w.u16(file, mut s.bias, mut r, "SOUNDBIAS")
+    for i in 0u64..2 { w.i16(file, mut s.output_last_samples[i], mut r, "last output sample") }
+    w.u32(file, mut s.mix_interval, mut r, "mix interval")
+    w.flag(file, mut s.mute, mut r, "mute", 4)
+    for n in 0u64..16 {
+        w.index = n
+        w.u32(file, mut s.channel[n].cnt, mut r, "cnt of channel")
+        w.u32(file, mut s.channel[n].src_addr, mut r, "source of channel")
+        w.u16(file, mut s.channel[n].timer_reload, mut r, "timer reload of channel")
+        w.u32(file, mut s.channel[n].loop_pos, mut r, "loop point of channel")
+        w.u32(file, mut s.channel[n].length, mut r, "length of channel")
+        w.u8(file, mut s.channel[n].volume, mut r, "volume of channel")
+        w.u8(file, mut s.channel[n].volume_shift, mut r, "volume shift of channel")
+        w.u8(file, mut s.channel[n].pan, mut r, "pan of channel")
+        w.flag(file, mut s.channel[n].key_on, mut r, "key-on of channel", 1)
+        w.u32(file, mut s.channel[n].timer, mut r, "timer of channel")
+        w.i32(file, mut s.channel[n].pos, mut r, "position of channel")
+        for i in 0u64..3 { w.i16(file, mut s.channel[n].prev_sample[i], mut r, "previous sample of channel") }
+        w.i16(file, mut s.channel[n].cur_sample, mut r, "sample of channel")
+        w.u16(file, mut s.channel[n].noise_val, mut r, "noise register of channel")
+        w.i32(file, mut s.channel[n].adpcm_val, mut r, "ADPCM value of channel")
+        w.i32(file, mut s.channel[n].adpcm_index, mut r, "ADPCM index of channel")
+        w.i32(file, mut s.channel[n].adpcm_val_loop, mut r, "ADPCM loop value of channel")
+        w.i32(file, mut s.channel[n].adpcm_index_loop, mut r, "ADPCM loop index of channel")
+        w.u8(file, mut s.channel[n].adpcm_cur_byte, mut r, "ADPCM byte of channel")
+        w.u32(file, mut s.channel[n].fifo_read_pos, mut r, "FIFO read position of channel")
+        w.u32(file, mut s.channel[n].fifo_write_pos, mut r, "FIFO write position of channel")
+        w.u32(file, mut s.channel[n].fifo_read_offset, mut r, "read offset of channel")
+        w.u32(file, mut s.channel[n].fifo_level, mut r, "FIFO level of channel")
+        for i in 0u64..8 { w.u32(file, mut s.channel[n].fifo[i], mut r, "FIFO word of channel") }
+    }
+    for u in 0u64..2 {
+        w.index = u
+        w.u8(file, mut s.capture[u].cnt, mut r, "cnt of capture")
+        w.u32(file, mut s.capture[u].dst_addr, mut r, "destination of capture")
+        w.u16(file, mut s.capture[u].timer_reload, mut r, "timer reload of capture")
+        w.u32(file, mut s.capture[u].length, mut r, "length of capture")
+        w.u32(file, mut s.capture[u].timer, mut r, "timer of capture")
+        w.i32(file, mut s.capture[u].pos, mut r, "position of capture")
+        w.u32(file, mut s.capture[u].fifo_read_pos, mut r, "FIFO read position of capture")
+        w.u32(file, mut s.capture[u].fifo_write_pos, mut r, "FIFO write position of capture")
+        w.u32(file, mut s.capture[u].fifo_write_offset, mut r, "write offset of capture")
+        w.u32(file, mut s.capture[u].fifo_level, mut r, "FIFO level of capture")
+        for i in 0u64..4 { w.u32(file, mut s.capture[u].fifo[i], mut r, "FIFO word of capture") }
+    }
+    w.at - at
+}
+
+struct Tally {
+    cases: u64 = 0,
+    mixes: u64 = 0,
+    calls: u64 = 0,
+    states: u64 = 0,
+    frames: u64 = 0,
+    failures: u64 = 0,
+}
+
+fn register_read(sys: Sys, address: u32, width: u32) -> u32 {
+    if width == 8 { sound_read8(sys, address).to_u32() }
+    else if width == 16 { sound_read16(sys, address & ~1u32).to_u32() }
+    else { sound_read32(sys, address & ~3u32) }
+}
+
+fn register_write(mut sys: Sys, address: u32, width: u32, value: u32) {
+    if width == 8 { sound_write8(mut sys, address, value.to_u8()) }
+    else if width == 16 { sound_write16(mut sys, address & ~1u32, value.to_u16()) }
+    else { sound_write32(mut sys, address & ~3u32, value) }
+}
+
+/// Takes the output in pieces of an odd length, as a host with a short buffer does.
+fn take_output(mut audio: AudioOut, mut out: [i16]) -> u64 {
+    let made: u64 = 0
+    while made * 2 < out.len() {
+        let from: u64 = made * 2
+        let to: u64 = if from + 999 < out.len() { from + 999 } else { out.len() }
+        let got: u64 = sound_read_output(mut audio, mut out[from..to])
+        if got == 0 { break }
+        made += got
+    }
+    made
+}
+
+/// Drives the unit with one chunk of records. `out` and `made` receive a frame's
+/// audio.
+fn drive(mut sys: Sys, mut ar: Arena, mut tally: Tally, mut out: [i16], mut made: u64) {
+    while sys.host.feed.next < sys.host.feed.count {
+        let r: Record = sys.host.feed.record(sys.host.feed.next)
+        sys.host.feed.next += 1
+        if r.kind == KIND_FRAME {
+            tally.frames += 1
+            sound_end_frame(mut sys)
+            made = take_output(mut sys.host.audio, mut out)
+            continue
+        }
+        if r.to != TAG_SPU || r.from == TAG_SPU {
+            sys.host.feed.report.differs("record outside a call, of kind", sys.host.feed.next - 1, 0, r.kind.to_i64())
+            continue
+        }
+        tally.calls += 1
+        sys.host.feed.depth = r.depth
+        if r.kind == KIND_WRITE {
+            register_write(mut sys, r.a, r.b, r.d)
+        } else if r.kind == KIND_READ {
+            let own: u32 = register_read(sys, r.a, r.b)
+            if own != r.d { sys.host.feed.report.differs("register read", r.a.to_u64(), own.to_i64(), r.d.to_i64()) }
+        } else if r.kind == KIND_SPU_POWER {
+            sound_set_power(mut sys, r.a)
+        } else if r.kind == KIND_FIRE {
+            tally.mixes += 1
+            let mic: u64 = sys.host.feed.mic_cycles
+            sound_mix(mut sys, mut ar, r.c)
+            sys.host.feed.report.mix += 1
+            let ticked: u64 = sys.host.feed.mic_cycles - mic
+            if ticked != r.c.to_u64() * 2 {
+                sys.host.feed.report.differs("microphone cycles", 0, ticked.to_i64(), r.c.to_i64() * 2)
+            }
+        } else {
+            sys.host.feed.report.differs("kind of a call the unit does not make, at record", sys.host.feed.next - 1, 0, r.kind.to_i64())
+        }
+        // what is left inside the call, the unit did not do
+        while sys.host.feed.next < sys.host.feed.count {
+            let inner: Record = sys.host.feed.record(sys.host.feed.next)
+            if !inner.inside(r.depth) { break }
+            sys.host.feed.next += 1
+            sys.host.feed.report.differs("missing call of kind", sys.host.feed.next - 1, 0, inner.kind.to_i64())
+        }
+    }
+}
+
+fn compare_audio(mut r: Report, file: Vec<u8>, chunk: Chunk, out: [i16], made: u64) {
+    let frames: u64 = chunk.length / 4
+    if made != frames { r.differs("audio frames", 0, made.to_i64(), frames.to_i64()) }
+    let both: u64 = if made < frames { made } else { frames }
+    for i in 0u64..both * 2 {
+        let want: i16 = std.bytes.load_u16_le(file, chunk.at + i * 2).to_i16()
+        if out[i] != want {
+            r.differs("audio value", i, out[i].to_i64(), want.to_i64())
+            return
+        }
+    }
+}
+
+fn print_messages(mut r: Report) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for i in 0u64..r.messages.len() { std.sys.Stdio.write_out("${r.messages[i]}\n")? }
+    r.messages.clear()
+}
+
+fn end_case(mut sys: Sys, mut tally: Tally) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let name: str = std.text.from_utf8_lossy(sys.host.feed.report.name.view_of())
+    let failures: u64 = sys.host.feed.report.failures
+    std.sys.Stdio.write_out("  $name: ${sys.host.feed.report.mix} mixes, $failures differ\n")?
+    tally.failures += failures
+}
+
+fn check_file(mut tally: Tally, file: Vec<u8>, audio: bool)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ar: Arena = Arena {}
+    let sys: Sys = Sys.new(audio)
+    let out: [i16; 4096] = [0i16; 4096]
+    let made: u64 = 0
+    let open: bool = false
+    let loading: bool = false
+    let at: u64 = 8
+    while chunk_at(file, at) is .Some(chunk) {
+        at = chunk.at + chunk.length
+        if chunk.tag == CASE {
+            if open { end_case(mut sys, mut tally)? }
+            open = true
+            loading = true
+            tally.cases += 1
+            sys = Sys.new(audio)
+            sys.host.feed.report.name = copy_name(file, chunk)
+            continue
+        }
+        // a case that has failed is not followed further
+        if sys.host.feed.report.failures >= PRINTED { continue }
+        if chunk.tag == STAT {
+            let used: u64 = walk_state(mut sys.guest.sound, mut sys.host.feed.report, file, chunk.at, loading)
+            if used != chunk.length {
+                sys.host.feed.report.differs("state bytes", 0, used.to_i64(), chunk.length.to_i64())
+            }
+            if !loading { tally.states += 1 }
+            loading = false
+        } else if chunk.tag == RECS {
+            sys.host.feed.records = Vec.filled(chunk.length, 0u8)
+            let _ = std.slice.copy_bytes(mut sys.host.feed.records[0..chunk.length], file[chunk.at..chunk.at + chunk.length])
+            sys.host.feed.next = 0
+            sys.host.feed.count = chunk.length / RECORD_BYTES
+            drive(mut sys, mut ar, mut tally, mut out, mut made)
+        } else if chunk.tag == AUDI {
+            if audio { compare_audio(mut sys.host.feed.report, file, chunk, out, made) }
+        } else if chunk.tag == RSET {
+            sys.host.feed.unrecorded = true
+            let before: u32 = sys.host.feed.scheduled
+            sound_reset(mut sys)
+            sys.host.feed.unrecorded = false
+            if sys.host.feed.scheduled != before + 1 {
+                sys.host.feed.report.differs("events scheduled by reset", 0, (sys.host.feed.scheduled - before).to_i64(), 1)
+            }
+        } else if chunk.tag == BIAS {
+            sound_set_bias(mut sys, std.bytes.load_u16_le(file, chunk.at))
+        } else {
+            sys.host.feed.report.differs("chunk tag", at, chunk.tag.to_i64(), 0)
+        }
+        print_messages(mut sys.host.feed.report)?
+    }
+    if open { end_case(mut sys, mut tally)? }
+    if at != file.len() {
+        std.sys.Stdio.write_out("  the file is cut short: $at of ${file.len()} bytes read\n")?
+        tally.failures += 1
+    }
+}
+
+@derive(Copy)
+struct Step {
+    op: u8,
+    address: u32,
+    width: u32,
+    value: u32,
+    reads: u64,              // where this step's bus answers start
+}
+
+const STEP_RESET: u8 = 0
+const STEP_BIAS: u8 = 2
+
+/// One case as the calls the unit gets.
+struct Script {
+    name: Vec<u8> = Vec.new(),
+    state: u64 = 0,          // offset of the first state in the file
+    steps: Vec<Step> = Vec.new(),
+    reads: Vec<u32> = Vec.new(),
+    frames: u64 = 0,
+    mixes: u64 = 0,
+}
+
+fn script_records(mut s: Script, file: Vec<u8>, chunk: Chunk) {
+    let f: Feed = Feed {}
+    f.records = Vec.filled(chunk.length, 0u8)
+    let _ = std.slice.copy_bytes(mut f.records[0..chunk.length], file[chunk.at..chunk.at + chunk.length])
+    let inside: bool = false
+    let depth: u8 = 0
+    for i in 0u64..chunk.length / RECORD_BYTES {
+        let r: Record = f.record(i)
+        if inside && r.inside(depth) {
+            if r.kind == KIND_READ && r.from == TAG_SPU && !sound_register(r.a) { s.reads.push(r.d) }
+            continue
+        }
+        inside = false
+        if r.kind == KIND_FRAME {
+            s.steps.push(Step { op: r.kind, address: 0, width: 0, value: 0, reads: 0 })
+            s.frames += 1
+        }
+        if r.to != TAG_SPU { continue }
+        let value: u32 = if r.kind == KIND_FIRE { r.c } else if r.kind == KIND_SPU_POWER { r.a } else { r.d }
+        s.steps.push(Step { op: r.kind, address: r.a, width: r.b, value: value, reads: s.reads.len() })
+        if r.kind == KIND_FIRE {
+            s.mixes += 1
+            inside = true
+            depth = r.depth
+        }
+    }
+}
+
+/// Runs a script. With `live` false it does everything but the calls of the
+/// unit, so the difference is the unit's.
+@inline(never)
+fn replay(mut sys: Sys, mut ar: Arena, steps: Vec<Step>, live: bool, mut out: [i16]) -> u32 {
+    let seen: u32 = 0
+    for i in 0u64..steps.len() {
+        let s: Step = steps[i]
+        if s.op == KIND_FIRE { sys.host.feed.next_read = s.reads }
+        if !live { continue }
+        if s.op == KIND_FIRE { sound_mix(mut sys, mut ar, s.value) }
+        else if s.op == KIND_WRITE { register_write(mut sys, s.address, s.width, s.value) }
+        else if s.op == KIND_READ { seen ^= register_read(sys, s.address, s.width) }
+        else if s.op == KIND_SPU_POWER { sound_set_power(mut sys, s.value) }
+        else if s.op == KIND_FRAME {
+            sound_end_frame(mut sys)
+            seen ^= sound_read_output(mut sys.host.audio, mut out).to_u32()
+        }
+        else if s.op == STEP_RESET { sound_reset(mut sys) }
+        else if s.op == STEP_BIAS { sound_set_bias(mut sys, s.value.to_u16()) }
+    }
+    seen
+}
+
+struct Count {
+    instructions: u64 = 0,
+    cycles: u64 = 0,
+    seen: u32 = 0,           // keeps the calls' results alive
+}
+
+fn count(script: Script, file: Vec<u8>, audio: bool, live: bool, counters: std.perf.HwCounters)
+        -> Count needs { std.sys.Stdio } {
+    let ar: Arena = Arena {}
+    let sys: Sys = Sys.new(audio)
+    let _ = walk_state(mut sys.guest.sound, mut sys.host.feed.report, file, script.state, true)
+    sys.host.feed.bench = true
+    sys.host.feed.reads = Vec.filled(script.reads.len(), 0u32)
+    for i in 0u64..script.reads.len() { sys.host.feed.reads[i] = script.reads[i] }
+    let out: [i16; 4096] = [0i16; 4096]
+    let before: std.perf.HwSample = counters.read()
+    let seen: u32 = replay(mut sys, mut ar, script.steps, live, mut out)
+    let spent: std.perf.HwSample = std.perf.HwSample.diff(counters.read(), before)
+    Count { instructions: spent.instructions ?? 0u64, cycles: spent.cycles ?? 0u64, seen: seen }
+}
+
+fn report_count(script: Script, file: Vec<u8>, audio: bool, counters: std.perf.HwCounters)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let dry: Count = count(script, file, audio, false, counters)
+    let live: Count = count(script, file, audio, true, counters)
+    let name: str = std.text.from_utf8_lossy(script.name.view_of())
+    if live.instructions == 0 {
+        std.sys.Stdio.write_out("$name: no hardware counters\n")?
+        return
+    }
+    let spent: u64 = live.instructions.saturating_sub(dry.instructions)
+    let cycles: u64 = live.cycles.saturating_sub(dry.cycles)
+    let frames: u64 = if script.frames == 0 { 1u64 } else { script.frames }
+    let mixes: u64 = if script.mixes == 0 { 1u64 } else { script.mixes }
+    std.sys.Stdio.write_out(
+        "$name: ${script.frames} frames, ${script.mixes} mixes, ${spent / frames} instructions/frame, ${spent / mixes} instructions/mix, ${cycles / frames} cycles/frame, ${live.seen}\n")?
+}
+
+fn bench_file(file: Vec<u8>, audio: bool, counters: std.perf.HwCounters)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let script: Script = Script {}
+    let open: bool = false
+    let stated: bool = false
+    let at: u64 = 8
+    while chunk_at(file, at) is .Some(chunk) {
+        at = chunk.at + chunk.length
+        if chunk.tag == CASE {
+            if open { report_count(script, file, audio, counters)? }
+            open = true
+            stated = false
+            script = Script { name: copy_name(file, chunk) }
+        } else if chunk.tag == STAT && !stated {
+            script.state = chunk.at
+            stated = true
+        } else if chunk.tag == RECS {
+            script_records(mut script, file, chunk)
+        } else if chunk.tag == RSET {
+            script.steps.push(Step { op: STEP_RESET, address: 0, width: 0, value: 0, reads: 0 })
+        } else if chunk.tag == BIAS {
+            let bias: u32 = std.bytes.load_u16_le(file, chunk.at).to_u32()
+            script.steps.push(Step { op: STEP_BIAS, address: 0, width: 0, value: bias, reads: 0 })
+        }
+    }
+    if open { report_count(script, file, audio, counters)? }
+}
+
+fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    let audio: bool = true
+    let bench: bool = false
+    let first: u64 = 0
+    while first < args.len() {
+        if args[first] == "--silent" { audio = false }
+        else if args[first] == "--bench" { bench = true }
+        else { break }
+        first += 1
+    }
+    if first == args.len() {
+        std.sys.Stdio.write_out("usage: spucheck [--bench] [--silent] FILE...\n")?
+        return 2
+    }
+    let tally: Tally = Tally {}
+    let counters: std.perf.HwCounters = std.perf.HwCounters.open()
+    defer counters.close()
+    for i in first..args.len() {
+        let file: Vec<u8> = match try std.sys.Fs.read(args[i]) {
+            .Ok { value } => value,
+            .Err { error: _ } => {
+                std.sys.Stdio.write_out("${args[i]}: cannot read the file\n")?
+                return 2
+            }
+        }
+        if !is_vector_file(file) {
+            std.sys.Stdio.write_out("${args[i]}: not a SPUVEC01 vector file\n")?
+            return 2
+        }
+        std.sys.Stdio.write_out("${args[i]}\n")?
+        if bench { bench_file(file, audio, counters)? }
+        else { check_file(mut tally, file, audio)? }
+    }
+    if bench { return 0 }
+    std.sys.Stdio.write_out(
+        "${tally.cases} cases, ${tally.frames} frames, ${tally.mixes} mixes, ${tally.calls} calls into the unit, ${tally.states} states: ${tally.failures} differ\n")?
+    if tally.failures == 0 { 0 } else { 1 }
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try start() {
+        .Ok { value } => value,
+        .Err { error: _ } => 2u8,
+    }
+}

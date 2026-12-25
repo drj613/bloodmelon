@@ -239,6 +239,7 @@ fn count_turn_end(mut sys: Sys) {
 fn end_frame(mut sys: Sys) -> Stopped {
     sys.guest.conductor.phase = PHASE_FRAME
     sys.guest.conductor.frames = sys.guest.conductor.frames.wrapping_add(1u32)
+    sound_end_frame(mut sys)
     if failed(sys) { return attend(sys) }
     Stopped.Frame { lines: sys.guest.lcd.total_scanlines }
 }

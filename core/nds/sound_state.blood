@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPU.cpp). Copyright 2016-2026 melonDS team.
+
+/// The `SPU.` section and the sound event's parameter. melonDS checks none of these
+/// values. A load refuses each one that no register write and no mix leaves.
+namespace nds;
+
+fn check_bits(mut c: Codec, at: u64, name: str, x: u32, mask: u32) {
+    if c.mode == .Check && (x & ~mask) != 0u32 {
+        c.fail_at(at, "$name = ${in_hex(x.to_u64())} has bits outside ${in_hex(mask.to_u64())}")
+    }
+}
+
+/// A byte position or count in whole words, at most `max`.
+fn walk_words(mut c: Codec, name: str, mut v: u32, max: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(v)
+    if c.mode == .Check && ((x & 3u32) != 0u32 || x > max) {
+        c.fail_at(at, "$name = ${in_hex(x.to_u64())} is not a multiple of 4 up to ${in_hex(max.to_u64())}")
+    }
+    if c.mode == .Load { v = x }
+}
+
+/// A 7-bit level of a register, where 127 is held as 128.
+fn walk_level(mut c: Codec, name: str, mut v: u8) {
+    let at: u64 = c.pos
+    let x: u8 = c.raw8(v)
+    if c.mode == .Check && x > 126u8 && x != 128u8 { c.fail_at(at, "$name = $x is not 0 to 126 or 128") }
+    if c.mode == .Load { v = x }
+}
+
+/// A value of the ADPCM decoder, 16 bits in a signed word.
+fn walk_adpcm_val(mut c: Codec, name: str, mut v: i32) {
+    let at: u64 = c.pos
+    let x: i32 = c.raw32(v.to_u32()).to_i32()
+    if c.mode == .Check && (x < -0x8000i32 || x > 0x7FFFi32) {
+        c.fail_at(at, "$name = $x is out of range (-32768 to 32767)")
+    }
+    if c.mode == .Load { v = x }
+}
+
+fn walk_channel(mut c: Codec, mut h: Channel) {
+    let cnt_at: u64 = c.pos
+    let cnt: u32 = c.raw32(h.cnt)
+    check_bits(mut c, cnt_at, "SOUNDxCNT", cnt, 0xFF7F_837Fu32)
+    if c.mode == .Load { h.cnt = cnt }
+    walk_words(mut c, "SrcAddr", mut h.src_addr, 0x07FF_FFFCu32)
+    c.u16(mut h.timer_reload)
+    walk_words(mut c, "LoopPos", mut h.loop_pos, 0x3_FFFCu32)
+    walk_words(mut c, "Length", mut h.length, 0x7F_FFFCu32)
+    walk_level(mut c, "Volume", mut h.volume)
+    let shift_at: u64 = c.pos
+    let shift: u8 = c.raw8(h.volume_shift)
+    if c.mode == .Check && (shift == 1u8 || shift > 4u8) {
+        c.fail_at(shift_at, "VolumeShift = $shift is not 0, 2, 3 or 4")
+    }
+    if c.mode == .Load { h.volume_shift = shift }
+    walk_level(mut c, "Pan", mut h.pan)
+    c.b8(mut h.key_on)
+    // a timer past 16 bits is one that a one-shot sound ended with
+    c.u32_max("Timer", mut h.timer, 0x1_01FEu32)
+    c.i32(mut h.pos)
+    c.i16s(mut h.prev_sample)
+    c.i16(mut h.cur_sample)
+    c.u16(mut h.noise_val)
+    walk_adpcm_val(mut c, "ADPCMVal", mut h.adpcm_val)
+    c.i32_max("ADPCMIndex", mut h.adpcm_index, 88i32)
+    walk_adpcm_val(mut c, "ADPCMValLoop", mut h.adpcm_val_loop)
+    c.i32_max("ADPCMIndexLoop", mut h.adpcm_index_loop, 88i32)
+    c.u8(mut h.adpcm_cur_byte)
+    c.u32_max("FIFOReadPos", mut h.fifo_read_pos, 31u32)
+    c.u32_max("FIFOWritePos", mut h.fifo_write_pos, 7u32)
+    walk_words(mut c, "FIFOReadOffset", mut h.fifo_read_offset, 0x83_FFF8u32)
+    c.u32(mut h.fifo_level)
+    c.u32s(mut h.fifo)
+}
+
+fn walk_capture(mut c: Codec, mut p: Capture) {
+    let cnt_at: u64 = c.pos
+    let cnt: u8 = c.raw8(p.cnt)
+    check_bits(mut c, cnt_at, "SNDCAPxCNT", cnt.to_u32(), 0x8Fu32)
+    if c.mode == .Load { p.cnt = cnt }
+    walk_words(mut c, "DstAddr", mut p.dst_addr, 0x07FF_FFFCu32)
+    c.u16(mut p.timer_reload)
+    walk_words(mut c, "Length", mut p.length, 0x3_FFFCu32)
+    c.u32_max("Timer", mut p.timer, 0x1_01FEu32)
+    c.i32(mut p.pos)
+    // a 16-bit sample at byte 15 puts its high byte into the read position
+    c.u32_max("FIFOReadPos", mut p.fifo_read_pos, 255u32)
+    c.u32_max("FIFOWritePos", mut p.fifo_write_pos, 15u32)
+    walk_words(mut c, "FIFOWriteOffset", mut p.fifo_write_offset, 0x3_FFF8u32)
+    c.u32(mut p.fifo_level)
+    c.u32s(mut p.fifo)
+}
+
+/// The sound event's parameter is the ticks to mix: 0 at the first event after a reset,
+/// then half the mix interval.
+fn walk_mix_ticks(mut c: Codec, mut v: u32) {
+    let at: u64 = c.pos
+    let x: u32 = c.raw32(v)
+    if c.mode == .Check && x != 0u32 && x != 512u32 && x != 352u32 {
+        c.fail_at(at, "event parameter = $x is not 0, 512 or 352")
+    }
+    if c.mode == .Load { v = x }
+}
+
+fn walk_spu(mut c: Codec, mut s: Sound) {
+    let cnt_at: u64 = c.pos
+    let cnt: u16 = c.raw16(s.cnt)
+    check_bits(mut c, cnt_at, "SOUNDCNT", cnt.to_u32(), 0xBF7Fu32)
+    if c.mode == .Load { s.cnt = cnt }
+    walk_level(mut c, "MasterVolume", mut s.master_volume)
+    let bias_at: u64 = c.pos
+    let bias: u16 = c.raw16(s.bias)
+    if c.mode == .Check && bias > 0x3FFu16 {
+        c.fail_at(bias_at, "SOUNDBIAS = $bias is out of range (limit 1023)")
+    }
+    if c.mode == .Load { s.bias = bias }
+    c.i16s(mut s.output_last_samples)
+    let interval_at: u64 = c.pos
+    let interval: u32 = c.raw32(s.mix_interval)
+    if c.mode == .Check && interval != 1024u32 && interval != 704u32 {
+        c.fail_at(interval_at, "MixInterval = $interval is not 1024 or 704")
+    }
+    if c.mode == .Load { s.mix_interval = interval }
+    c.b32(mut s.mute)
+    for i in 0u64..16u64 { walk_channel(mut c, mut s.channel[i]) }
+    for i in 0u64..2u64 { walk_capture(mut c, mut s.capture[i]) }
+}

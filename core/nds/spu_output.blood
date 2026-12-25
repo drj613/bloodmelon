@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (SPU.cpp). Copyright 2016-2026 melonDS team.
+// The resampler is a port of blip_buf (blip_buf.c), Copyright (C) 2003-2009
+// Shay Green, under the GNU LGPL 2.1 or later.
+
+/// The path from the mixer to the host: the final sample, the resampler to
+/// 48000 Hz and the ring the host reads. A savestate holds the final sample.
+/// A host that sets `audio.on` to false pays for neither resampler nor ring.
+namespace nds;
+
+/// 2^52 * 48000 / 16756991, rounded up: output samples per sound-timer tick.
+const BLIP_FACTOR: u64 = 0xBBB_9EF1_C83C
+
+/// Two `blip_buf`s of 512 samples on one clock, left and right interleaved.
+@derive(Copy)
+pub struct Blip {
+    // half of the factor `blip_new` starts with, set before the output rate
+    offset: u64 = 0x8000_0000,
+    integrator: [i32; 2] = [0i32; 2],
+    samples: [i32; 1060] = [0i32; 1060], // 512 and the 18 a step can spill into, twice
+}
+
+/// Stereo frames waiting for the host: 2048, of which 2047 are usable.
+pub struct AudioOut {
+    on: bool = true,
+    read: u32 = 0,
+    write: u32 = 0,
+    ring: [i16; 4096] = [0i16; 4096],
+}
+
+/// The taps of a band-limited step for phases 0 to 32: row p is blip_buf's
+/// bl_step[p] followed by bl_step[32 - p] backwards. A step interpolates between
+/// its phase's row and the next.
+const BLIP_TAPS: [i32; 528] = [
+    43i32, -115, 350, -488, 1136, -914, 5861, 21022,   5861, -914, 1136, -488, 350, -115, 43, 0,
+    44, -118, 348, -473, 1076, -799, 5274, 21001,   6464, -1021, 1190, -499, 350, -110, 40, 1,
+    45, -121, 344, -454, 1011, -677, 4706, 20936,   7082, -1119, 1238, -506, 347, -102, 35, 3,
+    46, -122, 336, -431, 942, -549, 4156, 20829,   7713, -1205, 1278, -507, 341, -94, 31, 4,
+    47, -123, 327, -404, 868, -418, 3629, 20679,   8355, -1280, 1312, -504, 333, -85, 26, 6,
+    47, -122, 316, -375, 792, -285, 3124, 20488,   9005, -1339, 1337, -496, 322, -75, 22, 7,
+    47, -120, 303, -344, 714, -151, 2644, 20256,   9660, -1383, 1354, -483, 309, -63, 16, 9,
+    46, -117, 289, -310, 634, -17, 2188, 19985,   10319, -1410, 1362, -464, 292, -49, 9, 11,
+    46, -114, 273, -275, 553, 117, 1758, 19675,   10979, -1419, 1361, -439, 272, -35, 3, 13,
+    44, -108, 255, -237, 471, 247, 1356, 19327,   11638, -1408, 1351, -410, 250, -19, -4, 15,
+    43, -103, 237, -199, 390, 373, 981, 18944,   12293, -1376, 1331, -375, 226, -3, -12, 18,
+    42, -98, 218, -160, 310, 495, 633, 18527,   12942, -1322, 1301, -335, 199, 16, -20, 20,
+    40, -91, 198, -121, 231, 611, 314, 18078,   13582, -1244, 1261, -290, 170, 34, -27, 22,
+    38, -84, 178, -81, 153, 722, 22, 17599,   14210, -1142, 1211, -239, 139, 53, -36, 25,
+    36, -76, 157, -43, 80, 824, -241, 17092,   14824, -1015, 1152, -184, 106, 73, -44, 27,
+    34, -68, 135, -3, 8, 919, -476, 16558,   15422, -862, 1083, -123, 70, 94, -52, 29,
+    32, -61, 115, 34, -60, 1006, -683, 16001,   16001, -683, 1006, -60, 34, 115, -61, 32,
+    29, -52, 94, 70, -123, 1083, -862, 15422,   16558, -476, 919, 8, -3, 135, -68, 34,
+    27, -44, 73, 106, -184, 1152, -1015, 14824,   17092, -241, 824, 80, -43, 157, -76, 36,
+    25, -36, 53, 139, -239, 1211, -1142, 14210,   17599, 22, 722, 153, -81, 178, -84, 38,
+    22, -27, 34, 170, -290, 1261, -1244, 13582,   18078, 314, 611, 231, -121, 198, -91, 40,
+    20, -20, 16, 199, -335, 1301, -1322, 12942,   18527, 633, 495, 310, -160, 218, -98, 42,
+    18, -12, -3, 226, -375, 1331, -1376, 12293,   18944, 981, 373, 390, -199, 237, -103, 43,
+    15, -4, -19, 250, -410, 1351, -1408, 11638,   19327, 1356, 247, 471, -237, 255, -108, 44,
+    13, 3, -35, 272, -439, 1361, -1419, 10979,   19675, 1758, 117, 553, -275, 273, -114, 46,
+    11, 9, -49, 292, -464, 1362, -1410, 10319,   19985, 2188, -17, 634, -310, 289, -117, 46,
+    9, 16, -63, 309, -483, 1354, -1383, 9660,   20256, 2644, -151, 714, -344, 303, -120, 47,
+    7, 22, -75, 322, -496, 1337, -1339, 9005,   20488, 3124, -285, 792, -375, 316, -122, 47,
+    6, 26, -85, 333, -504, 1312, -1280, 8355,   20679, 3629, -418, 868, -404, 327, -123, 47,
+    4, 31, -94, 341, -507, 1278, -1205, 7713,   20829, 4156, -549, 942, -431, 336, -122, 46,
+    3, 35, -102, 347, -506, 1238, -1119, 7082,   20936, 4706, -677, 1011, -454, 344, -121, 45,
+    1, 40, -110, 350, -499, 1190, -1021, 6464,   21001, 5274, -799, 1076, -473, 348, -118, 44,
+    0, 43, -115, 350, -488, 1136, -914, 5861,   21022, 5861, -914, 1136, -488, 350, -115, 43,
+]
+
+/// Adds a step of height `left` and `right` at `time` ticks into the frame.
+@overflow(wrap)
+fn Blip.add_delta(mut b: Blip, time: u32, left: i32, right: i32) {
+    let fixed: u32 = ((time.to_u64() * BLIP_FACTOR + b.offset) >> 32).to_u32()
+    // time is below 2^17 here, so `& 511` changes nothing; it spares a bounds
+    // check on each tap
+    let at: u64 = (((fixed >> 20) & 511) * 2).to_u64()
+    let row: u64 = (((fixed >> 15) & 31) * 16).to_u64()
+    let interp: i32 = (fixed & 32767).to_i32()
+    let left_next: i32 = (left * interp) >> 15
+    let left_this: i32 = left - left_next
+    let right_next: i32 = (right * interp) >> 15
+    let right_this: i32 = right - right_next
+    for k in 0u64..16 {
+        let this: i32 = BLIP_TAPS[row + k]
+        let next: i32 = BLIP_TAPS[row + 16 + k]
+        b.samples[at + 2 * k] += this * left_this + next * left_next
+        b.samples[at + 2 * k + 1] += this * right_this + next * right_next
+    }
+}
+
+/// Ends a frame of `time` ticks and moves the finished samples, through the
+/// high-pass filter, into the ring.
+@overflow(wrap)
+fn Blip.end_frame(mut b: Blip, time: u32, mut audio: AudioOut) {
+    let off: u64 = time.to_u64() * BLIP_FACTOR + b.offset
+    b.offset = off & 0x000F_FFFF_FFFF_FFFF
+    let count: u64 = off >> 52
+    if count == 0 { return }
+    let left: i32 = b.integrator[0]
+    let right: i32 = b.integrator[1]
+    for i in 0u64..count {
+        let l: i32 = left >> 15
+        let r: i32 = right >> 15
+        left += b.samples[2 * i]
+        right += b.samples[2 * i + 1]
+        if l.to_i16().to_i32() != l { l = (l >> 16) ^ 32767 }
+        if r.to_i16().to_i32() != r { r = (r >> 16) ^ 32767 }
+        audio.push(l.to_i16(), r.to_i16())
+        left -= l << 6
+        right -= r << 6
+    }
+    b.integrator = [left, right]
+    for i in 0u64..36 { b.samples[i] = b.samples[2 * count + i] }
+    for i in 36u64..36 + 2 * count { b.samples[i] = 0 }
+}
+
+fn AudioOut.clear(mut a: AudioOut) {
+    a.read = 0
+    a.write = 0
+}
+
+/// A full ring drops its oldest frame.
+fn AudioOut.push(mut a: AudioOut, left: i16, right: i16) {
+    let at: u64 = (a.write & 4094).to_u64()
+    a.ring[at] = left
+    a.ring[at + 1] = right
+    a.write = a.write.wrapping_add(2) & 4095
+    if a.write == a.read { a.read = a.read.wrapping_add(2) & 4095 }
+}
+
+/// Resamples what the mixer has made since the last call into the ring.
+@inline(never)
+fn sound_buffer_audio(mut sys: Sys) {
+    let time: u32 = sys.guest.sound.blip_timer
+    sys.guest.sound.blip_timer = 0
+    sys.guest.sound.blip.end_frame(time, mut sys.host.audio)
+}
+
+/// One side of the final sample: master volume and bias.
+@overflow(wrap)
+fn Sound.level(s: Sound, mixed: i32) -> i16 {
+    let value: i32 = (mixed.to_i64() * s.master_volume.to_i64() >> 7).to_i32()
+    sound_clamp16((value >> 8) + ((s.bias.to_i32() << 6) - 0x8000)).to_i16()
+}
+
+/// Master volume, bias and mute. With the output on, a step in the resampler
+/// where a side changes.
+fn sound_output(mut sys: Sys, cycles: u32, left: i32, right: i32) {
+    let l: i16 = if sys.guest.sound.mute { 0i16 } else { sys.guest.sound.level(left) }
+    let r: i16 = if sys.guest.sound.mute { 0i16 } else { sys.guest.sound.level(right) }
+    sound_sample(mut sys, l, r)
+    let left_step: i32 = l.to_i32().wrapping_sub(sys.guest.sound.output_last_samples[0].to_i32())
+    let right_step: i32 = r.to_i32().wrapping_sub(sys.guest.sound.output_last_samples[1].to_i32())
+    sys.guest.sound.output_last_samples = [l, r]
+    if !sys.host.audio.on { return }
+    let time: u32 = sys.guest.sound.blip_timer.wrapping_add(cycles)
+    sys.guest.sound.blip_timer = time
+    if (left_step | right_step) != 0 { sys.guest.sound.blip.add_delta(time, left_step, right_step) }
+    if time >= 512 * 128 { sound_buffer_audio(mut sys) }
+}
+
+/// The end of a video frame.
+pub fn sound_end_frame(mut sys: Sys) {
+    if sys.host.audio.on { sound_buffer_audio(mut sys) }
+}
+
+/// Moves up to `out.len() / 2` stereo frames into `out`. Returns how many.
+pub fn sound_read_output(mut audio: AudioOut, mut out: [i16]) -> u64 {
+    let frames: u64 = 0
+    while audio.read != audio.write && frames * 2 + 1 < out.len() {
+        let at: u64 = (audio.read & 4094).to_u64()
+        out[frames * 2] = audio.ring[at]
+        out[frames * 2 + 1] = audio.ring[at + 1]
+        audio.read = audio.read.wrapping_add(2) & 4095
+        frames += 1
+    }
+    frames
+}

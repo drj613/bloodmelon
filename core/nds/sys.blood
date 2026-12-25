@@ -117,6 +117,7 @@ pub struct Host {
     pause_in: u64 = 0,                    // nonzero: `run` returns after this many instructions and turn ends
     pause_hit: bool = false,              // `pause_in` ran out inside a turn
     open_bus: bool = false,               // the CPU tests: no registers at all
+    audio: AudioOut = AudioOut {},        // the mixed samples, for the host to take
     /// Stands in for the devices that are not written (stream.blood).
     stream: Stream,
     rederive_every: u64 = 0,              // nonzero: rebuild after about one slice in this many

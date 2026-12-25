@@ -57,6 +57,7 @@ pub const K_LCD_POWER: u32 = 37
 pub const K_CART_DMA: u32 = 38
 pub const K_CART_SELECT: u32 = 39
 pub const K_SPU_POWER: u32 = 40
+pub const K_SAMPLE: u32 = 41
 pub const K_WIFI_POWER: u32 = 42
 pub const K_MAP_WRAM: u32 = 43
 pub const K_KEYS: u32 = 44
@@ -90,7 +91,7 @@ pub const TAG_OTHER: u32 = 21
 
 /// The parts that are in the core: a call into one runs.
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
-    | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
+    | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -470,7 +471,7 @@ pub fn record_dma_in_mode(mut sys: Sys, num: u32, mode: u32, found: bool) {
     note(mut sys, K_DMA_IN_MODE, TAG_DMA, num, mode, 0u32, if found { 1u32 } else { 0u32 })
 }
 
-/// A DMA channel's read of RAM or a BIOS. A harness stream does not hold the CPU's own
+/// A device's read of RAM or a BIOS, which it has made. A harness stream does not hold the CPU's own
 /// writes to RAM, so there the value is the stream's.
 @inline(never)
 pub fn record_ram_read(mut sys: Sys, num: u32, width: u32, addr: u32, value: u32) -> u32 {
@@ -489,6 +490,14 @@ pub fn record_ram_read(mut sys: Sys, num: u32, width: u32, addr: u32, value: u32
 @inline(never)
 pub fn record_ram_write(mut sys: Sys, num: u32, width: u32, addr: u32, val: u32) {
     note(mut sys, K_WRITE, TAG_RAM, addr, width, num, val)
+}
+
+@inline(never)
+pub fn record_spu_power(mut sys: Sys, val: u32) { note(mut sys, K_SPU_POWER, TAG_SPU, val, 0u32, 0u32, 0u32) }
+
+@inline(never)
+pub fn record_sample(mut sys: Sys, left: i16, right: i16) {
+    note(mut sys, K_SAMPLE, TAG_HOST, left.to_u16().to_u32(), right.to_u16().to_u32(), 0u32, 0u32)
 }
 
 /// The value the open read returned must be the one its record, number `at`, holds. `a`, `b`
@@ -642,6 +651,7 @@ fn call(mut sys: Sys, mut ar: Arena, r: Rec) {
         K_BLANK_FRAME => blank_frame(mut sys),
         K_RESTART_3D => restart_3d(mut sys),
         K_LCD_POWER => lcd_power(mut sys, mut ar, r.a),
+        K_SPU_POWER => spu_power(mut sys, r.a),
         // before a sleep pass the main loop moves the timers along, and no record says so
         K_PASS => if r.b == 0u32 {
             run_system(mut sys, mut ar, r.c.to_u64() | (r.d.to_u64() << 32u64))
@@ -749,10 +759,6 @@ pub fn gx_cycles(mut sys: Sys, mut ar: Arena) -> u32 {
 
 pub fn gx_check_irq(mut sys: Sys, mut ar: Arena) {
     let _: u32 = answered(mut sys, mut ar, K_GX_CHECK_IRQ, TAG_GX, 0u32, 0u32, 0u32, 0u32, 0u32)
-}
-
-pub fn spu_power(mut sys: Sys, mut ar: Arena, val: u32) {
-    let _: u32 = answered(mut sys, mut ar, K_SPU_POWER, TAG_SPU, val, 0u32, 0u32, 0u32, 0u32)
 }
 
 pub fn wifi_power(mut sys: Sys, mut ar: Arena, val: u32) {

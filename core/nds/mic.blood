@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (Mic.h, Mic.cpp). Copyright 2016-2026 melonDS team.
 
-/// The microphone's state and the `MIC.` section.
+/// The microphone's state, its clock and the `MIC.` section.
 namespace nds;
 
 @derive(Copy)
@@ -19,4 +19,35 @@ fn walk_mic(mut c: Codec, mut m: Mic) {
     c.i16(mut m.cur_sample)
     c.u8(mut m.stop_mask)
     c.u32s(mut m.stop_count)
+}
+
+/// 47.6 kHz.
+const CYCLES_PER_SAMPLE: u32 = 704
+
+/// Two video frames without a sample turn a source off.
+const MIC_TIMEOUT: u32 = 1120380
+
+/// `Mic::Advance`, which the sound mix calls. The input is silence, so every sample that
+/// comes in is 0.
+@overflow(wrap)
+pub fn mic_advance(mut sys: Sys, cycles: u32) {
+    if sys.guest.mic.open_mask == 0u8 {
+        sys.guest.mic.cycle_count = 0
+        return
+    }
+    let count: u32 = sys.guest.mic.cycle_count + cycles
+    if count >= CYCLES_PER_SAMPLE { sys.guest.mic.cur_sample = 0 }
+    sys.guest.mic.cycle_count = count % CYCLES_PER_SAMPLE
+    for source in 0u32..3u32 {
+        let i: u64 = source.to_u64()
+        sys.guest.mic.stop_count[i] += cycles
+        if sys.guest.mic.stop_count[i] >= MIC_TIMEOUT {
+            let bit: u8 = 1u8 << source.to_u8()
+            if (sys.guest.mic.open_mask & sys.guest.mic.stop_mask & bit) != 0u8 {
+                sys.guest.mic.open_mask &= ~bit
+                sys.guest.mic.stop_mask &= ~bit
+                sys.guest.mic.stop_count[i] = 0
+            }
+        }
+    }
 }

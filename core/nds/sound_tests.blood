@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The sound unit in the console: its registers on the ARM7's bus, POWCNT2, the mix event
+/// with the calls it makes, the microphone's clock and the end of a frame.
+namespace nds;
+
+extern service SoundEntry {
+    @c_symbol("core_sound_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+/// Every width reaches the register it names. The unaligned write is one a DMA channel may
+/// make.
+fn registers_take_each_width(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    // channel 5: volume 64, pan 64, loop
+    io_write(mut sys, mut ar, ARM7, 32u32, 0x0400_0450u32, 0x0840_0040u32)
+    assert io_read(mut sys, mut ar, ARM7, 32u32, 0x0400_0450u32) == 0x0840_0040u32
+    io_write(mut sys, mut ar, ARM7, 8u32, 0x0400_0452u32, 0x20u32)
+    assert io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0452u32) == 0x0820u32
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0452u32, 0x0930u32)
+    assert io_read(mut sys, mut ar, ARM7, 8u32, 0x0400_0452u32) == 0x30u32
+    assert io_read(mut sys, mut ar, ARM7, 8u32, 0x0400_0453u32) == 0x09u32
+    io_write(mut sys, mut ar, ARM7, 32u32, 0x0400_0511u32, 0x0230_0000u32)
+    assert io_read(mut sys, mut ar, ARM7, 32u32, 0x0400_0510u32) == 0x0230_0000u32
+    // capture 1's are the unit's last registers; the length only takes writes
+    io_write(mut sys, mut ar, ARM7, 32u32, 0x0400_0518u32, 0x0230_0040u32)
+    assert io_read(mut sys, mut ar, ARM7, 32u32, 0x0400_0518u32) == 0x0230_0040u32
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_051Cu32, 3u32)
+    assert sys.guest.sound.capture[1u64].length == 12u32
+    assert sys.guest.conductor.error == 0u32
+}
+
+/// Bit 0 of the ARM7's `POWCNT2` mutes the mixer. A console starts with it clear.
+fn powcnt2_mutes(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    assert sys.guest.sound.mute
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0304u32, 1u32)
+    assert !sys.guest.sound.mute
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0304u32, 2u32)
+    assert sys.guest.sound.mute
+}
+
+/// A mix with one channel playing main RAM and one capture: the calls inside the event, in
+/// the reference's order.
+fn mix_calls(mut ar: Arena) {
+    let records: Vec<Expect> = Vec.new()
+    records.push(Expect { kind: K_PASS, from: TAG_SCHED, to: TAG_SCHED, a: 2u32, c: 100u32 })
+    records.push(Expect { kind: K_FIRE, from: TAG_SCHED, to: TAG_SPU, a: 1u32, c: 512u32 })
+    // the channel fills its FIFO twice, going round its 16 bytes
+    for i in 0u32..8u32 {
+        records.push(Expect { kind: K_READ, from: TAG_SPU, to: TAG_RAM, depth: 1u32,
+            a: 0x0230_0000u32 + (i & 3u32) * 4u32, b: 32u32, c: ARM7, d: 0x1111_1111u32 })
+    }
+    records.push(Expect { kind: K_WRITE, from: TAG_SPU, to: TAG_RAM, depth: 1u32,
+        a: 0x0230_0100u32, b: 32u32, c: ARM7 })
+    records.push(Expect { kind: K_SAMPLE, from: TAG_SPU, to: TAG_HOST, depth: 1u32, a: 64u32, b: 64u32 })
+    records.push(Expect { kind: K_SCHEDULE, from: TAG_SPU, to: TAG_SCHED, depth: 1u32,
+        a: 0x1_0001u32, b: 512u32, c: 1024u32, d: 1024u32 })
+    let sys: Sys = expecting(records.view_of())
+    sys.guest.sound.cnt = 0x807Fu16
+    sys.guest.sound.master_volume = 128u8
+    sys.guest.sound.bias = 0x201u16
+    sys.guest.sound.mute = false
+    sys.guest.sound.channel[0u64].cnt = 0x8800_007Fu32
+    sys.guest.sound.channel[0u64].key_on = true
+    sys.guest.sound.channel[0u64].src_addr = 0x0230_0000u32
+    sys.guest.sound.channel[0u64].length = 16u32
+    sys.guest.sound.capture[0u64].cnt = 0x8Cu8               // 8 bits, one shot
+    sys.guest.sound.capture[0u64].dst_addr = 0x0230_0100u32
+    sys.guest.sound.capture[0u64].length = 4u32
+    sys.guest.sound.capture[0u64].timer_reload = 0xFF80u16   // four samples a mix
+    sys.guest.sound.capture[0u64].timer = 0xFF80u32
+    sys.guest.events.list[EVENT_SPU.to_u64()].param = 512u32
+    sys.guest.events.mask = 1u32 << EVENT_SPU
+    // a microphone one cycle short of a sample; its DS side, told to stop, times out in this
+    // mix to the cycle
+    sys.guest.mic.open_mask = 1u8
+    sys.guest.mic.stop_mask = 1u8
+    sys.guest.mic.cycle_count = 703u32
+    sys.guest.mic.cur_sample = 5i16
+    sys.guest.mic.stop_count = [1120380u32 - 1024u32, 7u32, 0u32]
+    let ram: u64 = MAIN_RAM + 0x30_0000u64
+    for i in 0u64..16u64 { ar.b[ram + i] = 0x11u8 }
+    ar.b[ram + 0x100u64] = 0xFFu8                              // the capture writes 0 over it
+    run_system(mut sys, mut ar, 100u64)
+    assert made_all(sys, records.len())
+    assert ar.b[ram + 0x100u64] == 0u8
+    assert sys.guest.mic.cycle_count == (703u32 + 1024u32) % 704u32
+    assert sys.guest.mic.cur_sample == 0i16
+    assert sys.guest.mic.open_mask == 0u8
+    assert sys.guest.mic.stop_count == [0u32, 1031u32, 1024u32]
+}
+
+/// A closed microphone keeps no part of a sample.
+fn closed_microphone_drops_its_cycles() {
+    let sys: Sys = Sys.new()
+    sys.guest.mic.cycle_count = 5u32
+    mic_advance(mut sys, 1024u32)
+    assert sys.guest.mic.cycle_count == 0u32
+}
+
+/// A channel or a capture may point at registers: here the unit's own SOUNDCNT and SOUNDBIAS.
+fn unit_reaches_registers(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.guest.sound.cnt = 0x807Fu16
+    assert sound_read_bus(mut sys, mut ar, 0x0400_0500u32) == 0x807Fu32
+    sound_write_bus(mut sys, mut ar, 0x0400_0504u32, 0x200u32)
+    assert sys.guest.sound.bias == 0x200u16
+}
+
+/// A channel whose length shrinks while it plays reads on past the last address and from 0.
+/// The ARM7's PC decides what it gets from the BIOS there.
+fn bios_answers_by_the_pc(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    ar.b[BIOS7] = 0x12u8
+    sys.guest.lines[1u64].pc = 0x0380_0000u32
+    assert sound_read_bus(mut sys, mut ar, 0u32) == 0xFFFF_FFFFu32
+    sys.guest.lines[1u64].pc = 0x100u32
+    assert sound_read_bus(mut sys, mut ar, 0u32) == 0x12u32
+    ar.b[BIOS7] = 0u8
+}
+
+/// A harness stream does not hold the CPU's writes to RAM: the unit goes on with the
+/// record's value.
+fn harness_gives_the_ram_value(mut ar: Arena) {
+    let records: [Expect; 1] = [
+        Expect { kind: K_READ, from: TAG_SPU, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, c: ARM7, d: 0x1234_5678u32 },
+    ]
+    let sys: Sys = expecting(records)
+    sys.host.stream.harness = true
+    sys.host.stream.open[0u64] = TAG_SPU
+    sys.host.stream.depth = 1u64
+    assert sound_read_bus(mut sys, mut ar, 0x0230_0000u32) == 0x1234_5678u32
+    assert made_all(sys, 1u64)
+}
+
+/// A frame's end moves the finished samples to the host, also in sleep mode, where no mix
+/// runs.
+fn frame_end_gives_the_host_its_samples(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.guest.sound.blip_timer = 5000u32
+    enter_sleep(mut sys)
+    let _: Stopped = run(mut c9, mut c7, mut sys, mut ar)
+    let out: [i16; 64] = [0i16; 64]
+    assert sys.guest.sound.blip_timer == 0u32
+    assert sound_read_output(mut sys.host.audio, mut out) == 14u64     // 5000 ticks at 48 kHz
+}
+
+@c_fn("core_sound_test")
+fn sound_test(mut ar: Arena) -> u32 {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    registers_take_each_width(mut ar)
+    powcnt2_mutes(mut ar)
+    mix_calls(mut ar)
+    unit_reaches_registers(mut ar)
+    bios_answers_by_the_pc(mut ar)
+    harness_gives_the_ram_value(mut ar)
+    closed_microphone_drops_its_cycles()
+    frame_end_gives_the_host_its_samples(mut c9, mut c7, mut ar)
+    1u32
+}
+
+test "the sound unit in the console" {
+    // a dev build builds `Sys` through temporaries that pass the default 8 MiB stack
+    provide { std.os.Libc } { std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64) }
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, SoundEntry, Call } {
+            let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+            assert at > 0i64
+            assert Call.enter(std.ffi.CFn.raw(SoundEntry.enter()), at.to_u64()) == 1u32
+        }
+    }
+}

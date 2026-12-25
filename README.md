@@ -3,8 +3,8 @@
 A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emulator core to
 [Blood](https://github.com/anomalyco/blood).
 
-It does not run a game yet. The CPUs, the main loop, the 3D geometry engine and both renderers
-are written and match melonDS on recorded input. Next are the other devices.
+It does not run a game yet. The CPUs, the main loop, the sound unit, the 3D geometry engine and
+both renderers are written and match melonDS on recorded input. Next are the other devices.
 
 | Path | What it is |
 |---|---|
@@ -13,6 +13,7 @@ are written and match melonDS on recorded input. Next are the other devices.
 | [tools/judge](tools/judge/README.md) | Runs two emulators side by side and finds the first difference |
 | [tools/testroms](tools/testroms/README.md) | Runs hardware test ROMs and compares the results with melonDS |
 | [tools/cpufuzz](tools/cpufuzz/README.md) | Single-instruction test vectors for both CPUs |
+| [tools/spu-vectors](tools/spu-vectors/README.md) | Test vectors for the sound unit from the reference, and the checker for them |
 | [tools/linkcore](tools/linkcore/README.md) | Two linked consoles with repeatable results, the reference for linked play |
 | [tools/blood-check](tools/blood-check/README.md) | Finds writes that Blood silently drops |
 | [docs/port](docs/port) | How the melonDS core behaves, checked against its source |

@@ -41,10 +41,10 @@ fn set_marks(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
     // the largest values the loader takes
     sys.guest.irq.ime[0u64] = 1u32
     sys.guest.timers.counter[0u64] = (1u32 << 26u32) - 1u32
-    sys.guest.events.list[EVENT_SPU.to_u64()].param = 0xFFFFu32
+    sys.guest.events.list[EVENT_SPU.to_u64()].param = 352u32
     sys.guest.events.now = (1u64 << 63u64) - 1u64
     sys.guest.lcd.vcount = 511u32
-    sys.guest.sound.mix_interval = 0x1_FFFFu32
+    sys.guest.sound.mix_interval = 704u32
     sys.guest.sound.channel[0u64].adpcm_index = 88i32
     sys.guest.lcd.disp_cnt = 0x0001_0100u32      // written by the guest, not in the engine
     sys.guest.memctl.powcnt1 = 0x000Fu32       // 2D and 3D on, or a load clears the 3D registers
@@ -84,9 +84,9 @@ fn assert_marks(c9: Cpu, c7: Cpu, sys: Sys, ar: Arena) {
     assert sys.guest.lcd.disp_cnt == 0x0001_0100u32
     assert sys.guest.irq.ime[0u64] == 1u32
     assert sys.guest.timers.counter[0u64] == (1u32 << 26u32) - 1u32
-    assert sys.guest.events.list[EVENT_SPU.to_u64()].param == 0xFFFFu32
+    assert sys.guest.events.list[EVENT_SPU.to_u64()].param == 352u32
     assert sys.guest.events.now == (1u64 << 63u64) - 1u64
-    assert sys.guest.sound.mix_interval == 0x1_FFFFu32
+    assert sys.guest.sound.mix_interval == 704u32
     assert sys.guest.sound.channel[0u64].adpcm_index == 88i32
     assert sys.guest.video.engine[0u64].enabled && sys.guest.gx.rendering_enabled
     assert sys.guest.sound.mute
@@ -137,6 +137,8 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     ar.b[SRAM + SRAM_BYTES.to_u64() - 1u64] = 0u8
     sys.guest.divsqrt.div_numerator[0u64] = 7u32
     sys.guest.sound.blip.integrator[1u64] = 7i32
+    sys.guest.sound.blip_timer = 9u32
+    sys.host.audio.write = 4u32
     sys.guest.gx.raster.pixels.color[0u64] = 7u32
     sys.guest.gx.textures.texels[0u64] = 7u8
     sys.guest.video.sprites[1u64].count = 7u32
@@ -144,7 +146,8 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     assert load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
     assert_marks(c9, c7, sys, ar)
     assert sys.guest.divsqrt.div_numerator[0u64] == 0u32
-    assert sys.guest.sound.blip.integrator[1u64] == 0i32
+    assert sys.guest.sound.blip.integrator[1u64] == 0i32 && sys.guest.sound.blip_timer == 0u32
+    assert sys.host.audio.read == sys.host.audio.write
     assert sys.guest.gx.raster.pixels.color[0u64] == 0u32
     assert sys.guest.gx.textures.texels[0u64] == 0u8
     assert sys.guest.video.sprites[1u64].count == 0u32
@@ -203,8 +206,8 @@ fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) 
     sys.guest.timers.shift[7u64] = 3u32
     assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": CycleShift = 3 is not 0, 2, 4 or 10")
     sys.guest.timers.shift[7u64] = 0u32
-    let ids: [u32; 3] = [EVENT_LCD, EVENT_SPU, EVENT_DISPLAY_FIFO]
-    for i in 0u64..3u64 {
+    let ids: [u32; 2] = [EVENT_LCD, EVENT_DISPLAY_FIFO]
+    for i in 0u64..2u64 {
         let id: u64 = ids[i].to_u64()
         sys.guest.events.list[id].param = 0x1_0000u32
         assert refusal(mut c9, mut c7, mut sys, mut ar)
@@ -239,26 +242,6 @@ fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) 
         .ends_with(": next VCOUNT = 512 is out of range (limit 511)")
     sys.guest.lcd.next_vcount = 0u32
 
-    sys.guest.sound.channel[15u64].adpcm_index = 89i32
-    assert refusal(mut c9, mut c7, mut sys, mut ar)
-        .ends_with(": ADPCMIndex = 89 is out of range (0 to 88)")
-    sys.guest.sound.channel[15u64].adpcm_index = 0i32
-    sys.guest.sound.channel[15u64].adpcm_index_loop = -1i32
-    assert refusal(mut c9, mut c7, mut sys, mut ar)
-        .ends_with(": ADPCMIndexLoop = -1 is out of range (0 to 88)")
-    sys.guest.sound.channel[15u64].adpcm_index_loop = 0i32
-    sys.guest.sound.channel[15u64].volume_shift = 32u8
-    assert refusal(mut c9, mut c7, mut sys, mut ar)
-        .ends_with(": VolumeShift = 32 is out of range (limit 31)")
-    sys.guest.sound.channel[15u64].volume_shift = 0u8
-    sys.guest.sound.mix_interval = 0u32
-    assert refusal(mut c9, mut c7, mut sys, mut ar)
-        .ends_with(": MixInterval = 0 is out of range (1 to 131071)")
-    sys.guest.sound.mix_interval = 0x2_0000u32
-    assert refusal(mut c9, mut c7, mut sys, mut ar)
-        .ends_with(": MixInterval = 131072 is out of range (1 to 131071)")
-    sys.guest.sound.mix_interval = 1024u32
-
     sys.guest.cart.interface[1u64].rom_data_pos_cpu = 2u32
     assert refusal(mut c9, mut c7, mut sys, mut ar)
         .ends_with(": ROMDataPosCPU = 2 is out of range (limit 1)")
@@ -276,6 +259,113 @@ fn assert_range_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) 
     assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
     assert sys.guest.cart.cart_type == CART_HOMEBREW
     sys.guest.cart.cart_type = CART_NONE
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+}
+
+/// The sound unit's values that no register write or mix leaves, one of each kind. The
+/// last console value of a kind is the largest the loader takes.
+fn assert_sound_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    let spu: u64 = EVENT_SPU.to_u64()
+    sys.guest.events.list[spu].param = 1024u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": event parameter = 1024 is not 0, 512 or 352")
+    sys.guest.events.list[spu].param = 352u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+
+    sys.guest.sound.cnt = 0x0080u16
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": SOUNDCNT = 0x80 has bits outside 0xbf7f")
+    sys.guest.sound.cnt = 0xBF7Fu16
+    sys.guest.sound.master_volume = 127u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": MasterVolume = 127 is not 0 to 126 or 128")
+    sys.guest.sound.master_volume = 128u8
+    sys.guest.sound.bias = 0x400u16
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": SOUNDBIAS = 1024 is out of range (limit 1023)")
+    sys.guest.sound.bias = 0x3FFu16
+    sys.guest.sound.mix_interval = 512u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": MixInterval = 512 is not 1024 or 704")
+    sys.guest.sound.mix_interval = 704u32
+
+    sys.guest.sound.channel[15u64].cnt = 0x0000_0080u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": SOUNDxCNT = 0x80 has bits outside 0xff7f837f")
+    sys.guest.sound.channel[15u64].cnt = 0xFF7F_837Fu32
+    for bad in [2u32, 0x0800_0000u32] {
+        sys.guest.sound.channel[15u64].src_addr = bad
+        assert refusal(mut c9, mut c7, mut sys, mut ar).contains(": SrcAddr = ")
+    }
+    sys.guest.sound.channel[15u64].src_addr = 0x07FF_FFFCu32
+    for bad in [2u32, 0x4_0000u32] {
+        sys.guest.sound.channel[15u64].loop_pos = bad
+        assert refusal(mut c9, mut c7, mut sys, mut ar).contains(": LoopPos = ")
+    }
+    sys.guest.sound.channel[15u64].loop_pos = 0x3_FFFCu32
+    sys.guest.sound.channel[15u64].length = 0x80_0000u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": Length = 0x800000 is not a multiple of 4 up to 0x7ffffc")
+    sys.guest.sound.channel[15u64].length = 0x7F_FFFCu32
+    sys.guest.sound.channel[15u64].volume = 129u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": Volume = 129 is not 0 to 126 or 128")
+    sys.guest.sound.channel[15u64].volume = 128u8
+    sys.guest.sound.channel[15u64].volume_shift = 1u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": VolumeShift = 1 is not 0, 2, 3 or 4")
+    sys.guest.sound.channel[15u64].volume_shift = 4u8
+    sys.guest.sound.channel[15u64].pan = 127u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": Pan = 127 is not 0 to 126 or 128")
+    sys.guest.sound.channel[15u64].pan = 128u8
+    sys.guest.sound.channel[15u64].timer = 0x1_01FFu32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": Timer = 66047 is out of range (limit 66046)")
+    sys.guest.sound.channel[15u64].timer = 0x1_01FEu32
+    sys.guest.sound.channel[15u64].adpcm_val = 0x8000i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ADPCMVal = 32768 is out of range (-32768 to 32767)")
+    sys.guest.sound.channel[15u64].adpcm_val = -0x8000i32
+    sys.guest.sound.channel[15u64].adpcm_val_loop = -0x8001i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ADPCMValLoop = -32769 is out of range (-32768 to 32767)")
+    sys.guest.sound.channel[15u64].adpcm_val_loop = 0x7FFFi32
+    sys.guest.sound.channel[15u64].adpcm_index = 89i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": ADPCMIndex = 89 is out of range (0 to 88)")
+    sys.guest.sound.channel[15u64].adpcm_index = 88i32
+    sys.guest.sound.channel[15u64].adpcm_index_loop = -1i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": ADPCMIndexLoop = -1 is out of range (0 to 88)")
+    sys.guest.sound.channel[15u64].adpcm_index_loop = 0i32
+    sys.guest.sound.channel[15u64].fifo_read_pos = 32u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": FIFOReadPos = 32 is out of range (limit 31)")
+    sys.guest.sound.channel[15u64].fifo_read_pos = 31u32
+    sys.guest.sound.channel[15u64].fifo_write_pos = 8u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": FIFOWritePos = 8 is out of range (limit 7)")
+    sys.guest.sound.channel[15u64].fifo_write_pos = 7u32
+    for bad in [2u32, 0x83_FFFCu32] {
+        sys.guest.sound.channel[15u64].fifo_read_offset = bad
+        assert refusal(mut c9, mut c7, mut sys, mut ar).contains(": FIFOReadOffset = ")
+    }
+    sys.guest.sound.channel[15u64].fifo_read_offset = 0x83_FFF8u32
+
+    sys.guest.sound.capture[1u64].cnt = 0x10u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": SNDCAPxCNT = 0x10 has bits outside 0x8f")
+    sys.guest.sound.capture[1u64].cnt = 0x8Fu8
+    sys.guest.sound.capture[1u64].dst_addr = 0x0800_0000u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).contains(": DstAddr = ")
+    sys.guest.sound.capture[1u64].dst_addr = 0x07FF_FFFCu32
+    sys.guest.sound.capture[1u64].length = 0x4_0000u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": Length = 0x40000 is not a multiple of 4 up to 0x3fffc")
+    sys.guest.sound.capture[1u64].length = 0x3_FFFCu32
+    sys.guest.sound.capture[1u64].timer = 0x1_01FFu32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": Timer = 66047 is out of range (limit 66046)")
+    sys.guest.sound.capture[1u64].timer = 0x1_01FEu32
+    sys.guest.sound.capture[1u64].fifo_read_pos = 256u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": FIFOReadPos = 256 is out of range (limit 255)")
+    sys.guest.sound.capture[1u64].fifo_read_pos = 255u32
+    sys.guest.sound.capture[1u64].fifo_write_pos = 16u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": FIFOWritePos = 16 is out of range (limit 15)")
+    sys.guest.sound.capture[1u64].fifo_write_pos = 15u32
+    sys.guest.sound.capture[1u64].fifo_write_offset = 0x3_FFFCu32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": FIFOWriteOffset = 0x3fffc is not a multiple of 4 up to 0x3fff8")
+    sys.guest.sound.capture[1u64].fifo_write_offset = 0x3_FFF8u32
     assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
 }
 
@@ -356,6 +446,7 @@ fn refusals_entry(mut ar: Arena) -> u32 {
     let c9: Cpu = Cpu {}
     let c7: Cpu = Cpu { num: ARM7 }
     assert_range_refusals(mut c9, mut c7, mut sys, mut ar)
+    assert_sound_refusals(mut c9, mut c7, mut sys, mut ar)
     assert_polygon_refusals(mut c9, mut c7, mut sys, mut ar)
     let good: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
     set_marks(mut c9, mut c7, mut sys, mut ar)

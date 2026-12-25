@@ -80,7 +80,7 @@ fn memctl_write7(mut sys: Sys, mut ar: Arena, width: u32, reg: u32, val: u32) {
         0x304u32 => if width != 8u32 {
             let change: u32 = sys.guest.powcnt2 ^ val
             sys.guest.powcnt2 = val & 3u32
-            spu_power(mut sys, mut ar, val & 1u32)
+            spu_power(mut sys, val & 1u32)
             wifi_power(mut sys, mut ar, val & 2u32)
             if (change & 2u32) != 0u32 { update_wifi_timings(mut sys, mut ar) }
         },

@@ -23,9 +23,11 @@ fn walk_events(mut c: Codec, mut e: Events) {
         c.time("event time", mut e.list[i].time)
         // no device has more than three handlers
         c.u32_max("FuncID", mut e.list[i].func, 2u32)
-        // the LCD keeps its parameter as a line, the sound unit as ticks to mix
+        // the LCD keeps its parameter as a line
         let id: u32 = i.to_u32()
-        if id == EVENT_LCD || id == EVENT_SPU || id == EVENT_DISPLAY_FIFO {
+        if id == EVENT_SPU {
+            walk_mix_ticks(mut c, mut e.list[i].param)
+        } else if id == EVENT_LCD || id == EVENT_DISPLAY_FIFO {
             c.u32_max("event parameter", mut e.list[i].param, 0xFFFFu32)
         } else {
             c.u32(mut e.list[i].param)
