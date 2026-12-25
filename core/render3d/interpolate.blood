@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D_Soft.h, Interpolator). Copyright 2016-2026 melonDS team.
+
+/// The DS does not divide per attribute. It computes one perspective-correct factor
+/// between 0 and 1 (9 bits along a polygon edge, 8 along a span) and interpolates each
+/// attribute linearly with it. When both W are equal and their low bits are clear it
+/// interpolates directly. All the wrapping and the unsigned shifts are the reference's.
+namespace render3d;
+
+/// `den == 0` gives 0.
+@inline
+fn perspective_factor(num: u32, den: u32) -> u32 {
+    if den == 0 { 0u32 } else { num / den }
+}
+
+/// Along an edge, by scanline: melonDS `Interpolator<1>`.
+@derive(Copy)
+struct EdgeInterp {
+    x0: i32 = 0,
+    xdiff: i32 = 0,
+    /// Lines from `x0` to the current one.
+    x: i32 = 0,
+    linear: bool = true,
+    wbuffer: bool = false,
+    xrecip_z: i32 = 0,
+    w0n: i32 = 0,
+    w0d: i32 = 0,
+    w1d: i32 = 0,
+    factor: u32 = 0,
+}
+
+@overflow(wrap)
+fn EdgeInterp.new(x0: i32, x1: i32, w0: i32, w1: i32, wbuffer: bool) -> EdgeInterp {
+    let xdiff: i32 = x1 - x0
+    EdgeInterp {
+        x0,
+        xdiff,
+        wbuffer,
+        xrecip_z: if xdiff != 0 { (1i32 << 22) / xdiff } else { 0i32 },
+        linear: w0 == w1 && (w0 & 0x7E) == 0 && (w1 & 0x7E) == 0,
+        w0n: w0 >> 1,
+        w0d: (w0 + ((w0 & ~w1) & 1)) >> 1,
+        w1d: w1 >> 1,
+    }
+}
+
+@overflow(wrap)
+fn EdgeInterp.set_x(mut it: EdgeInterp, at: i32) {
+    let x: i32 = at - it.x0
+    it.x = x
+    if it.xdiff != 0 && (!it.linear || it.wbuffer) {
+        let num: u32 = ((x * it.w0n) << 9).to_u32()
+        let den: u32 = (x * it.w0d + (it.xdiff - x) * it.w1d).to_u32()
+        it.factor = perspective_factor(num, den)
+    }
+}
+
+@overflow(wrap)
+fn EdgeInterp.value(it: EdgeInterp, y0: i32, y1: i32) -> i32 {
+    if it.xdiff == 0 || y0 == y1 { return y0 }
+    if !it.linear {
+        if y0 < y1 {
+            return (y0.to_u32() + (((y1 - y0).to_u32() * it.factor) >> 9)).to_i32()
+        }
+        return (y1.to_u32() + (((y0 - y1).to_u32() * (512u32 - it.factor)) >> 9)).to_i32()
+    }
+    if y0 < y1 {
+        (y0.to_i64() + (y1 - y0).to_i64() * it.x.to_i64() / it.xdiff.to_i64()).to_i32()
+    } else {
+        (y1.to_i64() + (y0 - y1).to_i64() * (it.xdiff - it.x).to_i64() / it.xdiff.to_i64()).to_i32()
+    }
+}
+
+@overflow(wrap)
+fn EdgeInterp.depth(it: EdgeInterp, z0: i32, z1: i32) -> i32 {
+    if it.xdiff == 0 || z0 == z1 { return z0 }
+    if it.wbuffer {
+        if z0 < z1 {
+            return (z0.to_i64() + (((z1 - z0).to_i64() * it.factor.to_i64()) >> 9)).to_i32()
+        }
+        return (z1.to_i64() + (((z0 - z1).to_i64() * (512u32 - it.factor).to_i64()) >> 9)).to_i32()
+    }
+    let base: i32 = if z0 < z1 { z0 } else { z1 }
+    let disp: i32 = if z0 < z1 { z1 - z0 } else { z0 - z1 }
+    let n: i32 = if z0 < z1 { it.x } else { it.xdiff - it.x }
+    let shift: i32 = 0i32
+    while disp > 0x3FF {
+        disp >>= 1
+        shift += 1
+    }
+    base + (((disp.to_i64() * n.to_i64() * it.xrecip_z.to_i64()) >> 22).to_i32() << shift)
+}
+
+/// Across a span, by pixel: melonDS `Interpolator<0>`. A span is at least one pixel
+/// wide, so `xdiff` is never 0.
+@derive(Copy)
+struct SpanInterp {
+    x0: i32,
+    xdiff: i32,
+    linear: bool,
+    wbuffer: bool,
+    xrecip_z: i32,
+    /// floor(2^36 / xdiff) + 1. `n * x * reciprocal >> 36` is `n * x / xdiff` for every
+    /// `x <= xdiff <= 512` and `n < 2^17`, so direct interpolation needs no division.
+    /// Vertex x in 0-511 and 16-bit values keep both within that.
+    reciprocal: u64,
+    w0: i32,
+    w1: i32,
+}
+
+/// One value along a span, counted up from its smaller end.
+@derive(Copy)
+struct Gradient {
+    base: i32,
+    delta: u64,
+    /// Which weight of a `Weights` belongs to it: 0 if the value grows with x.
+    side: u64,
+}
+
+const NO_WRAP: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Where a pixel lies between the two ends of its span, as each end sees it. A value
+/// moves `delta * of[side]`, masked to the width the reference computes in, then shifted.
+@derive(Copy)
+struct Weights {
+    of: [u64; 2],
+    mask: u64,
+    shift: u64,
+}
+
+@overflow(wrap)
+fn SpanInterp.new(x0: i32, x1: i32, w0: i32, w1: i32, wbuffer: bool) -> SpanInterp {
+    let xdiff: i32 = x1 - x0
+    SpanInterp {
+        x0,
+        xdiff,
+        wbuffer,
+        xrecip_z: (1i32 << 22) / xdiff,
+        reciprocal: (1u64 << 36) / xdiff.to_u64() + 1,
+        linear: w0 == w1 && (w0 & 0x7F) == 0 && (w1 & 0x7F) == 0,
+        w0,
+        w1,
+    }
+}
+
+/// The perspective factor at pixel `x`, counted from `x0`.
+@overflow(wrap)
+@inline
+fn SpanInterp.factor(it: SpanInterp, x: i32) -> u32 {
+    let num: u32 = ((x * it.w0) << 8).to_u32()
+    let den: u32 = (x * it.w0 + (it.xdiff - x) * it.w1).to_u32()
+    perspective_factor(num, den)
+}
+
+@overflow(wrap)
+fn Gradient.of(y0: i32, y1: i32) -> Gradient {
+    if y0 < y1 {
+        Gradient { base: y0, delta: (y1 - y0).to_u32().to_u64(), side: 0 }
+    } else {
+        Gradient { base: y1, delta: (y0 - y1).to_u32().to_u64(), side: 1 }
+    }
+}
+
+/// Depth along the span: by the perspective factor with a W-buffer, by x without.
+@overflow(wrap)
+fn SpanInterp.depth_gradient(it: SpanInterp, z0: i32, z1: i32) -> Gradient {
+    let g: Gradient = Gradient.of(z0, z1)
+    if !it.wbuffer { g.delta = (g.delta >> 9) * it.xrecip_z.to_u64() }
+    g
+}
+
+@overflow(wrap)
+@inline
+fn Gradient.at(g: Gradient, w: Weights) -> i32 {
+    if g.delta == 0 { return g.base }
+    (g.base.to_u64() + (((g.delta * w.of[g.side & 1]) & w.mask) >> w.shift)).to_i32()
+}
+
+/// The weights for colours and texture coordinates: by x when both W allow it, else by
+/// the perspective factor, whose products wrap at 32 bits.
+@overflow(wrap)
+@inline
+fn SpanInterp.weights(it: SpanInterp, x: i32, factor: u32) -> Weights {
+    if it.linear {
+        Weights {
+            of: [x.to_u64() * it.reciprocal, (it.xdiff - x).to_u64() * it.reciprocal],
+            mask: NO_WRAP,
+            shift: 36,
+        }
+    } else {
+        Weights { of: [factor.to_u64(), (256u32 - factor).to_u64()], mask: 0xFFFF_FFFF, shift: 8 }
+    }
+}
+
+/// The weights for depth.
+@overflow(wrap)
+@inline
+fn SpanInterp.depth_weights(it: SpanInterp, x: i32, factor: u32) -> Weights {
+    if it.wbuffer {
+        Weights { of: [factor.to_u64(), (256u32 - factor).to_u64()], mask: NO_WRAP, shift: 8 }
+    } else {
+        Weights { of: [x.to_u64(), (it.xdiff - x).to_u64()], mask: NO_WRAP, shift: 13 }
+    }
+}

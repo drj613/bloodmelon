@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D_Soft.cpp: DepthTest_*, PlotTranslucentPixel,
+// RenderShadowMaskScanline, RenderPolygonScanline). Copyright 2016-2026 melonDS team.
+
+/// One polygon on one scanline.
+namespace render3d;
+
+const DISP_ANTIALIAS: u32 = 0x10
+const DISP_EDGE_FILL: u32 = 0x30     // antialiasing or edge marking
+
+const ATTR_EDGES: u32 = 0xF
+const EDGE_LEFT: u32 = 0x1
+const EDGE_RIGHT: u32 = 0x2
+const EDGE_TOP: u32 = 0x4
+const EDGE_BOTTOM: u32 = 0x8
+const ATTR_BACK_FACING: u32 = 0x10
+const ATTR_FOG: u32 = 0x8000
+const ATTR_TRANSLUCENT: u32 = 0x40_0000
+const ATTR_TRANSLUCENT_ID: u32 = 0x7F_0000     // with the translucent bit
+const ATTR_OPAQUE_ID: u32 = 0x3F00_0000
+
+const POLY_UPDATE_DEPTH: u32 = 0x800     // translucent pixels write depth
+const POLY_DEPTH_EQUAL: u32 = 0x4000
+
+@derive(Copy)
+enum DepthFunc { Less, LessFrontFacing, EqualZ, EqualW }
+
+fn DepthFunc.of(polygon: Polygon) -> DepthFunc {
+    if (polygon.attr & POLY_DEPTH_EQUAL) != 0 {
+        if polygon.w_buffer { .EqualW } else { .EqualZ }
+    } else if polygon.facing_view {
+        .LessFrontFacing
+    } else {
+        .Less
+    }
+}
+
+@overflow(wrap)
+@inline
+fn DepthFunc.passes(f: DepthFunc, destination: u32, z: i32, destination_attr: u32) -> bool {
+    let old: i32 = destination.to_i32()
+    match f {
+        .Less => z < old,
+        // a front face wins ties against an opaque back face
+        .LessFrontFacing =>
+            if (destination_attr & (ATTR_TRANSLUCENT | ATTR_BACK_FACING)) == ATTR_BACK_FACING {
+                z <= old
+            } else {
+                z < old
+            },
+        .EqualZ => (old - z + 0x200).to_u32() <= 0x400,
+        .EqualW => (old - z + 0xFF).to_u32() <= 0x1FE,
+    }
+}
+
+/// The shadow stencil, one row for even and one for odd lines. It lives on from one
+/// frame to the next.
+struct Shadows {
+    stencil: [u8; 512] = [0u8; 512],
+    prev_is_mask: bool = false,
+}
+
+/// The shape of a polygon on one line. `start` is the left end after swapping, so with
+/// `swapped` the right edge of the polygon is on the left.
+@derive(Copy)
+struct LineShape {
+    x_start: i32,
+    x_end: i32,
+    w_start: i32,
+    w_end: i32,
+    z_start: i32,
+    z_end: i32,
+    swapped: bool,
+    start: EdgeParams,
+    end: EdgeParams,
+    fill_start: bool,
+    fill_end: bool,
+}
+
+/// Moves on to the next edge where one ends, then finds the line's ends and which of
+/// them are drawn.
+@overflow(wrap)
+fn line_shape(mut walk: Walk, polygon: Polygon, vertices: [Vertex; 12288], y: i32,
+              fill_all: bool) -> LineShape {
+    if polygon.y_top != polygon.y_bottom {
+        if y >= vertices[polygon.vertices[walk.next_l.to_u64()].to_u64()].final_position[1]
+           && walk.cur_l != polygon.v_bottom {
+            walk.setup_left(polygon, vertices, y)
+        }
+        if y >= vertices[polygon.vertices[walk.next_r.to_u64()].to_u64()].final_position[1]
+           && walk.cur_r != polygon.v_bottom {
+            walk.setup_right(polygon, vertices, y)
+        }
+    }
+
+    let x_start: i32 = walk.xl
+    let x_end: i32 = walk.xr
+    let wl: i32 = walk.left.interp.value(polygon.final_w[walk.cur_l.to_u64()],
+                                         polygon.final_w[walk.next_l.to_u64()])
+    let wr: i32 = walk.right.interp.value(polygon.final_w[walk.cur_r.to_u64()],
+                                          polygon.final_w[walk.next_r.to_u64()])
+    let zl: i32 = walk.left.interp.depth(polygon.final_z[walk.cur_l.to_u64()],
+                                         polygon.final_z[walk.next_l.to_u64()])
+    let zr: i32 = walk.right.interp.depth(polygon.final_z[walk.cur_r.to_u64()],
+                                          polygon.final_z[walk.next_r.to_u64()])
+
+    // a vertical right edge is drawn one pixel to the left
+    if walk.right.increment == 0 && (walk.left.increment != 0 || x_start != x_end) && x_end != 0 {
+        x_end -= 1
+    }
+
+    let swapped: bool = x_start > x_end
+    // the edge next to a flat bottom: its x-major pixels on the last line are filled
+    let last_line: bool = y == polygon.y_bottom - 1
+    let next_x_differs: bool =
+        vertices[polygon.vertices[walk.next_l.to_u64()].to_u64()].final_position[0]
+        != vertices[polygon.vertices[walk.next_r.to_u64()].to_u64()].final_position[0]
+    let bottom_left: bool = last_line && walk.left.x_major && next_x_differs
+    let bottom_right: bool = last_line && walk.right.x_major && next_x_differs
+
+    if swapped {
+        let start: EdgeParams = walk.right.edge_params(true, true)
+        let end: EdgeParams = walk.left.edge_params(false, true)
+        let fill_start: bool =
+            fill_all || walk.right.negative || !walk.right.x_major || bottom_right
+        let fill_end: bool = fill_all
+            || (!walk.left.negative && walk.left.x_major)
+            || (!(walk.left.negative && walk.left.x_major) && walk.right.increment == 0)
+            || bottom_left
+        return LineShape {
+            x_start: x_end, x_end: x_start, w_start: wr, w_end: wl, z_start: zr, z_end: zl,
+            swapped, start, end, fill_start, fill_end,
+        }
+    }
+
+    let start: EdgeParams = walk.left.edge_params(false, false)
+    let end: EdgeParams = walk.right.edge_params(true, false)
+    let fill_start: bool = fill_all || walk.left.negative || !walk.left.x_major || bottom_left
+        || (walk.left.increment == walk.right.increment && x_start + start.length == x_end + 1)
+    let fill_end: bool = fill_all
+        || (!walk.right.negative && walk.right.x_major)
+        || walk.right.increment == 0
+        || bottom_right
+    LineShape {
+        x_start, x_end, w_start: wl, w_end: wr, z_start: zl, z_end: zr,
+        swapped, start, end, fill_start, fill_end,
+    }
+}
+
+@overflow(wrap)
+fn fills_every_edge(registers: RenderRegisters, alpha: u32, wireframe: bool) -> bool {
+    (registers.disp_cnt & DISP_EDGE_FILL) != 0
+        || (alpha < 31 && (registers.disp_cnt & DISP_ALPHA_BLEND) != 0)
+        || wireframe
+}
+
+/// What is drawn of one of the left edge, the inside and the right edge of a line.
+@derive(Copy)
+struct Segment {
+    from: i32,
+    to: i32,
+    part: SpanPart,
+    edge: u32,
+    coverage: i32,
+}
+
+/// Each part runs from where the one before it stopped up to its limit. A hollow line
+/// has no inside.
+@overflow(wrap)
+fn segments(line: LineShape, y_edge: u32, hollow: bool) -> [Segment; 3] {
+    let stop: i32 = line.x_end + 1
+    let clip: i32 = if stop < 256 { stop } else { 256i32 }
+    let first: i32 = if line.x_start < 0 { 0i32 } else { line.x_start }
+    let left_limit: i32 = line.x_start + line.start.length
+    let left: i32 = if left_limit < clip { left_limit } else { clip }
+    let inside_limit: i32 = line.x_end - line.end.length + 1
+    let inside: i32 = if inside_limit < clip { inside_limit } else { clip }
+
+    let middle: i32 = if line.fill_start && first > left { first } else { left }
+    let last: i32 = if middle < inside { inside } else { middle }
+    [
+        Segment {
+            from: first, to: if line.fill_start { left } else { first }, part: .Left,
+            edge: y_edge | EDGE_LEFT, coverage: line.start.coverage,
+        },
+        Segment {
+            from: middle, to: if hollow { middle } else { inside }, part: .Inside,
+            edge: y_edge, coverage: 0,
+        },
+        Segment {
+            from: last, to: if line.fill_end { clip } else { last }, part: .Right,
+            edge: y_edge | EDGE_RIGHT, coverage: line.end.coverage,
+        },
+    ]
+}
+
+/// What the pixels of one polygon line share.
+@derive(Copy)
+struct SpanContext {
+    interp: SpanInterp,
+    z: Gradient,
+    r: Gradient,
+    g: Gradient,
+    b: Gradient,
+    s: Gradient,
+    t: Gradient,
+    row: u64,
+    stencil_row: u64,
+    attr: u32,
+    depth_func: DepthFunc,
+    material: Material,
+    shadow: bool,
+    update_depth: bool,
+}
+
+@derive(Copy)
+enum SpanPart { Left, Inside, Right }
+
+/// Writes one translucent pixel over `at`. `z` of -1 keeps the old depth.
+@overflow(wrap)
+fn plot_translucent(mut pixels: Pixels, disp_cnt: u32, at: u64, color: u32, z: u32, attr: u32,
+                    shadow: bool) {
+    let old: u32 = pixels.attr[at]
+    let new: u32 = (attr & 0xE0F0) | ((attr >> 8) & 0xFF_0000) | ATTR_TRANSLUCENT
+        | (old & 0xFF00_1F0F)
+
+    // one translucent layer per polygon ID; shadows also skip the opaque pixels of their ID
+    if shadow && (old & ATTR_TRANSLUCENT) == 0 {
+        if (old & ATTR_OPAQUE_ID) == (attr & ATTR_OPAQUE_ID) { return }
+    } else {
+        if (old & ATTR_TRANSLUCENT_ID) == (new & ATTR_TRANSLUCENT_ID) { return }
+    }
+
+    if (old & ATTR_FOG) == 0 { new &= ~ATTR_FOG }
+
+    let blended: u32 = alpha_blend(disp_cnt, color, pixels.color[at], color >> 24)
+    if z != 0xFFFF_FFFF { pixels.depth[at] = z }
+    pixels.color[at] = blended
+    pixels.attr[at] = new
+}
+
+/// Draws the pixels of one line of a polygon.
+@overflow(wrap)
+fn draw_segments(mut pixels: Pixels, stencil: [u8; 512], registers: RenderRegisters,
+                 textures: TextureMemory, c: SpanContext, parts: [Segment; 3]) {
+    let antialias: bool = (registers.disp_cnt & DISP_ANTIALIAS) != 0
+
+    for i in 0u64..3 {
+        let segment: Segment = parts[i]
+        let coverage: i32 = segment.coverage
+        let edge: u32 = segment.edge
+        let x_major: bool = coverage < 0
+        let accumulator: i32 = 0i32
+        if x_major {
+            accumulator = (coverage >> 12) & 0x3FF
+            if accumulator == 0x3FF { accumulator = 0 }
+        }
+
+        for x in segment.from..segment.to {
+            let at: u64 = (c.row + x.to_u64()) & PIXEL_MASK
+            let old_attr: u32 = pixels.attr[at]
+
+            if c.shadow {
+                let mask: u8 = stencil[(c.stencil_row + x.to_u64()) & 511]
+                if mask == 0 { continue }
+                if (mask & 0x1) == 0 { at = (at + LAYER) & PIXEL_MASK }
+                // keeps shadows from drawing under antialiased edges
+                if (mask & 0x2) == 0 { old_attr &= ~ATTR_EDGES }
+            }
+
+            let offset: i32 = x - c.interp.x0
+            // only a W-buffer needs the factor before the depth test
+            let factor: u32 = if c.interp.wbuffer { c.interp.factor(offset) } else { 0u32 }
+            let z: i32 = c.z.at(c.interp.depth_weights(offset, factor))
+
+            // a pixel that fails against the top layer of an edge tries the one below
+            if !c.depth_func.passes(pixels.depth[at], z, old_attr) {
+                if (old_attr & ATTR_EDGES) == 0 || at >= LAYER { continue }
+                at = (at + LAYER) & PIXEL_MASK
+                old_attr = pixels.attr[at]
+                if !c.depth_func.passes(pixels.depth[at], z, old_attr) { continue }
+            }
+
+            if !c.interp.wbuffer && !c.interp.linear { factor = c.interp.factor(offset) }
+            let weights: Weights = c.interp.weights(offset, factor)
+            let vr: u32 = c.r.at(weights).to_u32()
+            let vg: u32 = c.g.at(weights).to_u32()
+            let vb: u32 = c.b.at(weights).to_u32()
+            let s: i32 = c.s.at(weights).to_i16().to_i32()
+            let t: i32 = c.t.at(weights).to_i16().to_i32()
+
+            let color: u32 = shade(registers, textures, c.material,
+                                   (vr >> 3) & 0xFF, (vg >> 3) & 0xFF, (vb >> 3) & 0xFF, s, t)
+            let alpha: u32 = color >> 24
+            if alpha <= registers.alpha_ref { continue }
+
+            if alpha == 31 {
+                let attr: u32 = c.attr | edge
+                if antialias {
+                    let cover: i32 = 0i32
+                    let push: bool = true
+                    match segment.part {
+                        .Left => {
+                            cover = coverage
+                            if x_major {
+                                cover = accumulator >> 5
+                                if cover > 31 { cover = 31 }
+                                accumulator += coverage & 0x3FF
+                            }
+                        }
+                        .Right => {
+                            cover = coverage
+                            if x_major {
+                                cover = 0x1F - (accumulator >> 5)
+                                if cover < 0 { cover = 0 }
+                                accumulator += coverage & 0x3FF
+                            }
+                        }
+                        // full coverage on the top and bottom lines, or they blend to black
+                        .Inside => {
+                            push = (attr & ATTR_EDGES) != 0
+                            cover = if push { 31i32 } else { 0i32 }
+                        }
+                    }
+                    attr |= cover.to_u32() << 8
+                    if push && at < LAYER {
+                        let below: u64 = (at + LAYER) & PIXEL_MASK
+                        pixels.color[below] = pixels.color[at]
+                        pixels.depth[below] = pixels.depth[at]
+                        pixels.attr[below] = pixels.attr[at]
+                    }
+                }
+                pixels.depth[at] = z.to_u32()
+                pixels.color[at] = color
+                pixels.attr[at] = attr
+            } else {
+                let depth: u32 = if c.update_depth { z.to_u32() } else { 0xFFFF_FFFFu32 }
+                plot_translucent(mut pixels, registers.disp_cnt, at, color, depth, c.attr, c.shadow)
+                // blend with the pixel underneath an edge too
+                if (old_attr & ATTR_EDGES) != 0 && at < LAYER {
+                    let below: u64 = (at + LAYER) & PIXEL_MASK
+                    plot_translucent(mut pixels, registers.disp_cnt, below, color, depth, c.attr,
+                                     c.shadow)
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn polygon_line(mut walk: Walk, mut pixels: Pixels, mut shadows: Shadows, polygon: Polygon,
+                vertices: [Vertex; 12288], registers: RenderRegisters,
+                textures: TextureMemory, y: i32) {
+    shadows.prev_is_mask = false
+    let material: Material = Material.of(registers, polygon)
+    let wireframe: bool = material.alpha == 0
+    let line: LineShape = line_shape(mut walk, polygon, vertices, y,
+                                     fills_every_edge(registers, material.alpha, wireframe))
+
+    // attributes along the two edges
+    let left_from: Vertex = vertices[polygon.vertices[walk.cur_l.to_u64()].to_u64()]
+    let left_to: Vertex = vertices[polygon.vertices[walk.next_l.to_u64()].to_u64()]
+    let right_from: Vertex = vertices[polygon.vertices[walk.cur_r.to_u64()].to_u64()]
+    let right_to: Vertex = vertices[polygon.vertices[walk.next_r.to_u64()].to_u64()]
+    let from0: Vertex = if line.swapped { right_from } else { left_from }
+    let to0: Vertex = if line.swapped { right_to } else { left_to }
+    let from1: Vertex = if line.swapped { left_from } else { right_from }
+    let to1: Vertex = if line.swapped { left_to } else { right_to }
+    let edge0: EdgeInterp = if line.swapped { walk.right.interp } else { walk.left.interp }
+    let edge1: EdgeInterp = if line.swapped { walk.left.interp } else { walk.right.interp }
+
+    let attr: u32 = (polygon.attr & (ATTR_OPAQUE_ID | ATTR_FOG))
+        | (if polygon.facing_view { 0u32 } else { ATTR_BACK_FACING })
+    let interp: SpanInterp =
+        SpanInterp.new(line.x_start, line.x_end + 1, line.w_start, line.w_end, polygon.w_buffer)
+    let c: SpanContext = SpanContext {
+        interp,
+        z: interp.depth_gradient(line.z_start, line.z_end),
+        r: Gradient.of(edge0.value(from0.final_color[0], to0.final_color[0]),
+                       edge1.value(from1.final_color[0], to1.final_color[0])),
+        g: Gradient.of(edge0.value(from0.final_color[1], to0.final_color[1]),
+                       edge1.value(from1.final_color[1], to1.final_color[1])),
+        b: Gradient.of(edge0.value(from0.final_color[2], to0.final_color[2]),
+                       edge1.value(from1.final_color[2], to1.final_color[2])),
+        s: Gradient.of(edge0.value(from0.tex_coords[0].to_i32(), to0.tex_coords[0].to_i32()),
+                       edge1.value(from1.tex_coords[0].to_i32(), to1.tex_coords[0].to_i32())),
+        t: Gradient.of(edge0.value(from0.tex_coords[1].to_i32(), to0.tex_coords[1].to_i32()),
+                       edge1.value(from1.tex_coords[1].to_i32(), to1.tex_coords[1].to_i32())),
+        row: FIRST_PIXEL + y.to_u64() * STRIDE,
+        stencil_row: 256 * (y.to_u64() & 1),
+        attr,
+        depth_func: DepthFunc.of(polygon),
+        material,
+        shadow: polygon.is_shadow,
+        update_depth: (polygon.attr & POLY_UPDATE_DEPTH) != 0,
+    }
+
+    let y_edge: u32 = if y == polygon.y_top { EDGE_TOP }
+        else if y == polygon.y_bottom - 1 { EDGE_BOTTOM } else { 0u32 }
+    // a wireframe polygon has no inside, except on its top and bottom lines
+    draw_segments(mut pixels, shadows.stencil, registers, textures, c,
+                  segments(line, y_edge, wireframe && y_edge == 0))
+
+    walk.xl = walk.left.step()
+    walk.xr = walk.right.step()
+}
+
+/// Sets the stencil bits of columns `from..to` where the mask is behind what is there.
+/// Bit 0 is for the top layer, bit 1 for the one below.
+@overflow(wrap)
+fn mask_span(mut shadows: Shadows, pixels: Pixels, interp: SpanInterp, func: DepthFunc,
+             depth: Gradient, row: u64, stencil_row: u64, from: i32, to: i32) {
+    for x in from..to {
+        let at: u64 = (row + x.to_u64()) & PIXEL_MASK
+        let offset: i32 = x - interp.x0
+        let factor: u32 = if interp.wbuffer { interp.factor(offset) } else { 0u32 }
+        let z: i32 = depth.at(interp.depth_weights(offset, factor))
+        let attr: u32 = pixels.attr[at]
+        let slot: u64 = (stencil_row + x.to_u64()) & 511
+
+        if !func.passes(pixels.depth[at], z, attr) { shadows.stencil[slot] = 1 }
+
+        if (attr & ATTR_EDGES) != 0 {
+            let below: u64 = (at + LAYER) & PIXEL_MASK
+            if !func.passes(pixels.depth[below], z, pixels.attr[below]) {
+                shadows.stencil[slot] |= 0x2
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn shadow_mask_line(mut walk: Walk, mut shadows: Shadows, pixels: Pixels, polygon: Polygon,
+                    vertices: [Vertex; 12288], registers: RenderRegisters, y: i32) {
+    let alpha: u32 = (polygon.attr >> 16) & 0x1F
+    let wireframe: bool = alpha == 0
+    let stencil_row: u64 = 256 * (y.to_u64() & 1)
+
+    // a run of consecutive mask polygons shares one stencil row
+    if !shadows.prev_is_mask {
+        for i in 0u64..256 { shadows.stencil[(stencil_row + i) & 511] = 0 }
+    }
+    shadows.prev_is_mask = true
+
+    let line: LineShape = line_shape(mut walk, polygon, vertices, y,
+                                     fills_every_edge(registers, alpha, wireframe))
+
+    // a mask that fails the alpha test does not even step its edges
+    if (if wireframe { 31u32 } else { alpha }) <= registers.alpha_ref { return }
+
+    let interp: SpanInterp =
+        SpanInterp.new(line.x_start, line.x_end + 1, line.w_start, line.w_end, polygon.w_buffer)
+    let func: DepthFunc = DepthFunc.of(polygon)
+    let row: u64 = FIRST_PIXEL + y.to_u64() * STRIDE
+    let depth: Gradient = interp.depth_gradient(line.z_start, line.z_end)
+    let hollow: bool = wireframe && y != polygon.y_top && y != polygon.y_bottom - 1
+    for segment in segments(line, 0, hollow) {
+        mask_span(mut shadows, pixels, interp, func, depth, row, stencil_row, segment.from,
+                  segment.to)
+    }
+
+    walk.xl = walk.left.step()
+    walk.xr = walk.right.step()
+}

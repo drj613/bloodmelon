@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D_Soft.cpp: ClearBuffers, CalculateFogDensity,
+// ScanlineFinalPass). Copyright 2016-2026 melonDS team.
+
+/// What happens to the buffers before the first polygon and after the last one of a
+/// line: the clear plane, then edge marking, fog and antialiasing.
+namespace render3d;
+
+const DISP_EDGE_MARK: u32 = 0x20
+const DISP_FOG_ALPHA_ONLY: u32 = 0x40
+const DISP_FOG: u32 = 0x80
+const DISP_CLEAR_BITMAP: u32 = 0x4000
+
+const BITMAP_COLOR: u32 = 0x40000     // offsets in texture VRAM
+const BITMAP_DEPTH: u32 = 0x60000
+
+/// A 15-bit colour widened to 6 bits a channel, alpha 0.
+@overflow(wrap)
+@inline
+fn widen_color(color: u32) -> u32 {
+    channel(color) | (channel(color >> 5) << 8) | (channel(color >> 10) << 16)
+}
+
+/// 15-bit clear depth to the 24-bit range.
+@overflow(wrap)
+@inline
+fn clear_depth(value: u32) -> u32 {
+    (value & 0x7FFF) * 0x200 + 0x1FF
+}
+
+@overflow(wrap)
+@inline
+fn set_pixel(mut pixels: Pixels, at: u64, color: u32, depth: u32, attr: u32) {
+    pixels.color[at & PIXEL_MASK] = color
+    pixels.depth[at & PIXEL_MASK] = depth
+    pixels.attr[at & PIXEL_MASK] = attr
+}
+
+/// Clears the top layer and its one-pixel border, which edge marking reads. The bottom
+/// layer keeps what earlier frames left.
+@overflow(wrap)
+fn clear(mut pixels: Pixels, registers: RenderRegisters, textures: TextureMemory) {
+    let depth: u32 = clear_depth(registers.clear_attr2)
+    let poly_id: u32 = registers.clear_attr1 & 0x3F00_0000
+
+    for x in 0u64..STRIDE {
+        set_pixel(mut pixels, x, 0, depth, poly_id)
+        set_pixel(mut pixels, 193 * STRIDE + x, 0, depth, poly_id)
+    }
+    for row in 1u64..193 {
+        set_pixel(mut pixels, row * STRIDE, 0, depth, poly_id)
+        set_pixel(mut pixels, row * STRIDE + 257, 0, depth, poly_id)
+    }
+
+    if (registers.disp_cnt & DISP_CLEAR_BITMAP) != 0 {
+        let x_offset: u32 = (registers.clear_attr2 >> 16) & 0xFF
+        let y_offset: u32 = (registers.clear_attr2 >> 24) & 0xFF
+        for y in 0u32..192 {
+            let source_row: u32 = ((y_offset + y) & 0xFF) << 9
+            for x in 0u32..256 {
+                let source: u32 = source_row + (((x_offset + x) & 0xFF) << 1)
+                let color: u32 = texture_halfword(textures, BITMAP_COLOR + source)
+                let z: u32 = texture_halfword(textures, BITMAP_DEPTH + source)
+                let alpha: u32 = if (color & 0x8000) != 0 { 0x1F00_0000u32 } else { 0u32 }
+                set_pixel(mut pixels, FIRST_PIXEL + y.to_u64() * STRIDE + x.to_u64(),
+                          widen_color(color) | alpha, clear_depth(z), poly_id | (z & 0x8000))
+            }
+        }
+        return
+    }
+
+    let color: u32 = widen_color(registers.clear_attr1)
+        | (((registers.clear_attr1 >> 16) & 0x1F) << 24)
+    let attr: u32 = poly_id | (registers.clear_attr1 & 0x8000)
+    for y in 0u64..192 {
+        let row: u64 = FIRST_PIXEL + y * STRIDE
+        for x in 0u64..256 { set_pixel(mut pixels, row + x, color, depth, attr) }
+    }
+}
+
+/// 0-128, from the 32-entry table with linear interpolation between entries.
+@overflow(wrap)
+fn fog_density(registers: RenderRegisters, depth: u32) -> u32 {
+    let index: u32 = 0u32
+    let fraction: u32 = 0u32
+    if depth >= registers.fog_offset {
+        // the shift can overflow and wrap fog onto larger depths
+        let z: u32 = ((depth - registers.fog_offset) >> 2) << registers.fog_shift
+        index = z >> 17
+        if index >= 32 {
+            index = 32
+        } else {
+            fraction = z & 0x1FFFF
+        }
+    }
+    // entry 32 and 33 repeat the last one
+    let low: u32 = registers.fog_density[index.to_u64()].to_u32()
+    let high: u32 = registers.fog_density[index.to_u64() + 1].to_u32()
+    let density: u32 = (low * (0x20000 - fraction) + high * fraction) >> 17
+    if density >= 127 { 128u32 } else { density }
+}
+
+@overflow(wrap)
+fn fog_pixel(mut pixels: Pixels, registers: RenderRegisters, at: u64, fog: u32, color_too: bool) {
+    let density: u32 = fog_density(registers, pixels.depth[at & PIXEL_MASK])
+    let source: u32 = pixels.color[at & PIXEL_MASK]
+    let keep: u32 = 128 - density
+
+    let r: u32 = source & 0x3F
+    let g: u32 = (source >> 8) & 0x3F
+    let b: u32 = (source >> 16) & 0x3F
+    if color_too {
+        r = ((fog & 0x3F) * density + r * keep) >> 7
+        g = (((fog >> 8) & 0x3F) * density + g * keep) >> 7
+        b = (((fog >> 16) & 0x3F) * density + b * keep) >> 7
+    }
+    let a: u32 = ((fog >> 24) * density + ((source >> 24) & 0x1F) * keep) >> 7
+    pixels.color[at & PIXEL_MASK] = r | (g << 8) | (b << 16) | (a << 24)
+}
+
+/// Marks pixels of an edge whose neighbour has another polygon ID and lies behind.
+@overflow(wrap)
+fn mark_edges(mut pixels: Pixels, registers: RenderRegisters, row: u64) {
+    for x in 0u64..256 {
+        let at: u64 = (row + x) & PIXEL_MASK
+        let attr: u32 = pixels.attr[at]
+        if (attr & 0xF) == 0 { continue }
+
+        let poly_id: u32 = attr >> 24
+        let z: u32 = pixels.depth[at]
+        let left: u64 = (at - 1) & PIXEL_MASK
+        let right: u64 = (at + 1) & PIXEL_MASK
+        let above: u64 = (at - STRIDE) & PIXEL_MASK
+        let below: u64 = (at + STRIDE) & PIXEL_MASK
+        if (poly_id != (pixels.attr[left] >> 24) && z < pixels.depth[left])
+           || (poly_id != (pixels.attr[right] >> 24) && z < pixels.depth[right])
+           || (poly_id != (pixels.attr[above] >> 24) && z < pixels.depth[above])
+           || (poly_id != (pixels.attr[below] >> 24) && z < pixels.depth[below]) {
+            let edge: u32 = registers.edge_table[(poly_id >> 3).to_u64() & 7].to_u32()
+            pixels.color[at] = widen_color(edge) | (pixels.color[at] & 0xFF00_0000)
+            // half coverage, so antialiasing softens the mark
+            pixels.attr[at] = (attr & 0xFFFF_E0FF) | 0x1000
+        }
+    }
+}
+
+/// Fog on the top pixel of each column and, under an edge, on the pixel below.
+@overflow(wrap)
+fn apply_fog(mut pixels: Pixels, registers: RenderRegisters, row: u64) {
+    let color_too: bool = (registers.disp_cnt & DISP_FOG_ALPHA_ONLY) == 0
+    let fog: u32 = widen_color(registers.fog_color)
+        | (((registers.fog_color >> 16) & 0x1F) << 24)
+
+    for x in 0u64..256 {
+        let at: u64 = (row + x) & PIXEL_MASK
+        let attr: u32 = pixels.attr[at]
+        if (attr & 0x8000) != 0 { fog_pixel(mut pixels, registers, at, fog, color_too) }
+
+        if (attr & 0xF) == 0 { continue }
+        let below: u64 = (at + LAYER) & PIXEL_MASK
+        if (pixels.attr[below] & 0x8000) != 0 {
+            fog_pixel(mut pixels, registers, below, fog, color_too)
+        }
+    }
+}
+
+/// Blends each edge pixel with the one underneath by its coverage. Few pixels are edges
+/// that need it, so they are found eight at a time.
+@overflow(wrap)
+fn antialias(mut pixels: Pixels, row: u64) {
+    let edges: simd<u32, 8> = std.simd.u32x8.splat(0xF)
+    let coverages: simd<u32, 8> = std.simd.u32x8.splat(0x1F00)
+    let none: simd<u32, 8> = std.simd.u32x8.splat(0)
+    for first in 0u64..32 {
+        let attrs: simd<u32, 8> =
+            std.simd.u32x8.load_slice(pixels.attr, (row + first * 8) & PIXEL_MASK)
+        let partial: u32 =
+            (((attrs & edges) != none) & ((attrs & coverages) != coverages)).bitmask()
+        while partial != 0 {
+            let x: u64 = first * 8 + partial.trailing_zeros().to_u64()
+            partial &= partial - 1
+            blend_edge(mut pixels, (row + x) & PIXEL_MASK)
+        }
+    }
+}
+
+@overflow(wrap)
+@inline
+fn blend_edge(mut pixels: Pixels, at: u64) {
+    let coverage: u32 = (pixels.attr[at] >> 8) & 0x1F
+    let bottom: u32 = pixels.color[(at + LAYER) & PIXEL_MASK]
+    if coverage == 0 {
+        pixels.color[at] = bottom
+        return
+    }
+
+    let top: u32 = pixels.color[at]
+    let weight: u32 = coverage + 1
+    let rest: u32 = 32 - weight
+    let r: u32 = top & 0x3F
+    let g: u32 = (top >> 8) & 0x3F
+    let b: u32 = (top >> 16) & 0x3F
+    let bottom_alpha: u32 = (bottom >> 24) & 0x1F
+    // a fully transparent pixel underneath lends no colour
+    if bottom_alpha > 0 {
+        r = (r * weight + (bottom & 0x3F) * rest) >> 5
+        g = (g * weight + ((bottom >> 8) & 0x3F) * rest) >> 5
+        b = (b * weight + ((bottom >> 16) & 0x3F) * rest) >> 5
+    }
+    let a: u32 = (((top >> 24) & 0x1F) * weight + bottom_alpha * rest) >> 5
+    pixels.color[at] = r | (g << 8) | (b << 16) | (a << 24)
+}
+
+/// Finishes line `y`. The lines above and below must be drawn.
+@overflow(wrap)
+fn final_pass(mut pixels: Pixels, registers: RenderRegisters, y: i32) {
+    let row: u64 = FIRST_PIXEL + y.to_u64() * STRIDE
+    if (registers.disp_cnt & DISP_EDGE_MARK) != 0 { mark_edges(mut pixels, registers, row) }
+    if (registers.disp_cnt & DISP_FOG) != 0 { apply_fog(mut pixels, registers, row) }
+    if (registers.disp_cnt & DISP_ANTIALIAS) != 0 { antialias(mut pixels, row) }
+}

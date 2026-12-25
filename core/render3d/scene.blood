@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D.h). Copyright 2016-2026 melonDS team.
+
+/// What the rasteriser reads: vertex and polygon RAM, the render registers latched at
+/// VBlank, and the flat copies of texture and texture-palette VRAM. Names follow melonDS.
+namespace render3d;
+
+// lengths of the arrays below that code masks an index to
+pub const POLYGON_RAM: u64 = 4096          // two banks of 2048
+pub const RENDER_LIST: u64 = 2048
+
+/// One entry of vertex RAM. The rasteriser reads `final_position`, `final_color` and
+/// `tex_coords`; the rest belongs to the geometry engine and the savestate.
+@derive(Copy)
+pub struct Vertex {
+    pub position: [i32; 4] = [0i32; 4],
+    pub color: [i32; 3] = [0i32; 3],
+    pub tex_coords: [i16; 2] = [0i16; 2],
+    pub clipped: bool = false,
+    /// Screen pixel: x 0-511, y 0-255.
+    pub final_position: [i32; 2] = [0i32; 2],
+    /// 9 bits a channel.
+    pub final_color: [i32; 3] = [0i32; 3],
+    pub hires_position: [i32; 2] = [0i32; 2],
+}
+
+/// One entry of polygon RAM.
+@derive(Copy)
+pub struct Polygon {
+    /// Indices into vertex RAM. Strips share vertices.
+    pub vertices: [u16; 10] = [0u16; 10],
+    pub num_vertices: u32 = 0,
+    pub final_z: [i32; 10] = [0i32; 10],
+    pub final_w: [i32; 10] = [0i32; 10],
+    pub w_buffer: bool = false,
+    pub attr: u32 = 0,
+    pub tex_param: u32 = 0,
+    pub tex_palette: u32 = 0,
+    pub degenerate: bool = false,
+    pub facing_view: bool = false,
+    pub translucent: bool = false,
+    pub is_shadow_mask: bool = false,
+    pub is_shadow: bool = false,
+    /// melonDS `Type`: 0 polygon, 1 line.
+    pub kind: u32 = 0,
+    /// Positions in `vertices` of the topmost and bottommost vertex.
+    pub v_top: u32 = 0,
+    pub v_bottom: u32 = 0,
+    pub y_top: i32 = 0,
+    pub y_bottom: i32 = 0,
+    pub x_top: i32 = 0,
+    pub x_bottom: i32 = 0,
+    pub sort_key: u32 = 0,
+}
+
+pub struct PolygonRam {
+    /// Two banks of 6144.
+    pub vertices: [Vertex; 12288] = [Vertex {}; 12288],
+    pub polygons: [Polygon; 4096] = [Polygon {}; 4096],
+    /// Polygon RAM indices in drawing order. `render_count` of them are valid.
+    pub render_list: [u16; 2048] = [0u16; 2048],
+    pub render_count: u32 = 0,
+}
+
+/// The `Render*` registers of melonDS: latched at VBlank and constant for one frame.
+@derive(Copy)
+pub struct RenderRegisters {
+    pub disp_cnt: u32 = 0,
+    /// 0 unless `DISP3DCNT` enables the alpha test.
+    pub alpha_ref: u32 = 0,
+    pub toon_table: [u16; 32] = [0u16; 32],
+    pub edge_table: [u16; 8] = [0u16; 8],
+    pub fog_color: u32 = 0,
+    /// The register value times 0x200.
+    pub fog_offset: u32 = 0,
+    pub fog_shift: u32 = 0,
+    /// The 32 densities with the first and last repeated.
+    pub fog_density: [u8; 34] = [0u8; 34],
+    pub clear_attr1: u32 = 0,
+    pub clear_attr2: u32 = 0,
+}
+
+/// Texture and texture-palette VRAM as the rasteriser sees it: the copies taken at
+/// VCount 215.
+pub struct TextureMemory {
+    pub texels: [u8; 524288] = [0u8; 524288],
+    pub palettes: [u8; 131072] = [0u8; 131072],
+}

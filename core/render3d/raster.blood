@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D_Soft.cpp: RenderScanline, RenderPolygons, GetLine).
+// Copyright 2016-2026 melonDS team.
+
+/// One frame, drawn a range of lines at a time into buffers the caller keeps.
+///
+/// Call `start`, then `draw_lines` with a rising `end` up to 192, and read each line once
+/// it is finished. The registers, polygon RAM and texture memory must stay the same
+/// between `start` and the last line. Keep the same `Raster` from frame to frame: the
+/// lower pixel layer and the shadow stencil carry over, as on the hardware.
+namespace render3d;
+
+/// Pixels in a row of a buffer: the screen and a border pixel on each side.
+pub const STRIDE: u64 = 258
+/// Where screen pixel 0,0 is.
+pub const FIRST_PIXEL: u64 = 259
+/// From a pixel to the one underneath it. Antialiasing blends the two.
+pub const LAYER: u64 = 50052
+const PIXEL_MASK: u64 = 131071
+
+/// Colour, depth and attribute buffers, both layers. Screen pixel `x`, `y` is at
+/// `FIRST_PIXEL + y * STRIDE + x`. A colour is r, g and b (6 bits) in bytes 0 to 2 and
+/// alpha (5 bits) in byte 3.
+pub struct Pixels {
+    pub color: [u32; 131072] = [0u32; 131072],
+    pub depth: [u32; 131072] = [0u32; 131072],
+    pub attr: [u32; 131072] = [0u32; 131072],
+}
+
+pub struct Raster {
+    pub pixels: Pixels = Pixels {},
+    shadows: Shadows = Shadows {},
+    walks: [Walk; 2048] = [Walk {}; 2048],
+    walk_count: u64 = 0,
+    /// Lines rasterised, and lines that also had their final pass.
+    drawn: i32 = 0,
+    finished: i32 = 0,
+}
+
+/// Clears the buffers and places the edges of every polygon.
+@overflow(wrap)
+pub fn Raster.start(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
+                    textures: TextureMemory) {
+    clear(mut r.pixels, registers, textures)
+
+    let count: u64 = 0u64
+    for i in 0u64..ram.render_count.to_u64() {
+        let index: u64 = ram.render_list[i & (RENDER_LIST - 1)].to_u64() & (POLYGON_RAM - 1)
+        if ram.polygons[index].degenerate { continue }
+        r.walks[count & (RENDER_LIST - 1)].setup(index, ram.polygons[index], ram.vertices)
+        count += 1
+    }
+    r.walk_count = count
+    r.drawn = 0
+    r.finished = 0
+}
+
+@overflow(wrap)
+fn Raster.draw_scanline(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
+                        textures: TextureMemory, y: i32) {
+    for i in 0u64..r.walk_count {
+        let slot: u64 = i & (RENDER_LIST - 1)
+        if y < r.walks[slot].top || y >= r.walks[slot].end { continue }
+        let index: u64 = r.walks[slot].polygon & (POLYGON_RAM - 1)
+
+        if ram.polygons[index].is_shadow_mask {
+            shadow_mask_line(mut r.walks[slot], mut r.shadows, r.pixels, ram.polygons[index],
+                             ram.vertices, registers, y)
+        } else {
+            polygon_line(mut r.walks[slot], mut r.pixels, mut r.shadows, ram.polygons[index],
+                         ram.vertices, registers, textures, y)
+        }
+    }
+}
+
+/// Finishes the lines up to `end` (at most 192). A line's final pass looks at the line
+/// below, so rasterising runs one line ahead.
+@overflow(wrap)
+pub fn Raster.draw_lines(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
+                         textures: TextureMemory, end: i32) {
+    while r.finished < end {
+        while r.drawn < 192 && r.drawn <= r.finished + 1 {
+            r.draw_scanline(registers, ram, textures, r.drawn)
+            r.drawn += 1
+        }
+        final_pass(mut r.pixels, registers, r.finished)
+        r.finished += 1
+    }
+}
+
+/// For a frame whose picture nobody wants, instead of `start` and `draw_lines`. Only the
+/// shadow stencil reaches the next picture: a frame with a shadow mask is rasterised,
+/// any other just ends the run of mask polygons.
+///
+/// The lower pixel layer is not brought up to date. It can reach a later picture only
+/// through a stencil built without antialiasing and read with it on.
+@overflow(wrap)
+pub fn Raster.skip(mut r: Raster, registers: RenderRegisters, ram: PolygonRam,
+                   textures: TextureMemory) {
+    let polygons_drawn: bool = false
+    let mask_drawn: bool = false
+    for i in 0u64..ram.render_count.to_u64() {
+        let index: u64 = ram.render_list[i & (RENDER_LIST - 1)].to_u64() & (POLYGON_RAM - 1)
+        if ram.polygons[index].degenerate || ram.polygons[index].y_top >= 192 { continue }
+        polygons_drawn = true
+        if ram.polygons[index].is_shadow_mask { mask_drawn = true }
+    }
+
+    if mask_drawn {
+        r.start(registers, ram, textures)
+        for y in 0i32..192 { r.draw_scanline(registers, ram, textures, y) }
+    } else if polygons_drawn {
+        r.shadows.prev_is_mask = false
+    }
+}
+
+/// Copies finished line `y` as the 2D engine reads it, scrolled right to left by the
+/// 9-bit `x_pos`. Columns scrolled in from outside the picture are 0.
+@overflow(wrap)
+pub fn Raster.line(r: Raster, y: i32, x_pos: u32, mut out: [u32; 256]) {
+    let row: u64 = FIRST_PIXEL + y.to_u64() * STRIDE
+    let scroll: u64 = x_pos.to_u64() & 0x1FF
+    for x in 0u64..256 {
+        // columns 256-511 are blank, and the picture comes round again after them
+        let column: u64 = (x + scroll) & 0x1FF
+        out[x] = if column < 256 { r.pixels.color[(row + column) & PIXEL_MASK] } else { 0u32 }
+    }
+}

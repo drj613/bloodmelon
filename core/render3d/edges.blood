@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D_Soft.h, Slope; GPU3D_Soft.cpp, SetupPolygon*).
+// Copyright 2016-2026 melonDS team.
+
+/// Walking the left and right edges of a polygon down the screen.
+namespace render3d;
+
+/// An edge's x as a fixed-point accumulator with 18 fraction bits.
+@derive(Copy)
+struct Slope {
+    interp: EdgeInterp = EdgeInterp {},
+    increment: i32 = 0,
+    negative: bool = false,
+    x_major: bool = false,
+    x0: i32 = 0,
+    xmin: i32 = 0,
+    xmax: i32 = 0,
+    xlen: i32 = 1,
+    ylen: i32 = 0,
+    dx: i32 = 0,
+    y: i32 = 0,
+    coverage_step: i32 = 0,
+}
+
+/// Pixels of one edge on the current line, and its antialiasing coverage: a value
+/// 0-31, or for X-major edges bit 31, a 10-bit start at bit 12 and a 10-bit step.
+@derive(Copy)
+struct EdgeParams {
+    length: i32,
+    coverage: i32,
+}
+
+/// Where one polygon's two edges are.
+@derive(Copy)
+struct Walk {
+    polygon: u64 = 0,
+    /// The lines the polygon covers, `top..end`. A flat polygon still gets one.
+    top: i32 = 0,
+    end: i32 = 0,
+    left: Slope = Slope {},
+    right: Slope = Slope {},
+    xl: i32 = 0,
+    xr: i32 = 0,
+    /// Current and next vertex of each side, as positions in the polygon.
+    cur_l: u32 = 0,
+    cur_r: u32 = 0,
+    next_l: u32 = 0,
+    next_r: u32 = 0,
+}
+
+@overflow(wrap)
+fn Slope.setup(mut s: Slope, right: bool, x0: i32, x1: i32, y0: i32, y1: i32, w0: i32, w1: i32,
+               y: i32, wbuffer: bool) -> i32 {
+    s.x0 = x0
+    s.y = y
+    if x1 > x0 {
+        s.xmin = x0
+        s.xmax = x1 - 1
+        s.negative = false
+    } else if x1 < x0 {
+        s.xmin = x1
+        s.xmax = x0 - 1
+        s.negative = true
+    } else {
+        s.xmin = x0
+        s.xmax = x0
+        s.negative = false
+    }
+    s.xlen = s.xmax + 1 - s.xmin
+    s.ylen = y1 - y0
+
+    // the hardware computes 1/y first, then multiplies by x
+    if s.ylen == 0 {
+        s.increment = 0
+    } else if s.ylen == s.xlen && s.xlen != 1 {
+        s.increment = 0x40000
+    } else {
+        let increment: i32 = (x1 - x0) * ((1i32 << 18) / s.ylen)
+        s.increment = if increment < 0 { 0i32 - increment } else { increment }
+    }
+    s.x_major = s.increment > 0x40000
+
+    if s.x_major {
+        if right {
+            s.dx = if s.negative { 0x60000i32 } else { s.increment - 0x20000 }
+        } else {
+            s.dx = if s.negative { s.increment - 0x20000 + 0x40000 } else { 0x20000i32 }
+        }
+    } else if s.increment != 0 && s.negative {
+        s.dx = 0x40000
+    } else {
+        s.dx = 0
+    }
+    s.dx += (y - y0) * s.increment
+
+    let offset: i32 = if s.increment >= 0x40000 && right != s.negative { 1i32 } else { 0i32 }
+    s.interp = EdgeInterp.new(y0 - offset, y1 - offset, w0, w1, wbuffer)
+    s.interp.set_x(y)
+    if s.x_major { s.coverage_step = (s.ylen << 10) / s.xlen }
+    s.x_at()
+}
+
+/// The vertical edges a zero-height polygon gets.
+fn Slope.setup_dummy(mut s: Slope, x0: i32, wbuffer: bool) -> i32 {
+    s = Slope { x0, xmin: x0, xmax: x0, interp: EdgeInterp.new(0, 0, 0, 0, wbuffer) }
+    x0
+}
+
+@overflow(wrap)
+fn Slope.step(mut s: Slope) -> i32 {
+    s.dx += s.increment
+    s.y += 1
+    s.interp.set_x(s.y)
+    s.x_at()
+}
+
+@overflow(wrap)
+fn Slope.x_at(s: Slope) -> i32 {
+    let x: i32 = if s.negative { s.x0 - (s.dx >> 18) } else { s.x0 + (s.dx >> 18) }
+    if x < s.xmin { s.xmin } else if x > s.xmax { s.xmax } else { x }
+}
+
+/// `swapped`: the left edge is right of the right edge on this line. `right` is the
+/// slope's own side either way.
+@overflow(wrap)
+fn Slope.edge_params(s: Slope, right: bool, swapped: bool) -> EdgeParams {
+    if s.x_major {
+        // swapped spans are broken: only a right slope still computes its length,
+        // which its coverage depends on
+        let length: i32 = if swapped && !right {
+            0i32
+        } else if right != s.negative {
+            (s.dx >> 18) - ((s.dx - s.increment) >> 18)
+        } else {
+            ((s.dx + s.increment) >> 18) - (s.dx >> 18)
+        }
+        let start: i32 = s.dx >> 18
+        if s.negative { start = s.xlen - start }
+        if right { start = start - length + 1 }
+        let coverage: i32 = (((start << 10) + 0x1FF) * s.ylen) / s.xlen
+        return EdgeParams {
+            length: if swapped { 1i32 } else { length },
+            coverage: (1i32 << 31) | ((coverage & 0x3FF) << 12) | (s.coverage_step & 0x3FF),
+        }
+    }
+
+    let coverage: i32 = 0i32
+    if s.increment == 0 {
+        // vertical edges invert their coverage too when swapped
+        coverage = if swapped { 0i32 } else { 31i32 }
+    } else {
+        coverage = ((s.dx >> 9) + (s.increment >> 10)) >> 4
+        if (coverage >> 5) != (s.dx >> 18) { coverage = 31 }
+        coverage &= 0x1F
+        if (right != s.negative) == swapped { coverage = 0x1F - coverage }
+    }
+    EdgeParams { length: 1, coverage }
+}
+
+@overflow(wrap)
+fn next_vertex(current: u32, count: u32, forward: bool) -> u32 {
+    if forward {
+        if current + 1 >= count { 0u32 } else { current + 1 }
+    } else {
+        if current == 0 { count - 1 } else { current - 1 }
+    }
+}
+
+@overflow(wrap)
+fn Walk.setup_left(mut walk: Walk, polygon: Polygon, vertices: [Vertex; 12288], y: i32) {
+    while y >= vertices[polygon.vertices[walk.next_l.to_u64()].to_u64()].final_position[1]
+          && walk.cur_l != polygon.v_bottom {
+        walk.cur_l = walk.next_l
+        walk.next_l = next_vertex(walk.cur_l, polygon.num_vertices, polygon.facing_view)
+    }
+    let a: u64 = walk.cur_l.to_u64()
+    let b: u64 = walk.next_l.to_u64()
+    let from: u64 = polygon.vertices[a].to_u64()
+    let to: u64 = polygon.vertices[b].to_u64()
+    walk.xl = walk.left.setup(false,
+        vertices[from].final_position[0], vertices[to].final_position[0],
+        vertices[from].final_position[1], vertices[to].final_position[1],
+        polygon.final_w[a], polygon.final_w[b], y, polygon.w_buffer)
+}
+
+@overflow(wrap)
+fn Walk.setup_right(mut walk: Walk, polygon: Polygon, vertices: [Vertex; 12288], y: i32) {
+    while y >= vertices[polygon.vertices[walk.next_r.to_u64()].to_u64()].final_position[1]
+          && walk.cur_r != polygon.v_bottom {
+        walk.cur_r = walk.next_r
+        walk.next_r = next_vertex(walk.cur_r, polygon.num_vertices, !polygon.facing_view)
+    }
+    let a: u64 = walk.cur_r.to_u64()
+    let b: u64 = walk.next_r.to_u64()
+    let from: u64 = polygon.vertices[a].to_u64()
+    let to: u64 = polygon.vertices[b].to_u64()
+    walk.xr = walk.right.setup(true,
+        vertices[from].final_position[0], vertices[to].final_position[0],
+        vertices[from].final_position[1], vertices[to].final_position[1],
+        polygon.final_w[a], polygon.final_w[b], y, polygon.w_buffer)
+}
+
+/// Places both edges of polygon RAM entry `index` on its top line.
+@overflow(wrap)
+fn Walk.setup(mut walk: Walk, index: u64, polygon: Polygon, vertices: [Vertex; 12288]) {
+    let count: u32 = polygon.num_vertices
+    walk.polygon = index
+    walk.top = polygon.y_top
+    walk.end = if polygon.y_bottom == polygon.y_top { polygon.y_top + 1 } else { polygon.y_bottom }
+    walk.cur_l = polygon.v_top
+    walk.cur_r = polygon.v_top
+    walk.next_l = next_vertex(walk.cur_l, count, polygon.facing_view)
+    walk.next_r = next_vertex(walk.cur_r, count, !polygon.facing_view)
+
+    if polygon.y_top != polygon.y_bottom {
+        walk.setup_left(polygon, vertices, polygon.y_top)
+        walk.setup_right(polygon, vertices, polygon.y_top)
+        return
+    }
+
+    // a flat polygon spans from the leftmost to the rightmost of vertices 0, 1 and n-1
+    let lo: u32 = 0u32
+    let hi: u32 = 0u32
+    for i in [1u32, count - 1] {
+        let x: i32 = vertices[polygon.vertices[i.to_u64()].to_u64()].final_position[0]
+        if x < vertices[polygon.vertices[lo.to_u64()].to_u64()].final_position[0] { lo = i }
+        if x > vertices[polygon.vertices[hi.to_u64()].to_u64()].final_position[0] { hi = i }
+    }
+    walk.cur_l = lo
+    walk.next_l = lo
+    walk.cur_r = hi
+    walk.next_r = hi
+    walk.xl = walk.left.setup_dummy(
+        vertices[polygon.vertices[lo.to_u64()].to_u64()].final_position[0], polygon.w_buffer)
+    walk.xr = walk.right.setup_dummy(
+        vertices[polygon.vertices[hi.to_u64()].to_u64()].final_position[0], polygon.w_buffer)
+}
