@@ -14,6 +14,16 @@ namespace refcore
 {
 struct Options;
 
+// Main, shared and ARM7 work RAM and the BIOS: what a CPU can access without
+// leaving its own memories. (The TCMs never reach the bus.)
+inline bool LocalAccess(int cpu, u32 addr, bool write)
+{
+    u32 top = addr >> 24;
+    if (top == 0x02 || top == 0x03) return true;
+    if (write) return false;
+    return cpu ? addr < 0x4000 : (addr & 0xFFFFF000) == 0xFFFF0000;
+}
+
 // A console that can log (hooks build only, else null). Recording is off until
 // StartOracle.
 std::unique_ptr<melonDS::NDS> MakeRecordConsole(melonDS::NDSArgs&& args);

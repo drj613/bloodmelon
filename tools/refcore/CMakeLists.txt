@@ -6,7 +6,7 @@ set(MELONDS_SRC "" CACHE PATH "melonDS source tree (the directory with the top-l
 if (NOT MELONDS_SRC OR NOT EXISTS "${MELONDS_SRC}/src/NDS.cpp")
     message(FATAL_ERROR "Pass -DMELONDS_SRC=<melonDS source tree>")
 endif()
-option(REFCORE_HOOKS "Build against a patched copy of the core with trace, event and raw-audio hooks" OFF)
+option(REFCORE_HOOKS "Build against a patched copy of the core with trace, event, raw-audio and boundary hooks" OFF)
 
 # Same release flags as a stock melonDS build. Must be set before project().
 set(CMAKE_USER_MAKE_RULES_OVERRIDE "${MELONDS_SRC}/cmake/DefaultBuildFlags.cmake")
@@ -60,7 +60,10 @@ add_executable(refcore
     src/measure.cpp
     src/memory.cpp
     src/trace.cpp
-    src/oracle.cpp)
+    src/oracle.cpp
+    src/stream.cpp
+    src/join.cpp
+    src/quirks.cpp)
 set_target_properties(refcore PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # NDS.h layout depends on these; they must match how core was compiled.
 target_compile_definitions(refcore PRIVATE GDBSTUB_ENABLED)

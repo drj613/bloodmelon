@@ -72,16 +72,6 @@ struct Header
 };
 static_assert(sizeof(Header) == 40);
 
-// Main, shared and ARM7 work RAM and the BIOS: the CPU-only core has them.
-// (The TCMs never reach the bus.)
-bool Local(int cpu, u32 addr, bool write)
-{
-    u32 top = addr >> 24;
-    if (top == 0x02 || top == 0x03) return true;
-    if (write) return false;
-    return cpu ? addr < 0x4000 : (addr & 0xFFFFF000) == 0xFFFF0000;
-}
-
 // What an access outside RAM can change that the accessing CPU then sees.
 struct Visible
 {
@@ -226,7 +216,7 @@ private:
 
     template <typename Base> u32 Read(int cpu, int bits, u32 addr, Base base)
     {
-        if (!R.f || !R.inTurn || R.depth || Local(cpu, addr, false)) return base();
+        if (!R.f || !R.inTurn || R.depth || LocalAccess(cpu, addr, false)) return base();
         Visible before = Look(cpu);
         R.depth++;
         u32 val = base();
@@ -238,7 +228,7 @@ private:
     template <typename Base> void Write(int cpu, int bits, u32 addr, u32 val, Base base)
     {
         if (!R.f) return base();
-        bool local = Local(cpu, addr, true);
+        bool local = LocalAccess(cpu, addr, true);
         if (!R.inTurn || R.depth)
         {
             // A device writing into RAM: DMA, sound capture and the like.
@@ -386,7 +376,7 @@ private:
 
     template <typename Base> u32 Read(int cpu, int bits, u32 addr, Base base)
     {
-        if (!P.inTurn || Local(cpu, addr, false)) return base();
+        if (!P.inTurn || LocalAccess(cpu, addr, false)) return base();
         u32 val = Access(K_READ, cpu, bits, addr).val;
         Effects(cpu);
         return val;
@@ -394,7 +384,7 @@ private:
 
     template <typename Base> void Write(int cpu, int bits, u32 addr, u32 val, Base base)
     {
-        if (!P.inTurn || Local(cpu, addr, true)) return base();
+        if (!P.inTurn || LocalAccess(cpu, addr, true)) return base();
         Rec r = Access(K_WRITE, cpu, bits, addr);
         if (P.check && r.val != val) Diverged("value written", r.val, val);
         Effects(cpu);

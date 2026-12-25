@@ -1,0 +1,459 @@
+Reason: the boundary stream needs every call that crosses between the CPUs, the scheduler and the devices. Observing only; compiled in the REFCORE_HOOKS build alone.
+
+--- a/src/ARM.h
++++ b/src/ARM.h
+@@ -23,6 +23,7 @@
+ #include <optional>
+ 
+ #include "types.h"
++#include "RefcoreHooks.h"
+ #include "MemRegion.h"
+ #include "MemConstants.h"
+ 
+@@ -81,6 +82,7 @@
+ 
+     void Halt(u32 halt)
+     {
++        REFCORE_NOTE(Halt, Sched, Num, halt, Halted, halt==2 && Halted==1);
+         if (halt==2 && Halted==1) return;
+         Halted = halt;
+     }
+--- a/src/DMA.cpp
++++ b/src/DMA.cpp
+@@ -161,6 +161,7 @@
+     if (Running) return;
+ 
+     REFCORE_EVENT(Event_DMAStart, CPU<<8 | (Num&3), SrcAddr, DstAddr, Cnt);
++    REFCORE_CALL(DMAStart, DMA, CPU<<2 | Num, SrcAddr, DstAddr, Cnt);
+ 
+     if (!InProgress)
+     {
+@@ -706,6 +707,7 @@
+ 
+ void DMA::Run()
+ {
++    REFCORE_CALL(DMARun, DMA, CPU<<2 | Num, Running, RemCount, IterCount);
+     if (!Running) return;
+     if (CPU == 0) return Run9();
+     else          return Run7();
+--- a/src/DMA.h
++++ b/src/DMA.h
+@@ -21,6 +21,7 @@
+ 
+ #include <array>
+ #include "types.h"
++#include "RefcoreHooks.h"
+ 
+ namespace melonDS
+ {
+@@ -70,6 +71,7 @@
+ 
+     void StallIfRunning()
+     {
++        REFCORE_CALL(DMAStall, DMA, CPU<<2 | Num, Executing);
+         if (Executing) Stall = true;
+     }
+ 
+--- a/src/GPU3D.cpp
++++ b/src/GPU3D.cpp
+@@ -20,6 +20,7 @@
+ #include <string.h>
+ #include <algorithm>
+ #include "NDS.h"
++#include "RefcoreHooks.h"
+ #include "GPU.h"
+ #include "FIFO.h"
+ #include "GPU3D_Soft.h"
+@@ -548,6 +549,7 @@
+ 
+ void GPU3D::SetEnabled(bool geometry, bool rendering) noexcept
+ {
++    REFCORE_DEVICE(GXEnable, GX, geometry, rendering);
+     GeometryEnabled = geometry;
+     RenderingEnabled = rendering;
+ 
+@@ -2337,8 +2339,10 @@
+ 
+ s32 GPU3D::CyclesToRunFor() const noexcept
+ {
+-    if (CycleCount < 0) return 0;
+-    return CycleCount;
++    REFCORE_CALL(GXCycles, GX);
++    const s32 cycles = CycleCount < 0 ? 0 : CycleCount;
++    if (refcoreCall.open) refcore_hooks::Result(cycles);
++    return cycles;
+ }
+ 
+ void GPU3D::FinishWork(s32 cycles) noexcept
+@@ -2357,6 +2361,7 @@
+ 
+ void GPU3D::Run() noexcept
+ {
++    REFCORE_DEVICE(GXRun, GX, (u32)Timestamp, (u32)(Timestamp >> 32));
+     if (!GeometryEnabled || FlushRequest ||
+         (CmdPIPE.IsEmpty() && !(GXStat & (1<<27))))
+     {
+@@ -2392,6 +2397,7 @@
+ 
+ void GPU3D::CheckFIFOIRQ() noexcept
+ {
++    REFCORE_DEVICE(GXCheckIRQ, GX);
+     bool irq = false;
+     switch (GXStat >> 30)
+     {
+@@ -2405,6 +2411,7 @@
+ 
+ void GPU3D::CheckFIFODMA() noexcept
+ {
++    REFCORE_DEVICE(GXCheckDMA, GX);
+     if (CmdFIFO.Level() < 128)
+         NDS.CheckDMAs(0, 0x07);
+ }
+@@ -2424,6 +2431,7 @@
+ 
+ void GPU3D::VBlank() noexcept
+ {
++    REFCORE_DEVICE(GXVBlank, GX);
+     if (GeometryEnabled)
+     {
+         if (RenderingEnabled)
+@@ -2502,6 +2510,7 @@
+ 
+ void GPU3D::SetRenderXPos(u16 xpos, u16 mask) noexcept
+ {
++    REFCORE_DEVICE(GXXPos, GX, xpos, mask);
+     if (!RenderingEnabled) return;
+ 
+     RenderXPos = (RenderXPos & ~mask) | (xpos & mask & 0x01FF);
+--- a/src/GPU.cpp
++++ b/src/GPU.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include <string.h>
+ #include "NDS.h"
++#include "RefcoreHooks.h"
+ #include "GPU.h"
+ 
+ #include "ARMJIT.h"
+@@ -1047,6 +1048,7 @@
+ 
+ void GPU::SetPowerCnt(u32 val) noexcept
+ {
++    REFCORE_DEVICE(LCDPower, LCD, val);
+     // POWCNT1 effects:
+     // * bit0: asplodes hardware??? not tested.
+     // * bit1: disables engine A palette and OAM (zero-filled) (TODO: affects mem timings???)
+@@ -1127,6 +1129,7 @@
+ 
+ void GPU::StartFrame() noexcept
+ {
++    REFCORE_DEVICE(StartFrame, LCD);
+     ScreensEnabled = !!(NDS.PowerControl9 & (1<<0));
+ 
+     // only run the display FIFO if needed:
+@@ -1197,6 +1200,7 @@
+ 
+ void GPU::BlankFrame() noexcept
+ {
++    REFCORE_DEVICE(BlankFrame, LCD);
+     /*int backbuf = FrontBuffer ? 0 : 1;
+     int fbsize;
+     if (GPU3D.IsRendererAccelerated())
+@@ -1340,6 +1344,7 @@
+ 
+ void GPU::Restart3DFrame() noexcept
+ {
++    REFCORE_DEVICE(Restart3D, LCD);
+     Rend->Restart3DRendering();
+ }
+ 
+--- a/src/NDSCart.cpp
++++ b/src/NDSCart.cpp
+@@ -20,6 +20,7 @@
+ #include <inttypes.h>
+ #include <assert.h>
+ #include "NDS.h"
++#include "RefcoreHooks.h"
+ #include "DSi.h"
+ #include "NDSCart.h"
+ #include "CRC32.h"
+@@ -594,6 +595,7 @@
+ 
+ void NDSCartSlot::SetCPUSelect(u32 sel)
+ {
++    REFCORE_DEVICE(CartSelect, Cart, sel);
+     // TODO: what happens if this is changed during a transfer?
+     CPUSelect = sel;
+ 
+@@ -968,6 +970,7 @@
+ 
+ void NDSCartSlot::Interface::CheckDMA()
+ {
++    REFCORE_DEVICE(CartDMA, Cart, Num);
+     if (!(ROMCnt & (1<<23)))
+         return;
+ 
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -844,6 +844,7 @@
+     SysTimestamp = timestamp;
+ 
+     u32 mask = SchedListMask;
++    REFCORE_NOTE(Pass, Sched, mask, 0, (u32)timestamp, (u32)(timestamp >> 32));
+     for (int i = 0; i < Event_MAX; i++)
+     {
+         if (!mask) break;
+@@ -857,6 +858,7 @@
+ 
+                 EventFunc func = evt.Funcs[evt.FuncID];
+                 REFCORE_EVENT(Event_Scheduler, i, evt.FuncID, evt.Param, 0);
++                refcore_hooks::Call refcoreCall(refcore_hooks::Kind_Fire, refcore_hooks::EventTag(i), i, evt.FuncID, evt.Param);
+                 func(evt.That, evt.Param);
+             }
+         }
+@@ -894,6 +896,7 @@
+     SysTimestamp = timestamp;
+ 
+     u32 mask = SchedListMask;
++    REFCORE_NOTE(Pass, Sched, mask, 1, (u32)timestamp, (u32)(timestamp >> 32));
+     for (int i = 0; i < Event_MAX; i++)
+     {
+         if (!mask) break;
+@@ -909,6 +912,7 @@
+ 
+                     EventFunc func = evt.Funcs[evt.FuncID];
+                     REFCORE_EVENT(Event_Scheduler, i, evt.FuncID, evt.Param, 0);
++                    refcore_hooks::Call refcoreCall(refcore_hooks::Kind_Fire, refcore_hooks::EventTag(i), i, evt.FuncID, evt.Param);
+                     func(evt.That, evt.Param);
+                 }
+             }
+@@ -989,12 +993,15 @@
+                 if (CPUStop & CPUStop_GXStall)
+                 {
+                     // GXFIFO stall
++                    REFCORE_NOTE(Turn, CPU, 2, ARM9.Halted | ARM9.IRQ<<8, (u32)ARM9Target, (u32)(ARM9Target >> 32));
+                     s32 cycles = GPU.GPU3D.CyclesToRunFor();
+ 
+                     ARM9Timestamp = std::min(ARM9Target, ARM9Timestamp+(cycles<<ARM9ClockShift));
++                    REFCORE_NOTE(TurnEnd, CPU, 2, ARM9.Halted | ARM9.IRQ<<8);
+                 }
+                 else if (CPUStop & CPUStop_DMA9)
+                 {
++                    REFCORE_NOTE(Turn, CPU, 1, ARM9.Halted | ARM9.IRQ<<8, (u32)ARM9Target, (u32)(ARM9Target >> 32));
+                     DMAs[0].Run();
+                     if (!(CPUStop & CPUStop_GXStall)) DMAs[1].Run();
+                     if (!(CPUStop & CPUStop_GXStall)) DMAs[2].Run();
+@@ -1004,11 +1011,14 @@
+                         auto& dsi = dynamic_cast<melonDS::DSi&>(*this);
+                         dsi.RunNDMAs(0);
+                     }
++                    REFCORE_NOTE(TurnEnd, CPU, 1, ARM9.Halted | ARM9.IRQ<<8);
+                 }
+                 else
+                 {
+                     REFCORE_TURN(0, true);
++                    REFCORE_NOTE(Turn, CPU, 0, ARM9.Halted | ARM9.IRQ<<8, (u32)ARM9Target, (u32)(ARM9Target >> 32));
+                     ARM9.Execute<cpuMode>();
++                    REFCORE_NOTE(TurnEnd, CPU, 0, ARM9.Halted | ARM9.IRQ<<8);
+                     REFCORE_TURN(0, false);
+                 }
+ 
+@@ -1024,6 +1034,7 @@
+ 
+                     if (CPUStop & CPUStop_DMA7)
+                     {
++                        REFCORE_NOTE(Turn, CPU, 1, ARM7.Halted | ARM7.IRQ<<8, (u32)ARM7Target, (u32)(ARM7Target >> 32));
+                         DMAs[4].Run();
+                         DMAs[5].Run();
+                         DMAs[6].Run();
+@@ -1033,11 +1044,14 @@
+                             auto& dsi = dynamic_cast<melonDS::DSi&>(*this);
+                             dsi.RunNDMAs(1);
+                         }
++                        REFCORE_NOTE(TurnEnd, CPU, 1, ARM7.Halted | ARM7.IRQ<<8);
+                     }
+                     else
+                     {
+                         REFCORE_TURN(1, true);
++                        REFCORE_NOTE(Turn, CPU, 0, ARM7.Halted | ARM7.IRQ<<8, (u32)ARM7Target, (u32)(ARM7Target >> 32));
+                         ARM7.Execute<cpuMode>();
++                        REFCORE_NOTE(TurnEnd, CPU, 0, ARM7.Halted | ARM7.IRQ<<8);
+                         REFCORE_TURN(1, false);
+                     }
+ 
+@@ -1137,9 +1151,11 @@
+ 
+ void NDS::ScheduleEvent(u32 id, bool periodic, s32 delay, u32 funcid, u32 param)
+ {
++    const u32 refcoreArgs = id | funcid<<8 | (periodic ? 1u<<16 : 0);
+     if (SchedListMask & (1<<id))
+     {
+         Log(LogLevel::Debug, "!! EVENT %d ALREADY SCHEDULED\n", id);
++        REFCORE_NOTE(Schedule, Sched, refcoreArgs | 1u<<17, param, delay);
+         return; 
+     }
+ 
+@@ -1160,22 +1176,29 @@
+ 
+     SchedListMask |= (1<<id);
+ 
++    {
++        const bool movesTarget = evt.Timestamp < (CurCPU ? ARM7Target : ARM9Target >> ARM9ClockShift);
++        REFCORE_NOTE(Schedule, Sched, refcoreArgs | (movesTarget ? 1u<<18 : 0), param, delay, (u32)evt.Timestamp);
++    }
+     Reschedule(evt.Timestamp);
+ }
+ 
+ void NDS::CancelEvent(u32 id)
+ {
++    REFCORE_NOTE(Cancel, Sched, id, (SchedListMask >> id) & 1);
+     SchedListMask &= ~(1<<id);
+ }
+ 
+ 
+ void NDS::TouchScreen(u16 x, u16 y)
+ {
++    REFCORE_CALL(Touch, SPI, x, y, 1);
+     SPI.GetTSC()->SetTouchCoords(x, y);
+ }
+ 
+ void NDS::ReleaseScreen()
+ {
++    REFCORE_CALL(Touch, SPI);
+     SPI.GetTSC()->SetTouchCoords(0x000, 0xFFF);
+ }
+ 
+@@ -1212,6 +1235,7 @@
+ 
+ void NDS::SetKeyMask(u32 mask)
+ {
++    REFCORE_CALL(Keys, Keys, mask);
+     u32 key_lo = mask & 0x3FF;
+     u32 key_hi = (mask >> 10) & 0x3;
+ 
+@@ -1300,6 +1324,7 @@
+ 
+ void NDS::MapSharedWRAM(u8 val)
+ {
++    REFCORE_NOTE(MapWRAM, MemCtl, val);
+     if (val == WRAMCnt)
+         return;
+ 
+@@ -1407,6 +1432,7 @@
+ void NDS::UpdateIRQ(u32 cpu)
+ {
+     ARM& arm = cpu ? (ARM&)ARM7 : (ARM&)ARM9;
++    const u8 refcoreLine = arm.IRQ;
+ 
+     if (IME[cpu] & 0x1)
+     {
+@@ -1418,10 +1444,12 @@
+     {
+         arm.IRQ = 0;
+     }
++    if (arm.IRQ != refcoreLine) REFCORE_NOTE(IRQLine, IRQ, cpu, arm.IRQ);
+ }
+ 
+ void NDS::SetIRQ(u32 cpu, u32 irq)
+ {
++    REFCORE_CALL(SetIRQ, IRQ, cpu, irq);
+     REFCORE_EVENT(Event_IRQSet, cpu, irq, 0, 0);
+     IF[cpu] |= (1 << irq);
+     UpdateIRQ(cpu);
+@@ -1439,6 +1467,7 @@
+ 
+ void NDS::ClearIRQ(u32 cpu, u32 irq)
+ {
++    REFCORE_CALL(ClearIRQ, IRQ, cpu, irq);
+     IF[cpu] &= ~(1 << irq);
+     UpdateIRQ(cpu);
+ }
+@@ -1474,6 +1503,7 @@
+ 
+ void NDS::StopCPU(u32 cpu, u32 mask)
+ {
++    REFCORE_CALL(Stop, Sched, cpu, mask);
+     if (cpu)
+     {
+         CPUStop |= (mask << 16);
+@@ -1488,12 +1518,14 @@
+ 
+ void NDS::ResumeCPU(u32 cpu, u32 mask)
+ {
++    REFCORE_CALL(Resume, Sched, cpu, mask);
+     if (cpu) mask <<= 16;
+     CPUStop &= ~mask;
+ }
+ 
+ void NDS::GXFIFOStall()
+ {
++    REFCORE_CALL(GXStall, Sched);
+     if (CPUStop & CPUStop_GXStall) return;
+ 
+     CPUStop |= CPUStop_GXStall;
+@@ -1515,11 +1547,13 @@
+ 
+ void NDS::GXFIFOUnstall()
+ {
++    REFCORE_CALL(GXUnstall, Sched);
+     CPUStop &= ~CPUStop_GXStall;
+ }
+ 
+ void NDS::EnterSleepMode()
+ {
++    REFCORE_CALL(Sleep, Sched);
+     if (CPUStop & CPUStop_Sleep) return;
+ 
+     CPUStop |= CPUStop_Sleep;
+@@ -1661,6 +1695,7 @@
+ {
+     Timer* timer = &Timers[tid];
+ 
++    REFCORE_NOTE(TimerOverflow, Timer, tid, timer->Counter >> timer->CycleShift);
+     timer->Counter += (timer->Reload << 10);
+     if (timer->Cnt & (1<<6))
+         SetIRQ(tid >> 2, IRQ_Timer0 + (tid & 0x3));
+@@ -1712,6 +1747,7 @@
+     else
+         cycles = ARM7Timestamp - TimerTimestamp[1];
+ 
++    REFCORE_CALL(Timers, Timer, cpu, timermask, cycles);
+     if (timermask & 0x1) RunTimer((cpu<<2)+0, cycles);
+     if (timermask & 0x2) RunTimer((cpu<<2)+1, cycles);
+     if (timermask & 0x4) RunTimer((cpu<<2)+2, cycles);
+--- a/src/SPU.cpp
++++ b/src/SPU.cpp
+@@ -291,6 +291,7 @@
+ 
+ void SPU::SetPowerCnt(u32 val)
+ {
++    REFCORE_DEVICE(SPUPower, SPU, val);
+     Mute = !(val & (1<<0));
+ }
+ 
+@@ -1003,6 +1004,7 @@
+ 
+     BlipTimer += spucycles;
+     REFCORE_AUDIO(output[0], output[1]);
++    REFCORE_NOTE(Sample, Host, (u16)output[0], (u16)output[1]);
+ 
+     if (output[0] != OutputLastSamples[0])
+         blip_add_delta(BlipLeft, BlipTimer, (int) output[0] - OutputLastSamples[0]);
+--- a/src/Wifi.cpp
++++ b/src/Wifi.cpp
+@@ -19,6 +19,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include "NDS.h"
++#include "RefcoreHooks.h"
+ #include "SPI.h"
+ #include "Wifi.h"
+ #include "WifiAP.h"
+@@ -368,6 +369,7 @@
+ 
+ void Wifi::SetPowerCnt(u32 val)
+ {
++    REFCORE_DEVICE(WifiPower, Wifi, val);
+     Enabled = val & (1<<1);
+     UpdatePowerOn();
+ }

@@ -34,6 +34,11 @@ struct Options
     std::string oracleStart;       // savestate written where the log starts
     u64 oracleFrom = 0;            // first logged frame
     bool oracleNoCheck = false;    // replay without comparing against the log
+    // run (record) and join
+    std::string stream;            // boundary stream
+    std::string streamStart;       // savestate written where the stream starts
+    u64 streamFrom = 0;            // first recorded frame
+    std::string device;            // join: timers, dma or sound
 };
 
 int CmdRun(const Options&);

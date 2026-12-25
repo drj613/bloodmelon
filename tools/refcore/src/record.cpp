@@ -2,6 +2,7 @@
 // Per-frame records (`run`) and full memory dumps (`dumpstate`).
 #include "commands.h"
 #include "oracle.h"
+#include "stream.h"
 
 #include <cinttypes>
 #include <cstring>
@@ -301,6 +302,16 @@ int CmdRun(const Options& o)
         if (o.oracleFrom >= o.frames) { fprintf(stderr, "refcore: --oracle-from must be below --frames\n"); return 2; }
         cfg.makeConsole = MakeRecordConsole;
     }
+    if (!o.stream.empty())
+    {
+#ifndef REFCORE_HOOKS
+        fprintf(stderr, "refcore: --stream needs a REFCORE_HOOKS=ON build\n");
+        return 2;
+#endif
+        if (!o.oracle.empty()) { fprintf(stderr, "refcore: record --stream and --oracle in separate runs\n"); return 2; }
+        if (o.streamFrom >= o.frames) { fprintf(stderr, "refcore: --stream-from must be below --frames\n"); return 2; }
+        cfg.makeConsole = MakeStreamConsole;
+    }
     Machine m;
     std::string err;
     if (!m.Setup(cfg, err)) { fprintf(stderr, "refcore: %s\n", err.c_str()); return 1; }
@@ -352,7 +363,20 @@ int CmdRun(const Options& o)
             }
             if (!StartOracle(nds, o.oracle, i)) return 1;
         }
+        if (!o.stream.empty() && i == o.streamFrom)
+        {
+            // Before the stream opens: a join starts from this state.
+            if (!o.streamStart.empty())
+            {
+                u32 len;
+                if (!SaveStateToBuffer(nds, statebuf, len)) { fprintf(stderr, "refcore: savestate failed\n"); return 1; }
+                if (!WriteFile(o.streamStart, statebuf.data(), len)) return 1;
+            }
+            if (!StartStream(nds, o.stream, i)) return 1;
+        }
+        StreamBeginFrame();
         u32 lines = m.RunFrame();
+        StreamEndFrame(i);
         if (!o.oracle.empty() && i >= o.oracleFrom) OracleEndFrame(nds, i);
         FrameHashes fh = TakeFrameHashes();
         fprintf(out, "%" PRIu64 "\t%u\t%d\t%u\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
@@ -416,6 +440,7 @@ int CmdRun(const Options& o)
         if (!o.finalState.empty() && !WriteFile(o.finalState, statebuf.data(), len)) return 1;
     }
     if (!o.oracle.empty() && !FinishOracle()) { fprintf(stderr, "refcore: oracle log not written\n"); return 1; }
+    if (!o.stream.empty() && !FinishStream()) { fprintf(stderr, "refcore: stream not written\n"); return 1; }
     if (ferror(out) || (out != stdout ? fclose(out) : fflush(out))) { fprintf(stderr, "refcore: write failed\n"); return 1; }
     return StopRequested ? 1 : 0;
 }

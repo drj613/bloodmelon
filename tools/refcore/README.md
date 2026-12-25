@@ -26,14 +26,15 @@ The source tree is only read. The build uses the tree's own release flags
 and OpenGL off.
 
 A second build with `-DREFCORE_HOOKS=ON` adds `trace`, the event log, the oracle log
-(`run --oracle` and `replay`) and the `audioraw`, `events` and `insns` hashes. It applies
+(`run --oracle` and `replay`), the [boundary stream](STREAM.md) (`run --stream`, `join` and
+`quirks`) and the `audioraw`, `events` and `insns` hashes. It applies
 `patches/` to a copy of the core inside the build directory. Use a separate build directory, and
 keep benchmarks on the plain build.
 
 ## Use
 
 ```
-refcore <run|bench|profile|mem|dumpstate|trace|replay> --rom FILE [options]
+refcore <run|bench|profile|mem|dumpstate|trace|replay|join|quirks> --rom FILE [options]
 ```
 
 | Option | Meaning |
@@ -272,7 +273,7 @@ All three print JSON.
 
 ## Scripts
 
-All three need Python 3 and nothing else.
+They need Python 3 and nothing else.
 
 `scripts/determinism.py` runs each state in separate processes and requires byte-identical `run`
 output: the first build twice, the second time with `MALLOC_PERTURB_` set, and every further
@@ -304,6 +305,10 @@ tools/refcore/scripts/oracle.py --bin .work/refcore-hooks/refcore --rom ROM --sa
     --frames 60 --jobs 2 --work .work/oracle A.mln,tools/refcore/examples/input.txt B.mln boot
 ```
 
+`scripts/stream.py` checks the boundary stream, with cases given the same way.
+`scripts/streamdiff.py` names the first difference between two streams, and `scripts/quirks.py`
+counts scheduler quirks in them. [STREAM.md](STREAM.md) has the commands.
+
 ## Patches
 
 Against the commit above. Each only observes, states its reason in its first line, and is
@@ -315,3 +320,4 @@ compiled only with `REFCORE_HOOKS=ON`.
 | `0002-event-hooks` | IRQ requests, scheduler dispatch, IO writes, DMA starts. |
 | `0003-raw-audio-hook` | The mixer's samples before resampling. |
 | `0004-turn-hooks` | Entry to and exit from each CPU's `Execute()`, for the oracle log. |
+| `0005-boundary-hooks` | Every call between the CPUs, the scheduler and the devices, for the boundary stream. |
