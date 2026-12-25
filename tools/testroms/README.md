@@ -5,6 +5,7 @@ melonDS port should produce the same list.
 
 [remap](remap/README.md) is a separate test: programs that change the memory map while they run.
 [mainloop](mainloop/README.md) does the same for interrupts, timing registers and sleep mode.
+[vram](vram/README.md) does the same for video memory and display capture.
 
 ## Run
 

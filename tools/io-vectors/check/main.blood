@@ -283,9 +283,11 @@ pub fn replay_access(mut sys: Sys, mut ar: Arena, r: Rec) {
     sys.guest.lines[ARM7.to_u64()].ts = r.ts7
     note_access(mut sys, cpu, write, width, addr, r.d)
     let allowed: u32 = sys.host.units.now.allowed
-    let viewed: bool = !write && (allowed == U_IRQ || allowed == U_LCD || allowed == U_DMA || allowed == U_SOUND)
+    let viewed: bool = !write
+        && (allowed == U_IRQ || allowed == U_LCD || allowed == U_DMA || allowed == U_SOUND || allowed == U_VRAM)
     if viewed {
-        sys.host.units.now.value = r.d ^ (0x5A5A_5A5Au32 >> (32u32 - width))
+        // WRAMCNT, between the VRAMCNTs, answers with its own value
+        if allowed != U_VRAM { sys.host.units.now.value = r.d ^ (0x5A5A_5A5Au32 >> (32u32 - width)) }
         reach(mut sys, (R_HANDED_FIRST + allowed.trailing_zeros()).to_u64())
     }
     let want: u32 = sys.host.units.now.value
@@ -312,7 +314,7 @@ pub fn replay_access(mut sys: Sys, mut ar: Arena, r: Rec) {
         if sys.host.units.now.calls > 1u32 {
             differ(mut sys, "times handed on", sys.host.units.now.calls.to_u64(), 1u64)
         }
-        if sys.host.units.now.allowed == U_VRAM && cpu == ARM9 { check_banks(mut sys, width, addr) }
+        if write && sys.host.units.now.allowed == U_VRAM && cpu == ARM9 { check_banks(mut sys, width, addr) }
     } else {
         no_more_calls(mut sys)
     }
@@ -352,7 +354,7 @@ fn check_logged(mut sys: Sys, ours: u64, theirs: u64) {
     for _ in 0u64..m { let _ = sys.host.units.logged.pop() ?? UnknownAccess {} }
 }
 
-/// An access to VRAMCNT hands on every bank among its bytes.
+/// A write to VRAMCNT hands on every bank among its bytes.
 fn check_banks(mut sys: Sys, width: u32, addr: u32) {
     let want: u32 = 0u32
     for i in 0u32..(width >> 3u32) {

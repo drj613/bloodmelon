@@ -62,8 +62,9 @@ pub const K_WIFI_POWER: u32 = 42
 pub const K_MAP_WRAM: u32 = 43
 pub const K_KEYS: u32 = 44
 pub const K_TOUCH: u32 = 45
+pub const K_CAPTURE: u32 = 46
 
-const KIND_NAMES: str = "None Frame Turn TurnEnd Read Write Pass Fire Schedule Cancel SetIRQ ClearIRQ IRQLine Stop Resume Halt GXStall GXUnstall Sleep DMACheck DMAStopMode DMAInMode DMAStart DMARun DMAStall Timers TimerOverflow GXRun GXCycles GXCheckIRQ GXCheckDMA GXVBlank GXEnable GXXPos StartFrame BlankFrame Restart3D LCDPower CartDMA CartSelect SPUPower Sample WifiPower MapWRAM Keys Touch"
+const KIND_NAMES: str = "None Frame Turn TurnEnd Read Write Pass Fire Schedule Cancel SetIRQ ClearIRQ IRQLine Stop Resume Halt GXStall GXUnstall Sleep DMACheck DMAStopMode DMAInMode DMAStart DMARun DMAStall Timers TimerOverflow GXRun GXCycles GXCheckIRQ GXCheckDMA GXVBlank GXEnable GXXPos StartFrame BlankFrame Restart3D LCDPower CartDMA CartSelect SPUPower Sample WifiPower MapWRAM Keys Touch Capture"
 const TAG_NAMES: str = "CPU Sched IRQ Timer DMA IPC Cart GX SPU SPI RTC Wifi LCD GPU2D VRAM Math Keys MemCtl GBA RAM Host Other"
 
 pub const TAG_CPU: u32 = 0
@@ -93,6 +94,7 @@ pub const TAG_OTHER: u32 = 21
 pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_IRQ) | (1u32 << TAG_TIMER)
     | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
     | (1u32 << TAG_IPC) | (1u32 << TAG_MATH) | (1u32 << TAG_KEYS) | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
+    | (1u32 << TAG_VRAM)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -511,6 +513,16 @@ pub fn record_sample(mut sys: Sys, left: i16, right: i16) {
     note(mut sys, K_SAMPLE, TAG_HOST, left.to_u16().to_u32(), right.to_u16().to_u32(), 0u32, 0u32)
 }
 
+/// Eight bytes that display capture writes at `offset` of the arena's VRAM, marking
+/// `block`. The core's offset and block must be the record's. Returns the record's pixels.
+@inline(never)
+pub fn record_capture(mut sys: Sys, offset: u32, block: u32) -> (u32, u32) {
+    let next: Rec = if stream_has(sys) { next_record(sys) } else { Rec {} }
+    let _: u32 = open_call(mut sys, K_CAPTURE, TAG_VRAM, offset, block, 0u32, 0u32, WILD_C | WILD_D)
+    close_call(mut sys)
+    (next.c, next.d)
+}
+
 /// The value the open read returned must be the one its record, number `at`, holds. `a`, `b`
 /// and `c` are the read's arguments.
 @cold
@@ -595,10 +607,9 @@ fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
         return
     }
 
-    // A device's access to a register the core holds is a call, whatever its tag. The I/O
-    // page is tested first: most of what devices access is elsewhere.
-    if !written(r.to) && !(r.a >> 24u32 == 4u32 && (r.kind == K_READ || r.kind == K_WRITE) &&
-        core_register(r.to, r.c, r.b, aligned(r.b, r.a))) {
+    // A device's access to a register or a memory the core holds is a call, whatever its tag.
+    let access: bool = r.kind == K_READ || r.kind == K_WRITE
+    if !written(r.to) && !(access && core_register(r.to, r.c, r.b, aligned(r.b, r.a))) {
         environment(mut sys, r)
         advance(mut sys)
         return

@@ -68,8 +68,9 @@ pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, va
     }
 }
 
-/// The written parts, and those among the rest, or none, with a register the core holds.
-const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_WIFI) | (1u32 << TAG_VRAM)
+/// The written parts, and those among the rest, or none, with a register or a memory the
+/// core holds.
+const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_WIFI) | (1u32 << TAG_GPU2D)
 
 /// Whether the core answers an access at the aligned `addr`: a written part's register,
 /// or one of its own among those `address_tag` gives to an unwritten part or to none.
@@ -79,11 +80,11 @@ pub fn core_register(tag: u32, num: u32, width: u32, addr: u32) -> bool {
     // one test for the parts that records name by the million
     if (HOLDS >> tag) & 1u32 == 0u32 { return false }
     if written(tag) { return true }
-    if (addr >> 24u32) != 4u32 { return false }
+    if (addr >> 24u32) != 4u32 { return tag == TAG_GPU2D }       // palette and OAM
     match tag {
         TAG_OTHER => true,                                  // unknown addresses and RCNT
         TAG_WIFI => num == ARM9,                            // its debug registers: it has no Wi-Fi
-        _ => num == ARM7 && width == 8u32 && addr == 0x0400_0241u32,   // WRAMSTAT
+        _ => false,
     }
 }
 
@@ -135,7 +136,7 @@ pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -
     let at: u32 = aligned(width, addr)
     // the ARM7's I/O registers end at 0x04800000
     if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
-        return off_page_read(mut sys, ar, num, width, at)
+        return if video_space(at) { video_read(sys, ar, num, width, at) } else { off_page_read(mut sys, ar, num, width, at) }
     }
     if num == ARM9 {
         match width {
@@ -155,7 +156,8 @@ pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -
 pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
     let at: u32 = aligned(width, addr)
     if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {
-        off_page_write(mut sys, num, width, at)
+        if video_space(at) { video_write(mut sys, mut ar, num, width, at, val) }
+        else { off_page_write(mut sys, num, width, at) }
         return
     }
     if num == ARM9 {

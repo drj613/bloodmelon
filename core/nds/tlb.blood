@@ -76,6 +76,9 @@ fn page_base7(sys: Sys, page: u32) -> u32 {
 @overflow(wrap)
 @inline(always)
 fn tlb_fill9(c: Cpu, mut sys: Sys, ar: Arena, addr: u32, write: bool) {
+    // no video memory is in the table: looking it up on every access would cost more than
+    // a TCM laid over it could gain
+    if video_space(addr) { return }
     let page: u32 = addr & 0xFFFF_F000u32
     if (pu_bits(c, ar, page) & (if write { PU_WRITE } else { PU_READ })) == 0u8 { return }
     let base: u32 = page_base9(sys, page)
@@ -101,6 +104,8 @@ fn tlb_fill9(c: Cpu, mut sys: Sys, ar: Arena, addr: u32, write: bool) {
 @overflow(wrap)
 @inline(always)
 fn tlb_fill7(mut sys: Sys, ar: Arena, addr: u32, write: bool) {
+    // as in `tlb_fill9`
+    if video_space(addr) { return }
     let page: u32 = addr & 0xFFFF_F000u32
     let base: u32 = page_base7(sys, page)
     if base == NO_PAGE { return }

@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `vramcheck FILE...` compares core/nds/vram*.blood with every record of vector files.
+/// `vramcheck --bench FILE...` counts instructions by kind of call.
+///
+/// Built from the package's `arena.blood` and `vram*.blood` and this file, so the
+/// namespace is the package's.
+namespace nds;
+
+shareable extern service Os {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service Addr {
+    @c_symbol("core_enter") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service Call {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+const BANK_BYTES: u64 = 0xA_4000
+const CAPTURE_BYTES: u64 = 0x8_0000
+const MEMORY_BYTES: u64 = 0xA_5000
+const VALUES: u64 = 2304
+
+struct Banks { bytes: [u8; 524288] = [0u8; 524288] }
+
+/// What a savestate holds of the video memory.
+struct Saved {
+    cnt: [u8; 9] = [0u8; 9],
+    stat: u8 = 0,
+    maps: [u32; 89] = [0u32; 89],
+    powcnt: u32 = 0,
+    memory: Vec<u8> = Vec.new(),
+}
+
+/// The console around the VRAM state. The state itself stays in its own variable:
+/// a field of the same struct as a view that is written would be copied for the call.
+struct Console {
+    flats: Vec<Vec<u8>>,
+    lcdc: Vec<Banks>,
+    powcnt: u32 = 0,
+    want_dirty: [u64; 36] = [0u64; 36],
+    want_maps: [u32; 89] = [0u32; 89],
+    saved: Saved = Saved {},
+    reached: Vec<u8>,
+}
+
+fn Console.new() -> Console {
+    let flats: Vec<Vec<u8>> = Vec.new()
+    for r in 0u32..10 { flats.push(Vec.filled(vram_view_len(r), 0u8)) }
+    Console { flats: flats, lcdc: [Banks {}], reached: Vec.filled(VALUES, 0u8) }
+}
+
+/// Differences found so far. Only the first few are printed.
+struct Report {
+    path: str,
+    scene: Vec<u8> = Vec.new(),
+    record: u64 = 0,
+    failures: u64 = 0,
+    printed: u32 = 0,
+}
+
+fn Report.differs(mut r: Report, what: str, at: u64, ours: u64, reference: u64)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    r.failures += 1
+    if r.printed < 8 {
+        r.printed += 1
+        let scene: str = std.text.from_utf8_lossy(r.scene.view_of())
+        std.sys.Stdio.write_out(
+            "${r.path} scene $scene record ${r.record}: $what at $at is $ours, reference $reference\n")?
+    }
+}
+
+fn u16_at(file: Vec<u8>, at: u64) -> u32 { std.bytes.load_u16_le(file, at).to_u32() }
+
+fn u32_at(file: Vec<u8>, at: u64) -> u32 { std.bytes.load_u32_le(file, at) }
+
+fn u64_at(file: Vec<u8>, at: u64) -> u64 { std.bytes.load_u64_le(file, at) }
+
+/// FNV-1a over 64-bit words, as the vectors hash.
+@overflow(wrap)
+fn hash_more(start: u64, data: [u8]) -> u64 {
+    let h: u64 = start
+    let i: u64 = 0
+    while i < data.len() {
+        h = (h ^ std.bytes.load_u64_le(data, i)) * 0x100_0000_01B3u64
+        i += 8
+    }
+    h
+}
+
+const HASH_START: u64 = 0xCBF2_9CE4_8422_2325
+
+fn hash_memory(ar: Arena) -> u64 {
+    let h: u64 = hash_more(HASH_START, ar.b[VRAM..VRAM + VRAM_LEN])
+    h = hash_more(h, ar.b[PALETTE..PALETTE + PALETTE_LEN])
+    hash_more(h, ar.b[OAM..OAM + OAM_LEN])
+}
+
+fn copy_in(mut ar: Arena, at: u64, file: Vec<u8>, from: u64, length: u64) {
+    let _ = std.slice.copy_bytes(mut ar.b[at..at + length], file[from..from + length])
+}
+
+fn wipe(mut to: [u8]) {
+    for i in 0u64..to.len() { to[i] = 0 }
+}
+
+/// Video memory and the views as a console that has just started holds them.
+fn clear(mut c: Console, mut ar: Arena) {
+    wipe(mut ar.b[VRAM..VRAM + VRAM_LEN])
+    wipe(mut ar.b[PALETTE..PALETTE + PALETTE_LEN])
+    wipe(mut ar.b[OAM..OAM + OAM_LEN])
+    for r in 0u64..10 { wipe(mut c.flats[r].view_of_mut()) }
+    c.powcnt = 0
+}
+
+/// The `I` record: the console as a recording finds it.
+fn load_initial(mut c: Console, mut v: Vram, mut ar: Arena, file: Vec<u8>, at: u64) -> u64 {
+    let p: u64 = at
+    copy_in(mut ar, VRAM, file, p, BANK_BYTES)
+    p += BANK_BYTES
+    copy_in(mut ar, PALETTE, file, p, PALETTE_LEN)
+    p += PALETTE_LEN
+    copy_in(mut ar, OAM, file, p, OAM_LEN)
+    p += OAM_LEN
+    vram_forget(mut v)
+    for b in 0u64..9 { v.cnt[b] = file[p + b] }
+    v.stat = file[p + 9]
+    p += 10
+    for i in 0u64..89 {
+        v.maps[i] = u16_at(file, p + i * 2)
+        c.want_maps[i] = v.maps[i]
+    }
+    p += 178
+    for i in 0u64..36 {
+        v.dirty[i] = u64_at(file, p + i * 8)
+        if v.dirty[i] != 0 { v.written |= 1u32 << (i / 4).to_u32() }
+    }
+    p += 288
+    c.powcnt = u16_at(file, p)
+    p + 2
+}
+
+/// The `K` record: registers, dirty bits and maps.
+fn compare_state(mut c: Console, v: Vram, mut r: Report, file: Vec<u8>, at: u64) -> u64
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if v.stat != file[at] { r.differs("VRAMSTAT", 0, v.stat.to_u64(), file[at].to_u64())? }
+    for b in 0u64..9 {
+        if v.cnt[b] != file[at + 1 + b] {
+            r.differs("VRAMCNT of bank", b, v.cnt[b].to_u64(), file[at + 1 + b].to_u64())?
+        }
+    }
+    let p: u64 = at + 10
+    let words: u64 = file[p].to_u64()
+    p += 1
+    c.want_dirty = [0u64; 36]
+    for i in 0u64..words {
+        c.want_dirty[file[p].to_u64()] = u64_at(file, p + 1)
+        p += 9
+    }
+    for i in 0u64..36 {
+        if v.dirty[i] != c.want_dirty[i] {
+            r.differs("dirty word", i, v.dirty[i], c.want_dirty[i])?
+            break
+        }
+    }
+    let entries: u64 = file[p].to_u64()
+    p += 1
+    for i in 0u64..entries {
+        c.want_maps[file[p].to_u64()] = u16_at(file, p + 1)
+        p += 3
+    }
+    for i in 0u64..89 {
+        if v.maps[i] != c.want_maps[i] {
+            r.differs("map entry", i, v.maps[i].to_u64(), c.want_maps[i].to_u64())?
+            break
+        }
+    }
+    p
+}
+
+/// The `X` record: one line of display capture, stored by the output stage and marked
+/// here.
+fn capture_line(mut c: Console, mut v: Vram, mut ar: Arena, file: Vec<u8>, at: u64) {
+    let cnt: u32 = u32_at(file, at)
+    let disp_cnt: u32 = u32_at(file, at + 4)
+    let vcount: u32 = u16_at(file, at + 8)
+    let line: [u32; 256] = [0u32; 256]
+    let line_3d: [u32; 256] = [0u32; 256]
+    let fifo: [u16; 256] = [0u16; 256]
+    for i in 0u64..256 {
+        line[i] = u32_at(file, at + 10 + i * 4)
+        line_3d[i] = u32_at(file, at + 1034 + i * 4)
+        fifo[i] = std.bytes.load_u16_le(file, at + 2058 + i * 2)
+    }
+    let control: render2d.OutputControl = render2d.OutputControl {
+        master_brightness_a: 0u16,
+        master_brightness_b: 0u16,
+        capture_cnt: cnt,
+        capture_enable: true,
+        screens_enabled: true,
+        lcdc_map: v.maps[0],
+    }
+    let a: render2d.Engine = render2d.Engine.new(0)
+    let b: render2d.Engine = render2d.Engine.new(1)
+    a.disp_cnt = disp_cnt
+    let out_a: [u32; 256] = [0u32; 256]
+    let out_b: [u32; 256] = [0u32; 256]
+    let _ = std.slice.copy_bytes(mut c.lcdc[0].bytes, ar.b[VRAM..VRAM + CAPTURE_BYTES])
+    let written: Option<u32> = render2d.output_line(a, b, control, vcount, line, line, line_3d,
+                                                    fifo, mut c.lcdc[0].bytes, mut out_a, mut out_b)
+    let _ = std.slice.copy_bytes(mut ar.b[VRAM..VRAM + CAPTURE_BYTES], c.lcdc[0].bytes)
+    if written is .Some(block) { vram_mark_capture(mut v, block) }
+}
+
+fn save(mut c: Console, v: Vram, ar: Arena) {
+    c.saved.cnt = v.cnt
+    c.saved.stat = v.stat
+    c.saved.maps = v.maps
+    c.saved.powcnt = c.powcnt
+    c.saved.memory = Vec.filled(MEMORY_BYTES, 0u8)
+    let _ = std.slice.copy_bytes(mut c.saved.memory[0u64..BANK_BYTES], ar.b[VRAM..VRAM + VRAM_LEN])
+    let _ = std.slice.copy_bytes(mut c.saved.memory[BANK_BYTES..BANK_BYTES + PALETTE_LEN],
+                                 ar.b[PALETTE..PALETTE + PALETTE_LEN])
+    let _ = std.slice.copy_bytes(mut c.saved.memory[BANK_BYTES + PALETTE_LEN..MEMORY_BYTES],
+                                 ar.b[OAM..OAM + OAM_LEN])
+}
+
+fn load(mut c: Console, mut v: Vram, mut ar: Arena) {
+    clear(mut c, mut ar)
+    v.cnt = c.saved.cnt
+    v.stat = c.saved.stat
+    v.maps = c.saved.maps
+    c.powcnt = c.saved.powcnt
+    copy_in(mut ar, VRAM, c.saved.memory, 0, BANK_BYTES)
+    copy_in(mut ar, PALETTE, c.saved.memory, BANK_BYTES, PALETTE_LEN)
+    copy_in(mut ar, OAM, c.saved.memory, BANK_BYTES + PALETTE_LEN, OAM_LEN)
+    vram_forget(mut v)
+}
+
+/// Runs one record other than `R` and `W`; returns where the next one starts.
+fn other_record(mut c: Console, mut v: Vram, mut ar: Arena, mut r: Report, file: Vec<u8>,
+                tag: u8, at: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if tag == 'F' {
+        let area: u64 = file[at].to_u64()
+        let changed: bool = vram_refresh(mut v, ar, area.to_u32(), mut c.flats[area].view_of_mut())
+        if file[at + 1] != 2 && changed != (file[at + 1] == 1) {
+            r.differs("changed flag of area", area, if changed { 1u64 } else { 0u64 },
+                      file[at + 1].to_u64())?
+        }
+        let got: u64 = hash_more(HASH_START, c.flats[area].view_of())
+        if got != u64_at(file, at + 2) {
+            r.differs("view hash of area", area, got, u64_at(file, at + 2))?
+        }
+        at + 10
+    } else if tag == 'K' {
+        compare_state(mut c, v, mut r, file, at)?
+    } else if tag == 'C' {
+        let bank: u32 = file[at].to_u32()
+        vram_write_cnt(mut v, bank, file[at + 1].to_u32())
+        c.reached[bank.to_u64() * 256 + v.cnt[bank.to_u64()].to_u64()] = 1
+        at + 2
+    } else if tag == 'P' {
+        c.powcnt = u16_at(file, at)
+        at + 2
+    } else if tag == 'S' {
+        let offset: u64 = u32_at(file, at).to_u64()
+        let length: u64 = u16_at(file, at + 4).to_u64()
+        copy_in(mut ar, VRAM + offset, file, at + 6, length)
+        at + 6 + length
+    } else if tag == 'M' {
+        vram_mark_capture(mut v, u16_at(file, at))
+        at + 2
+    } else if tag == 'X' {
+        capture_line(mut c, mut v, mut ar, file, at)
+        at + 2570
+    } else if tag == 'A' {
+        let got: u64 = hash_memory(ar)
+        if got != u64_at(file, at) { r.differs("hash of video memory", 0, got, u64_at(file, at))? }
+        for area in 0u64..10 {
+            let want: u64 = u64_at(file, at + 8 + area * 8)
+            let view: u64 = hash_more(HASH_START, c.flats[area].view_of())
+            if view != want { r.differs("hash of the view of area", area, view, want)? }
+        }
+        at + 88
+    } else if tag == 'N' {
+        let length: u64 = file[at].to_u64()
+        r.scene.clear()
+        for i in 0u64..length { r.scene.push(file[at + 1 + i]) }
+        at + 1 + length
+    } else if tag == 'Z' {
+        clear(mut c, mut ar)
+        v = Vram {}
+        c.want_maps = [0u32; 89]
+        at
+    } else if tag == 'I' {
+        load_initial(mut c, mut v, mut ar, file, at)
+    } else if tag == 'V' {
+        save(mut c, v, ar)
+        at
+    } else if tag == 'L' {
+        load(mut c, mut v, mut ar)
+        at
+    } else {
+        r.differs("record tag", at - 1, tag.to_u64(), 0)?
+        file.len()
+    }
+}
+
+fn run_file(mut c: Console, mut ar: Arena, mut r: Report, file: Vec<u8>)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let v: Vram = Vram {}
+    clear(mut c, mut ar)
+    let at: u64 = 8
+    while at < file.len() {
+        let tag: u8 = file[at]
+        at += 1
+        r.record += 1
+        if tag == 'R' || tag == 'W' {
+            let cpu: u8 = file[at]
+            let size: u32 = file[at + 1].to_u32()
+            let address: u32 = u32_at(file, at + 2)
+            let value: u32 = u32_at(file, at + 6)
+            if tag == 'R' {
+                // the ARM7 reads VRAMSTAT in its registers
+                let got: u32 = if cpu == 0 {
+                    vram_read9(v, ar, c.powcnt, address, size)
+                } else if address == 0x0400_0240 {
+                    v.stat.to_u32()
+                } else {
+                    vram_read7(v, ar, address, size)
+                }
+                if got != value {
+                    r.differs(if cpu == 0 { "ARM9 read" } else { "ARM7 read" }, address.to_u64(),
+                              got.to_u64(), value.to_u64())?
+                }
+            } else if cpu == 0 {
+                vram_write9(mut v, mut ar, c.powcnt, address, size, value)
+            } else {
+                vram_write7(v, mut ar, address, size, value)
+            }
+            at += 10
+        } else {
+            at = other_record(mut c, mut v, mut ar, mut r, file, tag, at)?
+        }
+    }
+}
+
+// Counting
+
+const KINDS: u64 = 11
+const CNT_WRITE: u64 = 8
+const VIEW_SAME: u64 = 9
+const VIEW_COPIED: u64 = 10
+
+/// Instructions by kind of call, each call counted on its own.
+struct Cost {
+    calls: [u64; 11] = [0u64; 11],
+    instructions: [u64; 11] = [0u64; 11],
+    /// What a pair of counter reads costs.
+    empty: u64 = 0,
+}
+
+fn spent(before: std.perf.HwSample, after: std.perf.HwSample) -> u64 {
+    std.perf.HwSample.diff(after, before).instructions ?? 0u64
+}
+
+@overflow(wrap)
+fn Cost.one(mut cost: Cost, kind: u64, count: u64) {
+    cost.calls[kind] += 1
+    cost.instructions[kind] += if count > cost.empty { count - cost.empty } else { 0 }
+}
+
+/// The `R` and `W` records.
+@overflow(wrap)
+fn count_access(mut v: Vram, mut ar: Arena, mut cost: Cost, powcnt: u32,
+                counters: std.perf.HwCounters, file: Vec<u8>, tag: u8, at: u64) {
+    let cpu: u8 = file[at]
+    let size: u32 = file[at + 1].to_u32()
+    let address: u32 = u32_at(file, at + 2)
+    let value: u32 = u32_at(file, at + 6)
+    let write: u64 = if tag == 'W' { 1u64 } else { 0u64 }
+    let kind: u64 = if cpu != 0 { 6 + write } else { write * 3 + (size >> 1).to_u64() }
+    let before: std.perf.HwSample = counters.read()
+    if kind < 3 {
+        let _ = vram_read9(v, ar, powcnt, address, size).black_box()
+    } else if kind < 6 {
+        vram_write9(mut v, mut ar, powcnt, address, size, value)
+    } else if kind == 6 {
+        let _ = vram_read7(v, ar, address, size).black_box()
+    } else {
+        vram_write7(v, mut ar, address, size, value)
+    }
+    cost.one(kind, spent(before, counters.read()))
+}
+
+fn count_file(mut c: Console, mut ar: Arena, mut r: Report, mut cost: Cost,
+              counters: std.perf.HwCounters, file: Vec<u8>)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let v: Vram = Vram {}
+    clear(mut c, mut ar)
+    let at: u64 = 8
+    while at < file.len() {
+        let tag: u8 = file[at]
+        at += 1
+        if tag == 'R' && u32_at(file, at + 2) == 0x0400_0240 {
+            at += 10        // VRAMSTAT, a register
+        } else if tag == 'R' || tag == 'W' {
+            count_access(mut v, mut ar, mut cost, c.powcnt, counters, file, tag, at)
+            at += 10
+        } else if tag == 'F' {
+            let area: u64 = file[at].to_u64()
+            let before: std.perf.HwSample = counters.read()
+            let changed: bool = vram_refresh(mut v, ar, area.to_u32(),
+                                             mut c.flats[area].view_of_mut())
+            cost.one(if changed { VIEW_COPIED } else { VIEW_SAME }, spent(before, counters.read()))
+            at += 10
+        } else if tag == 'C' {
+            let bank: u32 = file[at].to_u32()
+            let value: u32 = file[at + 1].to_u32()
+            let before: std.perf.HwSample = counters.read()
+            vram_write_cnt(mut v, bank, value)
+            cost.one(CNT_WRITE, spent(before, counters.read()))
+            at += 2
+        } else {
+            at = other_record(mut c, mut v, mut ar, mut r, file, tag, at)?
+        }
+    }
+}
+
+fn report_cost(cost: Cost) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let names: [str; 11] = ["ARM9 read8", "ARM9 read16", "ARM9 read32", "ARM9 write8",
+        "ARM9 write16", "ARM9 write32", "ARM7 read", "ARM7 write", "VRAMCNT write",
+        "view, nothing to copy", "view, copied"]
+    std.sys.Stdio.write_out("Blood: kind, calls, instructions, each\n")?
+    for k in 0u64..KINDS {
+        let calls: u64 = cost.calls[k]
+        if calls == 0 { continue }
+        let name: str = names[k].clone()
+        let total: u64 = cost.instructions[k]
+        let tenths: u64 = total * 10 / calls
+        std.sys.Stdio.write_out("$name: $calls $total ${tenths / 10}.${tenths % 10}\n")?
+    }
+}
+
+@overflow(wrap)
+fn overhead(counters: std.perf.HwCounters) -> u64 {
+    let total: u64 = 0
+    for i in 0u32..1000 {
+        let before: std.perf.HwSample = counters.read()
+        total += spent(before, counters.read())
+    }
+    total / 1000
+}
+
+fn run(mut ar: Arena, paths: Vec<str>, first: u64, counting: bool) -> u8
+        needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let failures: u64 = 0
+    let c: Console = Console.new()
+    let counters: std.perf.HwCounters = if counting {
+        std.perf.HwCounters.open()
+    } else {
+        std.perf.HwCounters.none()
+    }
+    defer counters.close()
+    if counting && counters.read().instructions is .None {
+        std.sys.Stdio.write_out(
+            "vramcheck: the instruction counter does not open (perf_event_open)\n")?
+        return 2
+    }
+    let cost: Cost = Cost { empty: if counting { overhead(counters) } else { 0 } }
+    for i in first..paths.len() {
+        let file: Vec<u8> = std.sys.Fs.read(paths[i])?
+        if file.len() < 8 || u32_at(file, 0) != 0x5656_5256 || u32_at(file, 4) != 1 {
+            std.sys.Stdio.write_out("${paths[i]}: not a version 1 vector file\n")?
+            return 2
+        }
+        let r: Report = Report { path: paths[i].clone() }
+        if counting {
+            count_file(mut c, mut ar, mut r, mut cost, counters, file)?
+        } else {
+            run_file(mut c, mut ar, mut r, file)?
+            std.sys.Stdio.write_out("${paths[i]}: ${r.record} records, ${r.failures} differ\n")?
+        }
+        failures += r.failures
+    }
+    if counting {
+        report_cost(cost)?
+    } else {
+        let reached: u64 = 0
+        for i in 0u64..VALUES { reached += c.reached[i].to_u64() }
+        std.sys.Stdio.write_out("mapping values written: $reached\n")?
+    }
+    if failures == 0 { 0 } else { 1 }
+}
+
+fn dispatch(mut ar: Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+        fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() >= 2 && args[0] == "--bench" { return run(mut ar, args, 1, true)? }
+    if args.len() >= 1 && args[0] != "--bench" { return run(mut ar, args, 0, false)? }
+    std.sys.Stdio.write_out("usage: vramcheck [--bench] FILE...\n")?
+    2u8
+}
+
+/// The arena is too large for a stack, so it is mapped and passed in here by address.
+@c_fn("core_enter")
+fn core_enter(mut ar: Arena) -> u32 {
+    provide { std.sys.Host } {
+        match try dispatch(mut ar) {
+            .Ok { value } => value.to_u32(),
+            .Err { error: _ } => 2u32,
+        }
+    }
+}
+
+fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+    if at <= 0i64 {
+        std.sys.Stdio.eprintln("vramcheck: cannot map the arena")
+        return 2u8
+    }
+    Call.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Os, Addr, Call } {
+            start()
+        }
+    }
+}

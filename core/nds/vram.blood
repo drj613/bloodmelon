@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU.h, GPU.cpp, NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// Video memory: which of the nine banks answers where (VRAMCNT), and what both CPUs
+/// read and write there, palettes and OAM included. The banks, palettes and OAM are in
+/// the arena. The renderers read flat copies of the mappings, which `vram_views.blood`
+/// keeps.
+namespace nds;
+
+/// First entry of each mapping in `Vram.maps`, which lists them as a savestate does.
+/// An entry is a set of banks, one bit each.
+const MAP_LCDC: u32 = 0
+const MAP_ABG: u32 = 1             // 32 entries of 16 KiB
+const MAP_AOBJ: u32 = 33           // 16 of 16 KiB
+const MAP_BBG: u32 = 49            // 8 of 16 KiB
+const MAP_BOBJ: u32 = 57           // 8 of 16 KiB
+const MAP_ABG_EXT_PAL: u32 = 65    // 4 of 8 KiB
+const MAP_AOBJ_EXT_PAL: u32 = 69
+const MAP_BBG_EXT_PAL: u32 = 70    // 4 of 8 KiB
+const MAP_BOBJ_EXT_PAL: u32 = 74
+const MAP_TEXTURE: u32 = 75        // 4 of 128 KiB
+const MAP_TEX_PAL: u32 = 79        // 8 of 16 KiB
+const MAP_ARM7: u32 = 87           // 2 of 128 KiB
+
+/// A savestate holds `cnt`, `stat` and `maps` as they are. The reference only ever
+/// writes the values below, so a loader has to refuse any other:
+/// - `cnt[b]` has only the bits of `cnt_bits(b)`.
+/// - `stat` has only bits 0 and 1, and bit `n` only while `cnt[2 + n] & 0x87` is 0x82.
+/// - `maps` follows from `cnt`: bank `b` has its bit in the entries `placement(b, cnt[b])`
+///   names if bit 7 of `cnt[b]` is set, and in no other entry.
+@derive(Copy)
+pub struct Vram {
+    /// VRAMCNT_A to VRAMCNT_I, unused bits dropped.
+    cnt: [u8; 9] = [0u8; 9],
+    /// VRAMSTAT: which of banks C and D the ARM7 has. Writing the value `cnt` already
+    /// holds clears the bank's bit and leaves the bank with the ARM7.
+    stat: u8 = 0,
+    maps: [u32; 89] = [0u32; 89],
+    /// Written 512-byte blocks, 256 bits to a bank. Banks smaller than 128 KiB use the
+    /// first of theirs.
+    dirty: [u64; 36] = [0u64; 36],
+    /// Every bank with a block in `dirty` has its bit here. A bank without one may too.
+    written: u32 = 0,
+    /// Entries 1 to 86 of `maps`, those views are made of, as a view last saw them.
+    /// 0x8000 is no bank, so it never matches.
+    seen: [u16; 86] = [0x8000u16; 86],
+    /// Bit `k` is set if a VRAMCNT write placed or removed a bank in view `k` since the
+    /// view last looked.
+    moved: u32 = 0x3FF,
+    /// The banks each view was made of when it last looked.
+    seen_banks: [u32; 10] = [0u32; 10],
+}
+
+/// Where bank `b` starts in the arena's VRAM, and the address bits it decodes. The
+/// tables have 16 places so that an index masked to them needs no check.
+const BANK_BASES: [u32; 16] = [0x0_0000, 0x2_0000, 0x4_0000, 0x6_0000, 0x8_0000, 0x9_0000,
+    0x9_4000, 0x9_8000, 0xA_0000, 0, 0, 0, 0, 0, 0, 0]
+const BANK_MASKS: [u32; 16] = [0x1_FFFF, 0x1_FFFF, 0x1_FFFF, 0x1_FFFF, 0xFFFF, 0x3FFF,
+    0x3FFF, 0x7FFF, 0x3FFF, 0, 0, 0, 0, 0, 0, 0]
+
+@inline(always)
+fn bank_base(b: u32) -> u64 { BANK_BASES[(b & 15u32).to_u64()].to_u64() }
+
+@inline(always)
+fn bank_mask(b: u32) -> u32 { BANK_MASKS[(b & 15u32).to_u64()] }
+
+/// Where a VRAMCNT value puts a bank: `maps[first + i]` for every bit `i` of `entries`.
+/// `views` has the bit of the view those entries are part of, if any.
+struct Placement {
+    first: u32,
+    entries: u32,
+    views: u32,
+}
+
+/// Entries of view `view_id`, counted from its entry `index`.
+@inline(always)
+@overflow(wrap)
+fn in_view(view_id: u32, index: u32, entries: u32) -> Placement {
+    Placement { first: shape(view_id).first + index, entries: entries, views: 1u32 << view_id }
+}
+
+/// The bits of VRAMCNT that bank `bank` has.
+@inline
+fn cnt_bits(bank: u32) -> u32 {
+    match bank {
+        0u32 | 1u32 => 0x9Bu32,
+        4u32 => 0x87u32,
+        7u32 | 8u32 => 0x83u32,
+        _ => 0x9Fu32,
+    }
+}
+
+/// The mapping `cnt` selects for `bank`, when bit 7 enables it.
+@inline(always)     // so that no Placement goes through memory
+@overflow(wrap)
+fn placement(bank: u32, cnt: u32) -> Placement {
+    let ofs: u32 = (cnt >> 3u32) & 7u32
+    // F and G step by 16 KiB, then by 64 KiB
+    let fg: u32 = (ofs & 1u32) + ((ofs & 2u32) << 1u32)
+    let none: Placement = Placement { first: 0u32, entries: 0u32, views: 0u32 }
+    let lcdc: Placement = Placement { first: MAP_LCDC, entries: 1u32, views: 0u32 }
+    match bank {
+        0u32 | 1u32 => match cnt & 3u32 {
+            0u32 => lcdc,
+            1u32 => in_view(VIEW_ABG, (ofs & 3u32) << 3u32, 0xFFu32),
+            2u32 => in_view(VIEW_AOBJ, (ofs & 1u32) << 3u32, 0xFFu32),
+            _ => in_view(VIEW_TEXTURE, ofs & 3u32, 1u32),
+        },
+        2u32 | 3u32 => match cnt & 7u32 {
+            0u32 => lcdc,
+            1u32 => in_view(VIEW_ABG, ofs << 3u32, 0xFFu32),
+            2u32 => Placement { first: MAP_ARM7 + (ofs & 1u32), entries: 1u32, views: 0u32 },
+            3u32 => in_view(VIEW_TEXTURE, ofs, 1u32),
+            4u32 => in_view(if bank == 2u32 { VIEW_BBG } else { VIEW_BOBJ }, 0u32, 0xFFu32),
+            _ => none,
+        },
+        4u32 => match cnt & 7u32 {
+            0u32 => lcdc,
+            1u32 => in_view(VIEW_ABG, 0u32, 0xFu32),
+            2u32 => in_view(VIEW_AOBJ, 0u32, 0xFu32),
+            3u32 => in_view(VIEW_TEX_PAL, 0u32, 0xFu32),
+            4u32 => in_view(VIEW_ABG_EXT_PAL, 0u32, 0xFu32),
+            _ => none,
+        },
+        5u32 | 6u32 => match cnt & 7u32 {
+            0u32 => lcdc,
+            1u32 => in_view(VIEW_ABG, fg, 5u32),
+            2u32 => in_view(VIEW_AOBJ, fg, 5u32),
+            3u32 => in_view(VIEW_TEX_PAL, fg, 1u32),
+            4u32 => in_view(VIEW_ABG_EXT_PAL, (ofs & 1u32) << 1u32, 3u32),
+            5u32 => in_view(VIEW_AOBJ_EXT_PAL, 0u32, 1u32),
+            _ => none,
+        },
+        7u32 => match cnt & 3u32 {
+            0u32 => lcdc,
+            1u32 => in_view(VIEW_BBG, 0u32, 0x33u32),
+            2u32 => in_view(VIEW_BBG_EXT_PAL, 0u32, 0xFu32),
+            _ => none,
+        },
+        _ => match cnt & 3u32 {
+            0u32 => lcdc,
+            1u32 => in_view(VIEW_BBG, 0u32, 0xCCu32),
+            2u32 => in_view(VIEW_BOBJ, 0u32, 0xFFu32),
+            _ => in_view(VIEW_BOBJ_EXT_PAL, 0u32, 1u32),
+        },
+    }
+}
+
+@overflow(wrap)
+fn place(mut v: Vram, to: Placement, bank: u32, mapped: bool) {
+    v.moved |= to.views
+    let bit: u32 = 1u32 << bank
+    let left: u32 = to.entries
+    while left != 0u32 {
+        let e: u64 = (to.first + left.trailing_zeros()).to_u64()
+        v.maps[e] = if mapped { v.maps[e] | bit } else { v.maps[e] & ~bit }
+        left &= left - 1u32
+    }
+}
+
+/// A write of VRAMCNT for bank 0 (A) to 8 (I).
+@overflow(wrap)
+pub fn vram_write_cnt(mut v: Vram, bank: u32, value: u32) {
+    let b: u64 = bank.to_u64()
+    let cnt: u32 = value & cnt_bits(bank)
+    let old: u32 = v.cnt[b].to_u32()
+    v.cnt[b] = cnt.to_u8()
+    // C and D drop their VRAMSTAT bit even when the value is the one they hold, and only
+    // a change below sets it again
+    let cd: bool = bank == 2u32 || bank == 3u32
+    if cd { v.stat = v.stat & (~(1u32 << (bank - 2u32))).to_u8() }
+    if old == cnt { return }
+    if (old & 0x80u32) != 0u32 { place(mut v, placement(bank, old), bank, false) }
+    if (cnt & 0x80u32) == 0u32 { return }
+    place(mut v, placement(bank, cnt), bank, true)
+    if cd && (cnt & 7u32) == 2u32 {
+        // the ARM7 writes the bank unseen, so all of it counts as written
+        for i in 0u64..4u64 { v.dirty[b * 4u64 + i] = 0xFFFF_FFFF_FFFF_FFFFu64 }
+        v.written |= 1u32 << bank
+        v.stat = v.stat | (1u32 << (bank - 2u32)).to_u8()
+    }
+}
+
+// CPU accesses. `size` is 1, 2 or 4 bytes. The caller has aligned `addr` to it, as the
+// buses in data.blood do, and nothing here masks it.
+
+@inline(always)
+fn get_le(from: [u8], at: u64, size: u32) -> u32 {
+    match size {
+        1u32 => from[at].to_u32(),
+        2u32 => std.bytes.load_u16_le(from, at).to_u32(),
+        _ => std.bytes.load_u32_le(from, at),
+    }
+}
+
+@inline(always)
+fn put_le(mut to: [u8], at: u64, size: u32, val: u32) {
+    match size {
+        1u32 => to[at] = val.to_u8(),
+        2u32 => std.bytes.store_u16_le_slice(mut to, at, val.to_u16()),
+        _ => std.bytes.store_u32_le_slice(mut to, at, val),
+    }
+}
+
+/// Marks the 512-byte block at `offset` of bank `b` written.
+@inline(always)
+@overflow(wrap)
+fn mark_written(mut v: Vram, b: u32, offset: u32) {
+    let block: u32 = offset >> 9u32
+    let word: u64 = (b * 4u32 + (block >> 6u32)).to_u64()
+    v.dirty[word] = v.dirty[word] | (1u64 << (block & 63u32))
+}
+
+/// The `maps` entry of an ARM9 address outside the LCDC area.
+@inline(always)
+@overflow(wrap)
+fn entry9(addr: u32) -> u64 {
+    let page: u32 = addr >> 14u32
+    let e: u32 = match (addr >> 21u32) & 3u32 {
+        0u32 => MAP_ABG + (page & 31u32),
+        1u32 => MAP_BBG + (page & 7u32),
+        2u32 => MAP_AOBJ + (page & 15u32),
+        _ => MAP_BOBJ + (page & 7u32),
+    }
+    e.to_u64()
+}
+
+/// Banks that overlap read as the OR of what each holds there.
+@overflow(wrap)
+fn read_banks(ar: Arena, banks: u32, addr: u32, size: u32) -> u32 {
+    let left: u32 = banks
+    let value: u32 = 0u32
+    while left != 0u32 {
+        let b: u32 = left.trailing_zeros()
+        let at: u64 = bank_base(b) + (addr & bank_mask(b)).to_u64()
+        value |= get_le(ar.b[VRAM..VRAM + VRAM_LEN], at, size)
+        left &= left - 1u32
+    }
+    value
+}
+
+/// Every bank mapped there takes a write.
+@overflow(wrap)
+fn write_banks(mut v: Vram, mut ar: Arena, banks: u32, addr: u32, size: u32, val: u32) {
+    let left: u32 = banks
+    if left == 0u32 { return }
+    v.written |= left
+    while left != 0u32 {
+        let b: u32 = left.trailing_zeros()
+        let offset: u32 = addr & bank_mask(b)
+        put_le(mut ar.b[VRAM..VRAM + VRAM_LEN], bank_base(b) + offset.to_u64(), size, val)
+        mark_written(mut v, b, offset)
+        left &= left - 1u32
+    }
+}
+
+/// The bank at `offset` of the LCDC area, which holds A to I one after the other.
+@inline(always)
+fn lcdc_bank(offset: u32) -> u32 {
+    if offset < 0x8_0000u32 { return offset >> 17u32 }
+    match (offset - 0x8_0000u32) >> 14u32 {
+        0u32 | 1u32 | 2u32 | 3u32 => 4u32,
+        4u32 => 5u32,
+        5u32 => 6u32,
+        6u32 | 7u32 => 7u32,
+        _ => 8u32,
+    }
+}
+
+/// POWCNT1 cuts an engine's palettes and OAM off: they read zero and drop writes.
+@inline(always)
+fn engine_powered(powcnt1: u32, addr: u32) -> bool {
+    (powcnt1 & (if (addr & 0x400u32) != 0u32 { 1u32 << 9u32 } else { 1u32 << 1u32 })) != 0u32
+}
+
+/// An ARM9 read of 05xxxxxx (palettes), 06xxxxxx (VRAM) or 07xxxxxx (OAM).
+@overflow(wrap)
+pub fn vram_read9(v: Vram, ar: Arena, powcnt1: u32, addr: u32, size: u32) -> u32 {
+    let top: u32 = addr >> 24u32
+    if top == 6u32 {
+        if (addr & 0x0080_0000u32) == 0u32 {
+            let banks: u32 = v.maps[entry9(addr)]
+            return read_banks(ar, banks, addr, size)
+        }
+        // LCDC: a bank is there only while its VRAMCNT puts it there
+        let offset: u32 = addr & 0xF_FFFFu32
+        if offset.to_u64() >= VRAM_LEN { return 0u32 }
+        if (v.maps[MAP_LCDC.to_u64()] & (1u32 << lcdc_bank(offset))) == 0u32 { return 0u32 }
+        return get_le(ar.b[VRAM..VRAM + VRAM_LEN], offset.to_u64(), size)
+    }
+    if !engine_powered(powcnt1, addr) { return 0u32 }
+    let at: u64 = (addr & 0x7FFu32).to_u64()
+    if top == 5u32 {
+        get_le(ar.b[PALETTE..PALETTE + PALETTE_LEN], at, size)
+    } else {
+        get_le(ar.b[OAM..OAM + OAM_LEN], at, size)
+    }
+}
+
+/// An ARM9 write there. 8-bit writes are dropped.
+@overflow(wrap)
+pub fn vram_write9(mut v: Vram, mut ar: Arena, powcnt1: u32, addr: u32, size: u32, val: u32) {
+    if size == 1u32 { return }
+    let top: u32 = addr >> 24u32
+    if top == 6u32 {
+        if (addr & 0x0080_0000u32) == 0u32 {
+            let banks: u32 = v.maps[entry9(addr)]
+            write_banks(mut v, mut ar, banks, addr, size, val)
+            return
+        }
+        let offset: u32 = addr & 0xF_FFFFu32
+        if offset.to_u64() >= VRAM_LEN { return }
+        let b: u32 = lcdc_bank(offset)
+        let lcdc: u32 = v.maps[MAP_LCDC.to_u64()]
+        if (lcdc & (1u32 << b)) == 0u32 { return }
+        put_le(mut ar.b[VRAM..VRAM + VRAM_LEN], offset.to_u64(), size, val)
+        mark_written(mut v, b, offset & bank_mask(b))
+        // every bank in this mode, not only `b`: that is cheaper, and no view holds one
+        v.written |= lcdc
+        return
+    }
+    if !engine_powered(powcnt1, addr) { return }
+    let at: u64 = (addr & 0x7FFu32).to_u64()
+    if top == 5u32 {
+        put_le(mut ar.b[PALETTE..PALETTE + PALETTE_LEN], at, size, val)
+    } else {
+        put_le(mut ar.b[OAM..OAM + OAM_LEN], at, size, val)
+    }
+}
+
+/// An ARM7 read of 06xxxxxx: banks C and D when they are its, at two 128 KiB places.
+@overflow(wrap)
+pub fn vram_read7(v: Vram, ar: Arena, addr: u32, size: u32) -> u32 {
+    read_banks(ar, v.maps[(MAP_ARM7 + ((addr >> 17u32) & 1u32)).to_u64()], addr, size)
+}
+
+/// An ARM7 write there, 8 bits included. No view can see these banks, so nothing is
+/// marked.
+@overflow(wrap)
+pub fn vram_write7(v: Vram, mut ar: Arena, addr: u32, size: u32, val: u32) {
+    let banks: u32 = v.maps[(MAP_ARM7 + ((addr >> 17u32) & 1u32)).to_u64()]
+    let left: u32 = banks
+    while left != 0u32 {
+        let b: u32 = left.trailing_zeros()
+        let at: u64 = bank_base(b) + (addr & bank_mask(b)).to_u64()
+        put_le(mut ar.b[VRAM..VRAM + VRAM_LEN], at, size, val)
+        left &= left - 1u32
+    }
+}
+
+/// Marks what display capture wrote. `block` counts 512-byte blocks from the start of
+/// bank A, 256 to a bank, and may lie in the bank after the one that was written.
+@overflow(wrap)
+pub fn vram_mark_capture(mut v: Vram, block: u32) {
+    let word: u64 = (block >> 6u32).to_u64()
+    v.dirty[word] = v.dirty[word] | (1u64 << (block & 63u32))
+    v.written |= 1u32 << (block >> 8u32)
+}

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (NDS.cpp, ARM.cpp). Copyright 2016-2026 melonDS team.
 
-/// The two buses. RAM and BIOS are here; every other address goes to `io_read` and
-/// `io_write`, with the CPU's lines handed to `sys` around the call.
+/// The two buses. RAM and BIOS are here. Video memory answers directly when no stream is
+/// open; every other address goes to `io_read` and `io_write`, with the CPU's lines handed to
+/// `sys` around the call.
 namespace nds;
 
 @inline(always)
@@ -43,6 +44,11 @@ fn take_back(num: u32, mut c: Cpu, sys: Sys) {
     if c.kicked { c.saved = sys.guest.lines[n].target } else { c.target = sys.guest.lines[n].target }
     if (c.irq | c.halted) != 0u32 { kick(mut c) }
 }
+
+/// Video memory moves none of the CPU's lines, so with no record to make it needs neither
+/// the hand-over nor the way through the registers.
+@inline(always)
+pub fn video_direct(sys: Sys, addr: u32) -> bool { video_space(addr) && !recording(sys) && !sys.host.open_bus }
 
 @inline(always)
 fn cpu_io_read(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena, width: u32, addr: u32) -> u32 {
@@ -131,12 +137,15 @@ fn bus9_read(mut c: Cpu, mut sys: Sys, mut ar: Arena, at: u32, size: u32) -> u32
     let addr: u32 = at & ~(size - 1u32)
     let v: u32 = 0u32
     if ram_read9(sys, ar, addr, size, mut v) { return v }
+    if video_direct(sys, addr) { return video_read(sys, ar, ARM9, size << 3u32, addr) }
     io_read9(mut c, mut sys, mut ar, size << 3u32, addr)
 }
 
 @inline(always)
 fn bus9_write(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
-    if !ram_write9(sys, mut ar, addr, size, val) { io_write9(mut c, mut sys, mut ar, size << 3u32, addr, val) }
+    if ram_write9(sys, mut ar, addr, size, val) { return }
+    if video_direct(sys, addr) { video_write(mut sys, mut ar, ARM9, size << 3u32, addr, val) }
+    else { io_write9(mut c, mut sys, mut ar, size << 3u32, addr, val) }
 }
 
 pub fn bus9_read32(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32) -> u32 { bus9_read(mut c, mut sys, mut ar, addr, 4u32) }
@@ -199,12 +208,15 @@ fn bus7_read(mut c: Cpu, mut sys: Sys, mut ar: Arena, at: u32, size: u32) -> u32
     let addr: u32 = at & ~(size - 1u32)
     let v: u32 = 0u32
     if ram_read7(sys, ar, c.r[15u64], addr, size, mut v) { return v }
+    if video_direct(sys, addr) { return video_read(sys, ar, ARM7, size << 3u32, addr) }
     io_read7(mut c, mut sys, mut ar, size << 3u32, addr)
 }
 
 @inline(always)
 fn bus7_write(mut c: Cpu, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
-    if !ram_write7(sys, mut ar, addr, size, val) { io_write7(mut c, mut sys, mut ar, size << 3u32, addr, val) }
+    if ram_write7(sys, mut ar, addr, size, val) { return }
+    if video_direct(sys, addr) { video_write(mut sys, mut ar, ARM7, size << 3u32, addr, val) }
+    else { io_write7(mut c, mut sys, mut ar, size << 3u32, addr, val) }
 }
 
 @inline(always)

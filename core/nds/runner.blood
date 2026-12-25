@@ -221,12 +221,19 @@ fn push_ram(mut out: std.bytes.Bytes, ar: Arena) {
     push_digest(mut out, xxh64(ar.b[DTCM..DTCM + DTCM_LEN]))
 }
 
+/// Banks A to I one after another, the palettes and OAM, as the reference hashes them.
+fn push_video(mut out: std.bytes.Bytes, ar: Arena) {
+    push_digest(mut out, xxh64(ar.b[VRAM..VRAM + VRAM_LEN]))
+    push_digest(mut out, xxh64(ar.b[PALETTE..PALETTE + PALETTE_LEN]))
+    push_digest(mut out, xxh64(ar.b[OAM..OAM + OAM_LEN]))
+}
+
 fn push_trace(mut out: std.bytes.Bytes, t: TraceHash) {
     out.push_str("\t${t.n}")
     push_digest(mut out, trace_hash(t))
 }
 
-const HEADER: str = "# oracle-replay v1\nframe\tlines\tarm9_ts\tarm7_ts\tsys_ts\tarm9_r15\tarm9_cpsr\tarm9_regs\tarm9_bank\tarm7_r15\tarm7_cpsr\tarm7_regs\tarm7_bank\tmainram\tswram\twram7\titcm\tdtcm\tarm9_insns_n\tarm9_insns\tarm7_insns_n\tarm7_insns\n"
+const HEADER: str = "# oracle-replay v1\nframe\tlines\tarm9_ts\tarm7_ts\tsys_ts\tarm9_r15\tarm9_cpsr\tarm9_regs\tarm9_bank\tarm7_r15\tarm7_cpsr\tarm7_regs\tarm7_bank\tmainram\tswram\twram7\titcm\tdtcm\tvram\tpalette\toam\tarm9_insns_n\tarm9_insns\tarm7_insns_n\tarm7_insns\n"
 
 fn actions_of(o: Options) -> StopActions {
     let actions: StopActions = StopActions { print: o.print_hits, pause: o.pause }
@@ -262,6 +269,7 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
         push_cpu(mut out, c9)
         push_cpu(mut out, c7)
         push_ram(mut out, ar)
+        push_video(mut out, ar)
         push_trace(mut out, sys.host.trace[0u64])
         push_trace(mut out, sys.host.trace[1u64])
         out.push_str("\n")

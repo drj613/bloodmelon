@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU_Soft.cpp). Copyright 2016-2026 melonDS team.
+
+/// Display capture's writes to VRAM (`SoftRenderer::DoCapture`). Where a line goes is here.
+/// Its pixels are the 2D engine's, which is not written: they come from the stream.
+namespace nds;
+
+/// Line `line`, 0 to 191, of a frame that captures.
+@overflow(wrap)
+pub fn capture_line(mut sys: Sys, mut ar: Arena, line: u32) {
+    let cnt: u32 = sys.guest.lcd.capture_cnt
+    let size: u32 = (cnt >> 20u32) & 3u32
+    let width: u32 = if size == 0u32 { 128u32 } else { 256u32 }
+    let height: u32 = if size == 0u32 { 128u32 } else { 64u32 * size }
+    if line >= height { return }
+    let bank: u32 = (cnt >> 16u32) & 3u32
+    if (sys.guest.vram.maps[MAP_LCDC.to_u64()] & (1u32 << bank)) == 0u32 { return }
+    if !recording(sys) {
+        unwritten(mut sys, TAG_GPU2D)
+        return
+    }
+    // in pixels from the start of the bank; the line stays inside it
+    let pixel: u32 = (((cnt >> 18u32) & 3u32) << 14u32) + line * width
+    let first: u32 = bank * 0x2_0000u32 + (pixel & 0xFFFFu32) * 2u32
+    // the reference does not wrap this at the bank's end, so it can mark the next banks
+    let block: u32 = bank * 256u32 + pixel * 2u32 / 512u32
+    vram_mark_capture(mut sys.guest.vram, block)
+    for i in 0u32..(width / 4u32) {
+        let at: u32 = first + i * 8u32
+        let (low, high) = record_capture(mut sys, at, block)
+        std.bytes.store_u32_le_slice(mut ar.b[VRAM..VRAM + VRAM_LEN], at.to_u64(), low)
+        std.bytes.store_u32_le_slice(mut ar.b[VRAM..VRAM + VRAM_LEN], at.to_u64() + 4u64, high)
+    }
+}

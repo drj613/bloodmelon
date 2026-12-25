@@ -339,47 +339,50 @@ fn unit_of(tag: u32) -> u32 {
         TAG_SPI => U_SPI,
         TAG_RTC => U_RTC,
         TAG_GPU2D => U_GPU2D,
-        TAG_VRAM => U_VRAM,
         _ => 0u32,
     }
 }
 
-/// The ARM9 hands on VRAMCNT bank by bank, each a byte at its own address: where that
-/// byte sits in the access.
-fn bank_shift(mut sys: Sys, width: u32, addr: u32) -> u32 {
-    let now: Access = sys.host.units.now
-    if (now.allowed & U_VRAM) == 0u32 { differ(mut sys, "handed to unit", U_VRAM.to_u64(), now.allowed.to_u64()) }
-    sys.host.units.now.called |= U_VRAM
-    reach(mut sys, (R_HANDED_FIRST + U_VRAM.trailing_zeros()).to_u64())
-    if width != 8u32 { differ(mut sys, "VRAMCNT width", width.to_u64(), 8u64) }
-    if addr < now.addr || addr >= now.addr + (now.width >> 3u32) {
-        differ(mut sys, "VRAMCNT outside the access", addr.to_u64(), now.addr.to_u64())
-        return 0u32
-    }
-    let byte: u32 = 1u32 << (addr - now.addr)
-    if (now.banks & byte) != 0u32 { differ(mut sys, "VRAMCNT handed on twice", addr.to_u64(), now.addr.to_u64()) }
-    sys.host.units.now.banks |= byte
-    (addr - now.addr) * 8u32
-}
-
 pub fn other_read(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32) -> u32 {
-    if tag == TAG_VRAM && num == ARM9 {
-        let shift: u32 = bank_shift(mut sys, width, addr)
-        return (sys.host.units.now.value >> shift) & 0xFFu32
-    }
-    let val: u32 = handed(mut sys, unit_of(tag), num, width, addr)
-    // VRAMSTAT is a byte
-    if tag == TAG_VRAM { val & 0xFFu32 } else { val }
+    handed(mut sys, unit_of(tag), num, width, addr)
 }
 
 pub fn other_write(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32, val: u32) {
-    if tag == TAG_VRAM && num == ARM9 {
-        let shift: u32 = bank_shift(mut sys, width, addr)
-        let want: u32 = (sys.host.units.now.value >> shift) & 0xFFu32
-        if val != want { differ(mut sys, "VRAMCNT value", val.to_u64(), want.to_u64()) }
+    handed_write(mut sys, unit_of(tag), num, width, addr, val)
+}
+
+/// The ARM9 hands on VRAMCNT bank by bank. WRAMCNT is the byte after bank G's.
+fn bank_address(bank: u32) -> u32 { 0x0400_0240u32 + bank + (if bank >= 7u32 { 1u32 } else { 0u32 }) }
+
+/// The bank's byte of the value the access must read. A bank outside it reads as a value the
+/// access cannot hold there.
+pub fn vram_cnt_read(sys: Sys, bank: u32) -> u32 {
+    let now: Access = sys.host.units.now
+    let at: u32 = bank_address(bank).wrapping_sub(now.addr)
+    if now.allowed != U_VRAM || now.cpu != ARM9 || at >= (now.width >> 3u32) { return 0xFFFF_FFFFu32 }
+    (now.value >> (at * 8u32)) & 0xFFu32
+}
+
+pub fn vram_cnt_write(mut sys: Sys, bank: u32, val: u32) {
+    let now: Access = sys.host.units.now
+    let addr: u32 = bank_address(bank)
+    if (now.allowed & U_VRAM) == 0u32 { differ(mut sys, "handed to unit", U_VRAM.to_u64(), now.allowed.to_u64()) }
+    sys.host.units.now.called |= U_VRAM
+    reach(mut sys, (R_HANDED_FIRST + U_VRAM.trailing_zeros()).to_u64())
+    let at: u32 = addr.wrapping_sub(now.addr)
+    if at >= (now.width >> 3u32) {
+        differ(mut sys, "VRAMCNT outside the access", addr.to_u64(), now.addr.to_u64())
         return
     }
-    handed_write(mut sys, unit_of(tag), num, width, addr, val)
+    if (now.banks & (1u32 << at)) != 0u32 { differ(mut sys, "VRAMCNT handed on twice", addr.to_u64(), now.addr.to_u64()) }
+    sys.host.units.now.banks |= 1u32 << at
+    let want: u32 = (now.value >> (at * 8u32)) & 0xFFu32
+    if val != want { differ(mut sys, "VRAMCNT value", val.to_u64(), want.to_u64()) }
+}
+
+pub fn vram_stat_read(sys: Sys) -> u32 {
+    let now: Access = sys.host.units.now
+    if now.allowed == U_VRAM && now.cpu == ARM7 { now.value } else { ~now.value }
 }
 
 pub fn dma_read_register(sys: Sys, num: u32, width: u32, at: u32) -> u32 {

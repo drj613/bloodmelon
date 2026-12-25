@@ -40,7 +40,7 @@ extern void (*Turn)(uint32_t cpu, bool begin);
     X(GXRun) X(GXCycles) X(GXCheckIRQ) X(GXCheckDMA) X(GXVBlank) X(GXEnable) X(GXXPos) \
     X(StartFrame) X(BlankFrame) X(Restart3D) X(LCDPower) \
     X(CartDMA) X(CartSelect) X(SPUPower) X(Sample) X(WifiPower) X(MapWRAM) \
-    X(Keys) X(Touch)
+    X(Keys) X(Touch) X(Capture)
 
 #define REFCORE_TAGS(X) \
     X(CPU) X(Sched) X(IRQ) X(Timer) X(DMA) X(IPC) X(Cart) X(GX) X(SPU) X(SPI) X(RTC) X(Wifi) \

@@ -15,7 +15,6 @@ pub const TAG_GX: u32 = 7
 pub const TAG_SPI: u32 = 9
 pub const TAG_RTC: u32 = 10
 pub const TAG_GPU2D: u32 = 13
-pub const TAG_VRAM: u32 = 14
 
 pub struct Sys {
     guest: Guest,

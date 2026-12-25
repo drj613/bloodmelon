@@ -40,7 +40,7 @@ pub fn io7_read8(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
         0x0400_01A6u32 | 0x0400_01A7u32 => cart_read(mut sys, mut ar, ARM7, 8u32, addr),
         0x0400_01C2u32 => other_read(mut sys, TAG_SPI, ARM7, 8u32, addr),
         0x0400_0208u32 => irq_read(sys, ARM7, 8u32, addr),
-        0x0400_0240u32 => other_read(mut sys, TAG_VRAM, ARM7, 8u32, addr),
+        0x0400_0240u32 => vram_stat_read(sys),
         0x0400_0241u32 => sys.guest.wramcnt,
         0x0400_0300u32 => sys.guest.io7.postflg,
         0x0400_0304u32 => sys.guest.powcnt2 & 0xFFu32,

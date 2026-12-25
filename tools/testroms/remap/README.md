@@ -94,7 +94,7 @@ the replay prints.
 
 ## Limits
 
-- VRAM, OAM, palette, cartridge and Wi-Fi RAM reads, and the registers of devices the core
-  does not have, are answered by the stream. A wrong VRAM bank mapping does not show here.
+- Cartridge and Wi-Fi RAM reads, and the registers of devices the core does not have, are
+  answered by the stream. Video memory has [programs of its own](../vram/README.md).
 - Not covered: DSi hardware, high exception vectors, BIOS protection, an interrupt during a
   remap, and the main RAM timing bits of `EXMEMCNT`.

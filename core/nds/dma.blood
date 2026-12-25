@@ -493,7 +493,9 @@ fn dma_read(cpu: u32, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u32 
     } else {
         ram_read7(sys, ar, sys.guest.lines[1u64].pc, al, size, mut v)
     }
-    if !ram {
+    if !ram && video_direct(sys, al) {
+        video_read(sys, ar, cpu, size << 3u32, al)
+    } else if !ram {
         io_read(mut sys, mut ar, cpu, size << 3u32, addr)
     } else if recording(sys) {
         record_ram_read(mut sys, cpu, size << 3u32, addr, v)
@@ -506,7 +508,9 @@ fn dma_read(cpu: u32, mut sys: Sys, mut ar: Arena, addr: u32, size: u32) -> u32 
 @inline(always)
 fn dma_write(cpu: u32, mut sys: Sys, mut ar: Arena, addr: u32, size: u32, val: u32) {
     let ram: bool = if cpu == ARM9 { ram_write9(sys, mut ar, addr, size, val) } else { ram_write7(sys, mut ar, addr, size, val) }
-    if !ram {
+    if !ram && video_direct(sys, addr) {
+        video_write(mut sys, mut ar, cpu, size << 3u32, addr & ~(size - 1u32), val)
+    } else if !ram {
         io_write(mut sys, mut ar, cpu, size << 3u32, addr, val)
     } else if recording(sys) {
         record_ram_write(mut sys, cpu, size << 3u32, addr, val)

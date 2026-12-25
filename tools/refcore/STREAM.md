@@ -96,6 +96,7 @@ address as given, which a DMA channel may leave unaligned.
 | `MapWRAM` | `a` WRAMCNT |
 | `Keys` | `a` key mask |
 | `Touch` | `a` x, `b` y, `c` 1 if touched |
+| `Capture` | eight bytes of a line that display capture writes: `a` offset in VRAM, counted from the start of bank A, `b` 512-byte block it marks as written, `c d` the bytes |
 
 ## What is and is not in it
 

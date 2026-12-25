@@ -5,30 +5,6 @@
 /// `Guest.lcd`, VRAM control in `Guest.vram`; palette, OAM and VRAM bytes are in the arena.
 namespace nds;
 
-/// VRAM control. A savestate holds `cnt`, `stat` and `maps` as they are.
-@derive(Copy)
-pub struct Vram {
-    /// VRAMCNT_A to VRAMCNT_I, unused bits dropped.
-    cnt: [u8; 9] = [0u8; 9],
-    /// VRAMSTAT: which of banks C and D the ARM7 has. Writing the value `cnt` already
-    /// holds clears the bank's bit and leaves the bank with the ARM7.
-    stat: u8 = 0,
-    maps: [u32; 89] = [0u32; 89],
-    /// Written 512-byte blocks, 256 bits to a bank. Banks smaller than 128 KiB use the
-    /// first of theirs.
-    dirty: [u64; 36] = [0u64; 36],
-    /// Every bank with a block in `dirty` has its bit here. A bank without one may too.
-    written: u32 = 0,
-    /// Entries 1 to 86 of `maps`, those views are made of, as a view last saw them.
-    /// 0x8000 is no bank, so it never matches.
-    seen: [u16; 86] = [0x8000u16; 86],
-    /// Bit `k` is set if a VRAMCNT write placed or removed a bank in view `k` since the
-    /// view last looked.
-    moved: u32 = 0x3FF,
-    /// The banks each view was made of when it last looked.
-    seen_banks: [u32; 10] = [0u32; 10],
-}
-
 @derive(Copy)
 pub struct Video {
     screens_enabled: bool = false,          // POWCNT1 bit 0
@@ -66,9 +42,48 @@ fn walk_gpug(mut c: Codec, mut v: Video, mut lcd: Lcd, mut vr: Vram, mut ar: Are
     c.u8s(mut ar.b[PALETTE..PALETTE + PALETTE_LEN])
     c.u8s(mut ar.b[OAM..OAM + OAM_LEN])
     c.u8s(mut ar.b[VRAM..VRAM + VRAM_LEN])
+    let cnt_at: u64 = c.pos
     c.u8s(mut vr.cnt)
+    let stat_at: u64 = c.pos
     c.u8(mut vr.stat)
+    let maps_at: u64 = c.pos
     c.u32s(mut vr.maps)
+    if c.mode == .Check && !c.failed { check_vram(mut c, cnt_at, stat_at, maps_at) }
+}
+
+/// The bytes at `cnt_at`, `stat_at` and `maps_at` hold what VRAMCNT writes leave, as
+/// `Vram` describes. The reference loads any value; this core refuses the rest.
+fn check_vram(mut c: Codec, cnt_at: u64, stat_at: u64, maps_at: u64) {
+    let maps: [u32; 89] = [0u32; 89]
+    let stat_may: u32 = 0u32
+    for b in 0u32..9u32 {
+        let at: u64 = cnt_at + b.to_u64()
+        let cnt: u32 = c.src[at].to_u32()
+        if (cnt & ~cnt_bits(b)) != 0u32 {
+            let name: str = "ABCDEFGHI"[b.to_u64()..b.to_u64() + 1u64]
+            c.fail_at(at, "VRAMCNT_$name = ${in_hex(cnt.to_u64())} sets bits that the bank does not have")
+            return
+        }
+        if (b == 2u32 || b == 3u32) && (cnt & 0x87u32) == 0x82u32 { stat_may |= 1u32 << (b - 2u32) }
+        if (cnt & 0x80u32) != 0u32 {
+            let p: Placement = placement(b, cnt)
+            for i in 0u32..32u32 {
+                if (p.entries & (1u32 << i)) != 0u32 { maps[(p.first + i).to_u64()] |= 1u32 << b }
+            }
+        }
+    }
+    let stat: u32 = c.src[stat_at].to_u32()
+    if (stat & ~stat_may) != 0u32 {
+        c.fail_at(stat_at, "VRAMSTAT = ${in_hex(stat.to_u64())} gives the ARM7 a bank that VRAMCNT does not")
+        return
+    }
+    for e in 0u64..89u64 {
+        let held: u32 = c.word_at(maps_at + e * 4u64)
+        if held != maps[e] {
+            c.fail_at(maps_at + e * 4u64, "VRAM map $e = ${in_hex(held.to_u64())}, but VRAMCNT gives ${in_hex(maps[e].to_u64())}")
+            return
+        }
+    }
 }
 
 /// One `GP2x` section. The engine's `enabled` follows from `POWCNT1`.

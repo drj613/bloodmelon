@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (NDS.cpp). Copyright 2016-2026 melonDS team.
+
+/// Video memory on the two buses: palette, VRAM and OAM at 05xxxxxx, 06xxxxxx and 07xxxxxx,
+/// and the bank registers. `addr` is aligned to the access.
+namespace nds;
+
+/// Whether `addr` is palette, VRAM or OAM space.
+@inline(always)
+pub fn video_space(addr: u32) -> bool { (addr >> 24u32).wrapping_sub(5u32) < 3u32 }
+
+/// The ARM7 has VRAM alone: palette and OAM read 0 there and take no write.
+pub fn video_read(sys: Sys, ar: Arena, num: u32, width: u32, addr: u32) -> u32 {
+    if num == ARM9 { return vram_read9(sys.guest.vram, ar, sys.guest.io9.powcnt1, addr, width >> 3u32) }
+    if (addr >> 24u32) != 6u32 { return 0u32 }
+    vram_read7(sys.guest.vram, ar, addr, width >> 3u32)
+}
+
+pub fn video_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
+    if num == ARM9 {
+        vram_write9(mut sys.guest.vram, mut ar, sys.guest.io9.powcnt1, addr, width >> 3u32, val)
+    } else if (addr >> 24u32) == 6u32 {
+        vram_write7(sys.guest.vram, mut ar, addr, width >> 3u32, val)
+    }
+}
+
+/// VRAMCNT of bank `bank`, 0 to 8 for A to I. The ARM9's I/O registers find the bank.
+pub fn vram_cnt_read(sys: Sys, bank: u32) -> u32 { sys.guest.vram.cnt[bank.to_u64()].to_u32() }
+
+pub fn vram_cnt_write(mut sys: Sys, bank: u32, val: u32) { vram_write_cnt(mut sys.guest.vram, bank, val) }
+
+/// The ARM7's VRAMSTAT.
+pub fn vram_stat_read(sys: Sys) -> u32 { sys.guest.vram.stat.to_u32() }

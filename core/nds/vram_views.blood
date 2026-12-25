@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU.h, GPU.cpp: VRAMTrackingSet::DeriveState, CopyLinearVRAM,
+// ResetVRAMCache). Copyright 2016-2026 melonDS team.
+
+/// The flat copies of the VRAM mappings that the renderers read. A view is brought up to
+/// date only when its reader asks: a 512-byte block is copied if its mapping moved since
+/// the view last looked, or a bank behind it was written there.
+///
+/// Looking at a view forgets every written block of every bank behind it, the blocks it
+/// did not show included, so another view of the same bank can stay stale.
+namespace nds;
+
+pub const VIEW_ABG: u32 = 0
+pub const VIEW_AOBJ: u32 = 1
+pub const VIEW_BBG: u32 = 2
+pub const VIEW_BOBJ: u32 = 3
+pub const VIEW_ABG_EXT_PAL: u32 = 4
+pub const VIEW_AOBJ_EXT_PAL: u32 = 5
+pub const VIEW_BBG_EXT_PAL: u32 = 6
+pub const VIEW_BOBJ_EXT_PAL: u32 = 7
+pub const VIEW_TEXTURE: u32 = 8
+pub const VIEW_TEX_PAL: u32 = 9
+
+/// The entries of `Vram.maps` a view is made of, and the 512-byte blocks each covers.
+struct Shape {
+    first: u32,
+    entries: u32,
+    blocks: u32,
+}
+
+@inline
+fn shape(view_id: u32) -> Shape {
+    match view_id {
+        0u32 => Shape { first: MAP_ABG, entries: 32u32, blocks: 32u32 },
+        1u32 => Shape { first: MAP_AOBJ, entries: 16u32, blocks: 32u32 },
+        2u32 => Shape { first: MAP_BBG, entries: 8u32, blocks: 32u32 },
+        3u32 => Shape { first: MAP_BOBJ, entries: 8u32, blocks: 32u32 },
+        4u32 => Shape { first: MAP_ABG_EXT_PAL, entries: 4u32, blocks: 16u32 },
+        5u32 => Shape { first: MAP_AOBJ_EXT_PAL, entries: 1u32, blocks: 16u32 },
+        6u32 => Shape { first: MAP_BBG_EXT_PAL, entries: 4u32, blocks: 16u32 },
+        7u32 => Shape { first: MAP_BOBJ_EXT_PAL, entries: 1u32, blocks: 16u32 },
+        8u32 => Shape { first: MAP_TEXTURE, entries: 4u32, blocks: 256u32 },
+        _ => Shape { first: MAP_TEX_PAL, entries: 8u32, blocks: 32u32 },
+    }
+}
+
+/// The bytes of a view.
+pub fn vram_view_len(view_id: u32) -> u64 {
+    let s: Shape = shape(view_id)
+    (s.entries * s.blocks).to_u64() * 512u64
+}
+
+/// The written blocks behind the blocks of a view from `block`, one bit each. Bit 0
+/// is `block`, which is a multiple of the number of bits the caller keeps.
+@overflow(wrap)
+fn written_blocks(v: Vram, banks: u32, block: u32) -> u64 {
+    let left: u32 = banks
+    let bits: u64 = 0u64
+    while left != 0u32 {
+        let b: u32 = left.trailing_zeros()
+        let at: u32 = block & (bank_mask(b) >> 9u32)
+        bits |= v.dirty[(b * 4u32 + (at >> 6u32)).to_u64()] >> (at & 63u32)
+        left &= left - 1u32
+    }
+    bits
+}
+
+/// ORs `from` into `to`. Both have the same length, a multiple of 32.
+@overflow(wrap)
+fn or_bytes(mut to: [u8], from: [u8]) {
+    let at: u64 = 0u64
+    while at < to.len {
+        let both: simd<u8, 32> = std.simd.u8x32.load(to, at) | std.simd.u8x32.load(from, at)
+        std.simd.u8x32.store(both, mut to, at)
+        at += 32u64
+    }
+}
+
+/// Copies `length` bytes of the mapping `banks` to `flat` at `offset`, which is where
+/// they lie in the view. The bytes are inside one entry of the view, and no bank that
+/// can be mapped there wraps among them.
+@overflow(wrap)
+fn copy_mapped(ar: Arena, view_id: u32, banks: u32, mut flat: [u8], offset: u32, length: u32) {
+    let at: u64 = offset.to_u64()
+    let n: u64 = length.to_u64()
+    let single: bool = banks != 0u32 && (banks & (banks - 1u32)) == 0u32
+    let left: u32 = if single || view_id != VIEW_AOBJ_EXT_PAL {
+        banks
+    } else {
+        // the reference's reader of overlapped OBJ extended palettes tests the bits of
+        // E and F for F and G, so F and G together read as G alone
+        (banks & 0x30u32) << 1u32
+    }
+    if left == 0u32 {
+        std.slice.fill(mut flat[at..at + n], 0u8)
+        return
+    }
+    let first: u32 = left.trailing_zeros()
+    let from: u64 = VRAM + bank_base(first) + (offset & bank_mask(first)).to_u64()
+    let _ = std.slice.copy_bytes(mut flat[at..at + n], ar.b[from..from + n])
+    left &= left - 1u32
+    while left != 0u32 {
+        let b: u32 = left.trailing_zeros()
+        let also: u64 = VRAM + bank_base(b) + (offset & bank_mask(b)).to_u64()
+        or_bytes(mut flat[at..at + n], ar.b[also..also + n])
+        left &= left - 1u32
+    }
+}
+
+/// Copies the written 512-byte blocks among the `blocks` of one entry, which start at
+/// `block` of the view. True if there were any.
+@overflow(wrap)
+fn copy_written(v: Vram, ar: Arena, view_id: u32, banks: u32, mut flat: [u8], block: u32,
+                blocks: u32) -> bool {
+    // an entry is taken 32 blocks at a time, or all 16 of an 8 KiB one
+    let unit: u32 = if blocks < 32u32 { blocks } else { 32u32 }
+    let all: u64 = 0xFFFF_FFFFu64 >> (32u32 - unit)
+    let found: bool = false
+    let at: u32 = block
+    while at < block + blocks {
+        let left: u64 = written_blocks(v, banks, at) & all
+        while left != 0u64 {
+            let start: u32 = left.trailing_zeros().to_u32()
+            let run: u32 = (~(left >> start)).trailing_zeros().to_u32()
+            copy_mapped(ar, view_id, banks, mut flat, (at + start) << 9u32, run << 9u32)
+            left &= ~(((1u64 << run) - 1u64) << start)
+            found = true
+        }
+        at += unit
+    }
+    found
+}
+
+/// Brings `flat`, the view `view_id` of `vram_view_len(view_id)` bytes, up to date. True
+/// if any block of it was copied.
+@overflow(wrap)
+pub fn vram_refresh(mut v: Vram, ar: Arena, view_id: u32, mut flat: [u8]) -> bool {
+    let k: u64 = view_id.to_u64()
+    let this: u32 = 1u32 << view_id
+    // nothing moved and none of its banks was written: the usual line
+    if (v.moved & this) == 0u32 && (v.seen_banks[k] & v.written) == 0u32 { return false }
+    let s: Shape = shape(view_id)
+    let written: u32 = v.written
+    let changed: bool = false
+    let used: u32 = 0u32
+    for i in 0u32..s.entries {
+        let e: u64 = (s.first + i).to_u64()
+        let banks: u32 = v.maps[e]
+        used |= banks
+        let block: u32 = i * s.blocks
+        if banks != v.seen[e - 1u64].to_u32() {
+            v.seen[e - 1u64] = banks.to_u16()
+            copy_mapped(ar, view_id, banks, mut flat, block << 9u32, s.blocks << 9u32)
+            changed = true
+        } else if (banks & written) != 0u32 {
+            if copy_written(v, ar, view_id, banks, mut flat, block, s.blocks) { changed = true }
+        }
+    }
+    let banks: u32 = used
+    let left: u32 = banks & written
+    while left != 0u32 {
+        let b: u64 = left.trailing_zeros().to_u64()
+        for w in 0u64..4u64 { v.dirty[b * 4u64 + w] = 0u64 }
+        left &= left - 1u32
+    }
+    v.written &= ~banks
+    v.moved &= ~this
+    v.seen_banks[k] = banks
+    changed
+}
+
+/// What a savestate load does to the views: every written block and every last look is
+/// forgotten, so the next look copies the whole view. The reference zeroes the views
+/// too, which is the caller's part.
+///
+/// Not for `rederive` or a snapshot restore. A stale view cannot be rebuilt, so the
+/// views and this state are part of the console.
+pub fn vram_forget(mut v: Vram) {
+    v.dirty = [0u64; 36]
+    v.written = 0u32
+    v.seen = [0x8000u16; 86]
+    v.moved = 0x3FFu32
+}

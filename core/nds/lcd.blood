@@ -39,6 +39,7 @@ pub struct Lcd {
 /// `StartFrame`: whether the frame feeds the display FIFO, then line 0.
 pub fn start_frame(mut sys: Sys, mut ar: Arena) {
     if recording(sys) { record_start_frame(mut sys) }
+    sys.guest.video.screens_enabled = (sys.guest.io9.powcnt1 & 1u32) != 0u32
     // the FIFO is fed only for a display or capture that reads it, or a DMA that writes it
     let cnt: u32 = sys.guest.lcd.capture_cnt
     let shows: bool = ((sys.guest.lcd.disp_cnt >> 16u32) & 3u32) == 3u32
@@ -132,7 +133,11 @@ fn start_scanline(mut sys: Sys, mut ar: Arena, line: u32) {
 fn start_hblank(mut sys: Sys, mut ar: Arena, line: u32) {
     sys.guest.lcd.stat[0u64] |= STAT_HBLANK
     sys.guest.lcd.stat[1u64] |= STAT_HBLANK
-    if sys.guest.lcd.vcount < 192u32 { check_dmas(mut sys, ARM9, 2u32) }
+    if sys.guest.lcd.vcount < 192u32 {
+        // where the 2D engine draws the line
+        if line < 192u32 && sys.guest.lcd.capture_enable { capture_line(mut sys, mut ar, sys.guest.lcd.vcount) }
+        check_dmas(mut sys, ARM9, 2u32)
+    }
     // unlike the other two, the HBlank interrupt is raised on every line
     for num in 0u32..2u32 {
         if (sys.guest.lcd.stat[num.to_u64()] & 0x10u32) != 0u32 { set_irq(mut sys, mut ar, num, 1u32) }

@@ -142,6 +142,10 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     sys.guest.gx.raster.pixels.color[0u64] = 7u32
     sys.guest.gx.textures.texels[0u64] = 7u8
     sys.guest.video.sprites[1u64].count = 7u32
+    sys.guest.vram.dirty[0u64] = 1u64
+    sys.guest.vram.written = 1u32
+    sys.guest.vram.seen[0u64] = 5u16
+    sys.guest.vram.moved = 0u32
 
     assert load_copy(file.view_of(), mut c9, mut c7, mut sys, mut ar) == ""
     assert_marks(c9, c7, sys, ar)
@@ -151,6 +155,9 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     assert sys.guest.gx.raster.pixels.color[0u64] == 0u32
     assert sys.guest.gx.textures.texels[0u64] == 0u8
     assert sys.guest.video.sprites[1u64].count == 0u32
+    // the views have seen nothing of the loaded banks
+    assert sys.guest.vram.dirty[0u64] == 0u64 && sys.guest.vram.written == 0u32
+    assert sys.guest.vram.seen[0u64] == 0x8000u16 && sys.guest.vram.moved == 0x3FFu32
     assert sys.guest.video.engine[0u64].disp_cnt == 0x0001_0100u32
     assert sys.guest.lines[0u64].pc == 0x0200_0008u32
     assert sys.guest.lines[1u64].pc == 0x0380_0004u32
@@ -434,6 +441,25 @@ fn assert_polygon_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
     sys.guest.gx.geometry = geometry.Geometry {}
 }
 
+/// Video memory state that no sequence of VRAMCNT writes leaves.
+fn assert_vram_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    sys.guest.vram.cnt[4u64] = 0x08u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": VRAMCNT_E = 0x8 sets bits that the bank does not have")
+    sys.guest.vram.cnt[4u64] = 0u8
+    // bank C is the ARM7's, bank D is not
+    vram_write_cnt(mut sys.guest.vram, 2u32, 0x82u32)
+    sys.guest.vram.stat = 3u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": VRAMSTAT = 0x3 gives the ARM7 a bank that VRAMCNT does not")
+    sys.guest.vram.stat = 0u8
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+    sys.guest.vram.maps[88u64] = 0x0Cu32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": VRAM map 88 = 0xc, but VRAMCNT gives 0x0")
+    sys.guest.vram.maps[88u64] = 0u32
+    sys.guest.vram.maps[87u64] = 0u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar).ends_with(": VRAM map 87 = 0x0, but VRAMCNT gives 0x4")
+    sys.guest.vram = Vram {}
+}
+
 fn with_word(data: [u8], at: u64, value: u32) -> Vec<u8> {
     let v: Vec<u8> = std.slice.to_vec(data)
     std.bytes.store_u32_le_slice(mut v, at, value)
@@ -448,6 +474,7 @@ fn refusals_entry(mut ar: Arena) -> u32 {
     assert_range_refusals(mut c9, mut c7, mut sys, mut ar)
     assert_sound_refusals(mut c9, mut c7, mut sys, mut ar)
     assert_polygon_refusals(mut c9, mut c7, mut sys, mut ar)
+    assert_vram_refusals(mut c9, mut c7, mut sys, mut ar)
     let good: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
     set_marks(mut c9, mut c7, mut sys, mut ar)
 

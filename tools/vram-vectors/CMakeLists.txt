@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# vramvec: vectors for the VRAM mapping and views from the reference core. Test tooling only.
+cmake_minimum_required(VERSION 3.16)
+
+set(MELONDS_SRC "" CACHE PATH "melonDS source tree (the directory with the top-level CMakeLists.txt). It is only read.")
+if (NOT MELONDS_SRC OR NOT EXISTS "${MELONDS_SRC}/src/GPU.cpp")
+    message(FATAL_ERROR "Pass -DMELONDS_SRC=<melonDS source tree>")
+endif()
+
+# Same release flags as a stock melonDS build. Must be set before project().
+set(CMAKE_USER_MAKE_RULES_OVERRIDE "${MELONDS_SRC}/cmake/DefaultBuildFlags.cmake")
+if (NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+project(vramvec C CXX)
+
+set(ENABLE_JIT OFF CACHE BOOL "")
+set(ENABLE_GDBSTUB OFF CACHE BOOL "")
+set(ENABLE_OGLRENDERER OFF CACHE BOOL "")
+set(BUILD_QT_SDL OFF CACHE BOOL "")
+add_subdirectory("${MELONDS_SRC}" melonds EXCLUDE_FROM_ALL)
+
+find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# The console setup and platform layer are refcore's.
+set(REFCORE "${CMAKE_CURRENT_SOURCE_DIR}/../refcore/src")
+add_executable(vramvec
+    src/main.cpp
+    src/stream.cpp
+    src/scenes.cpp
+    src/game.cpp
+    src/replay.cpp
+    ${REFCORE}/heap.cpp
+    ${REFCORE}/machine.cpp
+    ${REFCORE}/platform.cpp)
+set_target_properties(vramvec PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+target_include_directories(vramvec PRIVATE ${REFCORE})
+# NDS.h layout depends on this; it must match how core was compiled.
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    target_compile_definitions(vramvec PRIVATE ARCHITECTURE_x86_64=1)
+elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    target_compile_definitions(vramvec PRIVATE ARCHITECTURE_ARM64=1)
+endif()
+target_link_libraries(vramvec PRIVATE core ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS} rt)

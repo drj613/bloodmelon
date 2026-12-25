@@ -276,15 +276,6 @@ fn units_answer(mut ar: Arena) {
     assert sys.guest.conductor.error == 0u32
 }
 
-/// A write that is half WRAMCNT and half VRAMCNT does the first and names VRAM.
-fn mixed_write_does_its_wramcnt_half(mut ar: Arena) {
-    for width in [16u32, 32u32] {
-        let sys: Sys = Sys.new()
-        io_write(mut sys, mut ar, ARM9, width, 0x0400_0246u32 & ~((width >> 3u32) - 1u32), 3u32 << (width - 8u32))
-        assert sys.guest.wramcnt == 3u32 && sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_VRAM
-    }
-}
-
 /// A call the stream holds to a register the core keeps is made, whatever part its range
 /// names: RCNT is in no part's.
 fn record_of_a_call_to_rcnt_lands(mut ar: Arena) {
@@ -335,11 +326,13 @@ fn frames_count_lag(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     assert sys.guest.frame_counters.frame_start_timestamp == 1000u64
 }
 
-/// The aligned address picks the part: this one's word starts with VRAMCNT, not WRAMCNT.
+/// The aligned address picks the part: this one's word is VRAMCNT_E to G and WRAMCNT, not
+/// WRAMCNT alone.
 fn unaligned_read_is_vram(mut ar: Arena) {
     let sys: Sys = Sys.new()
-    let _: u32 = io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_0247u32)
-    assert sys.guest.conductor.error == ERROR_UNWRITTEN + TAG_VRAM
+    sys.guest.vram.cnt[4u64] = 0x81u8
+    sys.guest.wramcnt = 3u32
+    assert io_read(mut sys, mut ar, ARM9, 32u32, 0x0400_0247u32) == 0x0300_0081u32
 }
 
 /// Timers have no 8-bit accesses.
@@ -384,6 +377,18 @@ fn lcd_sees_dispcnt(mut ar: Arena) {
     io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_0000u32, 0x0001_0100u32)
     io_write(mut sys, mut ar, ARM9, 16u32, 0x0400_0003u32, 3u32)
     assert made_all(sys, 2u64) && sys.guest.lcd.disp_cnt == 0x0003_0100u32
+}
+
+/// The screens are on for a frame if POWCNT1 bit 0 is set as it starts.
+fn frame_takes_the_screens(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.guest.io9.powcnt1 = 0x0001u32
+    start_frame(mut sys, mut ar)
+    assert sys.guest.video.screens_enabled
+    let next: Sys = Sys.new()
+    next.guest.video.screens_enabled = true
+    start_frame(mut next, mut ar)
+    assert !next.guest.video.screens_enabled
 }
 
 /// The calls of a frame's start and its first slice with both CPUs halted: the LCD's first
@@ -483,10 +488,10 @@ fn conductor_test(mut ar: Arena) -> u32 {
     halt_outlasts_a_stop()
     line_needs_ime(mut ar)
     lcd_sees_dispcnt(mut ar)
+    frame_takes_the_screens(mut ar)
     nothing_there_reads_0(mut ar)
     core_registers_answer(mut ar)
     units_answer(mut ar)
-    mixed_write_does_its_wramcnt_half(mut ar)
     record_of_a_call_to_rcnt_lands(mut ar)
     touch_moves_the_pen_bit(mut ar)
     keys_record_sets_the_keys(mut ar)

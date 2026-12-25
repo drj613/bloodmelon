@@ -5,12 +5,13 @@ are parts of the video hardware.
 
 ## nds
 
-Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM, BIOS), CP15
-with the protection unit, the access timing tables, the main loop with its event list,
-interrupts, halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the
-keys, the system control registers, the timing of the LCD, the sound unit with its mixer, the
-cartridge slot with a retail cartridge and its save memory, and slot 2 with nothing in it. The
-behaviour is that of melonDS 94f9bf5, its bugs included.
+Both CPUs of the DS, their memories (main RAM, shared and ARM7 WRAM, ITCM, DTCM, BIOS), the
+video memory (VRAM banks A to I with `VRAMCNT`, the palettes and OAM), CP15 with the
+protection unit, the access timing tables, the main loop with its event list, interrupts,
+halt and sleep, the timers, the DMA channels, IPC, the divider and square root, the keys, the
+system control registers, the timing of the LCD, the sound unit with its mixer, the cartridge
+slot with a retail cartridge and its save memory, and slot 2 with nothing in it. The behaviour
+is that of melonDS 94f9bf5, its bugs included.
 
 The other devices are not in the loop yet. A run reads the
 [boundary stream](../tools/refcore/STREAM.md) of the reference, made by
@@ -77,9 +78,9 @@ nds replay S STREAM 60 BIOSDIR > OURS.tsv
 ```
 
 `replay` prints one line a frame under the column names of `refcore run --hash`: registers,
-timestamps, hashes of the RAMs and a hash of every instruction run. It exits with a message
-at the first record the core does not make as the stream has it. A `STREAM` of `-` is read
-from standard input, so a long run needs no file:
+timestamps, hashes of the RAMs, VRAM, the palettes and OAM, and a hash of every instruction
+run. It exits with a message at the first record the core does not make as the stream has it.
+A `STREAM` of `-` is read from standard input, so a long run needs no file:
 
 ```sh
 refcore run --rom ROM --state S --frames 600 --stream /dev/fd/3 3>&1 >/dev/null |
@@ -151,6 +152,7 @@ runs a loop that looks none of them up.
 | `nds vectors FILE` | Single instructions match, on the vectors of [tools/cpufuzz](../tools/cpufuzz/README.md) |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --all` | [Programs that change the memory map while they run](../tools/testroms/remap/README.md) match |
 | `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/mainloop` | [Programs for the main loop](../tools/testroms/mainloop/README.md) match |
+| `../../tools/testroms/remap/remap.py --ref REFCORE --core ./nds --suite ../../tools/testroms/vram` | [Programs for video memory](../tools/testroms/vram/README.md) match |
 | `./smc.py REF ./nds --random 400 [--hooks]` | Self-modifying programs match, with and without hooks |
 | `nds tlbtest SEED OPS` | The translation cache, one-step block transfers and fast jumps agree with the slow paths |
 | `nds putest SEED N` | The protection maps and page times after each change, one hash a line |
@@ -164,9 +166,11 @@ runs a loop that looks none of them up.
 
 - An aborted `LDR`, `LDRB` or `SWP` leaves its register alone, and an aborted `LDR` to the PC does
   not jump. melonDS uses an uninitialised variable there.
-- 3D, SPI, the clock chip, Wi-Fi, 2D and VRAM are not in the loop: a run stops at its first call
-  into one without a stream. The LCD keeps time but draws nothing, and the display FIFO's pixels
-  are not kept. Their state loads and saves.
+- 3D, SPI, the clock chip, Wi-Fi and the 2D engines are not in the loop: a run stops at its
+  first call into one without a stream. The LCD keeps time but draws nothing, and the display
+  FIFO's pixels are not kept. Their state loads and saves.
+- Display capture writes VRAM from inside the 2D engine. With a stream the captured lines
+  come from its `Capture` records; without one the first captured line stops the run.
 - The sound unit has no interpolation, no 10-bit output and no output rate but 48000 Hz (see
   [its other limits](../tools/spu-vectors/README.md#known-limits)). The microphone hears silence.
 - A request for GBA mode ends the run with an error.
@@ -174,8 +178,8 @@ runs a loop that looks none of them up.
   or Bluetooth cartridge is refused, as is a DSi-enhanced one. A savestate of a homebrew
   cartridge loads and saves without a ROM.
 - A savestate with a slot-2 cartridge (`GBCS`) is refused.
-- A savestate holding a value this core would trap on, such as a timer shift of 3, is refused;
-  melonDS loads it.
+- A savestate holding a value this core would trap on, such as a timer shift of 3, or VRAM maps
+  that VRAMCNT does not give, is refused; melonDS loads it.
 - A savestate holds 16 MiB of main RAM and the console has 4 MiB: a load skips the rest and a
   save writes zeros.
 - A load does not check that the firmware in the file is the one the host uses.

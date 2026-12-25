@@ -1,0 +1,29 @@
+Reason: the 2D engine writes captured lines into VRAM, which a core without that engine has to read back. Observing only; compiled in the REFCORE_HOOKS build alone.
+
+diff --git a/src/GPU_Soft.cpp b/src/GPU_Soft.cpp
+index 861c1a6..3a48988 100644
+--- a/src/GPU_Soft.cpp
++++ b/src/GPU_Soft.cpp
+@@ -17,6 +17,7 @@
+ */
+ 
+ #include "NDS.h"
++#include "RefcoreHooks.h"
+ #include "GPU_Soft.h"
+ #include "GPU_ColorOp.h"
+ 
+@@ -400,6 +401,14 @@ void SoftRenderer::DoCapture(u32 line)
+         }
+         break;
+     }
++
++    for (u32 i = 0; i < width * 2; i += 8)
++    {
++        u32 pixels[2];
++        memcpy(pixels, (u8*)dst + i, 8);
++        REFCORE_NOTE(Capture, VRAM, dstvram * 0x20000 + (u32)((u8*)dst - GPU.VRAM[dstvram]) + i,
++                     dstvram * 256 + (dstaddr * 2) / VRAMDirtyGranularity, pixels[0], pixels[1]);
++    }
+ }
+ 
+ void SoftRenderer::ApplyMasterBrightness(u16 regval, u32* dst)

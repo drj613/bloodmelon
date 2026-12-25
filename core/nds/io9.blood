@@ -50,15 +50,6 @@ fn in_gpu2d_b(addr: u32) -> bool { addr >= 0x0400_1000u32 && addr < 0x0400_1060u
 fn in_gpu3d(addr: u32) -> bool { addr >= 0x0400_0320u32 && addr < 0x0400_06A4u32 }
 fn in_math(addr: u32) -> bool { addr >= 0x0400_0280u32 && addr < 0x0400_02C0u32 }
 
-/// VRAMCNT of banks A to I: 0x04000240 on, with WRAMCNT between G and H.
-fn vram_cnt_at(bank: u32) -> u32 { 0x0400_0240u32 + bank + (if bank >= 7u32 { 1u32 } else { 0u32 }) }
-
-fn vram_cnt_read(mut sys: Sys, bank: u32) -> u32 { other_read(mut sys, TAG_VRAM, ARM9, 8u32, vram_cnt_at(bank)) }
-
-fn vram_cnt_write(mut sys: Sys, bank: u32, val: u32) {
-    other_write(mut sys, TAG_VRAM, ARM9, 8u32, vram_cnt_at(bank), val)
-}
-
 /// The 2D and 3D engines' ranges, and the addresses of nothing.
 @inline(always)
 fn rest9_read(mut sys: Sys, width: u32, addr: u32) -> u32 {
@@ -83,9 +74,9 @@ fn rest9_write(mut sys: Sys, width: u32, addr: u32, val: u32) {
 }
 
 /// The registers of `bank` and the one above it, as 16 bits.
-fn vram_cnt_pair(mut sys: Sys, bank: u32) -> u32 {
-    let low: u32 = vram_cnt_read(mut sys, bank)
-    low | (vram_cnt_read(mut sys, bank + 1u32) << 8u32)
+fn vram_cnt_pair(sys: Sys, bank: u32) -> u32 {
+    let low: u32 = vram_cnt_read(sys, bank)
+    low | (vram_cnt_read(sys, bank + 1u32) << 8u32)
 }
 
 pub fn io9_read8(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
@@ -111,9 +102,9 @@ pub fn io9_read8(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
         0x0400_01A6u32 | 0x0400_01A7u32 => cart_read(mut sys, mut ar, ARM9, 8u32, addr),
         0x0400_0208u32 => irq_read(sys, ARM9, 8u32, addr),
         0x0400_0240u32 | 0x0400_0241u32 | 0x0400_0242u32 | 0x0400_0243u32 | 0x0400_0244u32 |
-        0x0400_0245u32 | 0x0400_0246u32 => vram_cnt_read(mut sys, addr - 0x0400_0240u32),
+        0x0400_0245u32 | 0x0400_0246u32 => vram_cnt_read(sys, addr - 0x0400_0240u32),
         0x0400_0247u32 => sys.guest.wramcnt,
-        0x0400_0248u32 | 0x0400_0249u32 => vram_cnt_read(mut sys, addr - 0x0400_0241u32),
+        0x0400_0248u32 | 0x0400_0249u32 => vram_cnt_read(sys, addr - 0x0400_0241u32),
         0x0400_0300u32 => sys.guest.io9.postflg,
         _ => {
             // DIVCNT and SQRTCNT have no third and fourth byte
@@ -151,9 +142,9 @@ pub fn io9_read16(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
         0x0400_0204u32 => sys.guest.exmemcnt0,
         0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0212u32 | 0x0400_0214u32 | 0x0400_0216u32 =>
             irq_read(sys, ARM9, 16u32, addr),
-        0x0400_0240u32 | 0x0400_0242u32 | 0x0400_0244u32 => vram_cnt_pair(mut sys, addr - 0x0400_0240u32),
-        0x0400_0246u32 => vram_cnt_read(mut sys, 6u32) | (sys.guest.wramcnt << 8u32),
-        0x0400_0248u32 => vram_cnt_pair(mut sys, 7u32),
+        0x0400_0240u32 | 0x0400_0242u32 | 0x0400_0244u32 => vram_cnt_pair(sys, addr - 0x0400_0240u32),
+        0x0400_0246u32 => vram_cnt_read(sys, 6u32) | (sys.guest.wramcnt << 8u32),
+        0x0400_0248u32 => vram_cnt_pair(sys, 7u32),
         0x0400_0300u32 => sys.guest.io9.postflg,
         0x0400_0304u32 => sys.guest.io9.powcnt1,
         _ => {
@@ -187,14 +178,14 @@ pub fn io9_read32(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
         0x0400_01A0u32 | 0x0400_01A4u32 => cart_read(mut sys, mut ar, ARM9, 32u32, addr),
         0x0400_0208u32 | 0x0400_0210u32 | 0x0400_0214u32 => irq_read(sys, ARM9, 32u32, addr),
         0x0400_0240u32 => {
-            let low: u32 = vram_cnt_pair(mut sys, 0u32)
-            low | (vram_cnt_pair(mut sys, 2u32) << 16u32)
+            let low: u32 = vram_cnt_pair(sys, 0u32)
+            low | (vram_cnt_pair(sys, 2u32) << 16u32)
         },
         0x0400_0244u32 => {
-            let low: u32 = vram_cnt_pair(mut sys, 4u32)
-            low | (vram_cnt_read(mut sys, 6u32) << 16u32) | (sys.guest.wramcnt << 24u32)
+            let low: u32 = vram_cnt_pair(sys, 4u32)
+            low | (vram_cnt_read(sys, 6u32) << 16u32) | (sys.guest.wramcnt << 24u32)
         },
-        0x0400_0248u32 => vram_cnt_pair(mut sys, 7u32),
+        0x0400_0248u32 => vram_cnt_pair(sys, 7u32),
         0x0400_0280u32 | 0x0400_0290u32 | 0x0400_0294u32 | 0x0400_0298u32 | 0x0400_029Cu32 |
         0x0400_02A0u32 | 0x0400_02A4u32 | 0x0400_02A8u32 | 0x0400_02ACu32 | 0x0400_02B0u32 |
         0x0400_02B4u32 | 0x0400_02B8u32 | 0x0400_02BCu32 => math_word(sys, addr),

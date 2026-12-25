@@ -129,6 +129,9 @@ pub fn dma_read_register(sys: Sys, num: u32, width: u32, at: u32) -> u32 { 0u32 
 pub fn dma_write_register(mut sys: Sys, mut ar: Arena, num: u32, width: u32, at: u32, val: u32) {}
 pub fn other_read(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32) -> u32 { 0u32 }
 pub fn other_write(mut sys: Sys, tag: u32, num: u32, width: u32, addr: u32, val: u32) {}
+pub fn vram_cnt_read(sys: Sys, bank: u32) -> u32 { 0u32 }
+pub fn vram_cnt_write(mut sys: Sys, bank: u32, val: u32) {}
+pub fn vram_stat_read(sys: Sys) -> u32 { 0u32 }
 pub fn timer_read(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32) -> u32 { 0u32 }
 pub fn timer_write(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32, val: u32) {}
 pub fn cart_read(mut sys: Sys, mut ar: Arena, cpu: u32, width: u32, addr: u32) -> u32 { 0u32 }
