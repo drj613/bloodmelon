@@ -1,0 +1,263 @@
+/// The columns of the segment being written. Each group becomes one block, and holds what
+/// it needs of the previous frame to store differences. `clear` starts a new segment.
+namespace capture;
+
+pub struct FrameColumns {
+    number: Vec<u8>,
+    start: Vec<u8>,
+    duration: Vec<u8>,
+    input: Vec<u8>,
+    samples: Vec<u8>,
+    prev_number: u64,
+    prev_end: u64,
+    prev_input: u32,
+}
+
+pub fn FrameColumns.new() -> FrameColumns {
+    FrameColumns { number: [], start: [], duration: [], input: [], samples: [], prev_number: 0u64, prev_end: 0u64, prev_input: 0u32 }
+}
+
+pub fn FrameColumns.add(mut c: FrameColumns, f: Frame) {
+    put_u64(mut c.number, f.number.wrapping_sub(c.prev_number))
+    put_u64(mut c.start, f.start_clock.wrapping_sub(c.prev_end))
+    put_u64(mut c.duration, f.end_clock.wrapping_sub(f.start_clock))
+    let input: u32 = f.input.pack()
+    put_u32(mut c.input, input ^ c.prev_input)
+    put_u32(mut c.samples, f.sample_clock.len().to_u32())
+    c.prev_number = f.number
+    c.prev_end = f.end_clock
+    c.prev_input = input
+}
+
+pub fn FrameColumns.join(c: FrameColumns, mut out: Vec<u8>) {
+    out.push_bytes(c.number)
+    out.push_bytes(c.start)
+    out.push_bytes(c.duration)
+    out.push_bytes(c.input)
+    out.push_bytes(c.samples)
+}
+
+pub fn FrameColumns.clear(mut c: FrameColumns) {
+    c.number.clear()
+    c.start.clear()
+    c.duration.clear()
+    c.input.clear()
+    c.samples.clear()
+    c.prev_number = 0u64
+    c.prev_end = 0u64
+    c.prev_input = 0u32
+}
+
+pub struct AudioColumns {
+    clock: Vec<u8>,
+    period: Vec<u8>,
+    left: Vec<u8>,
+    right: Vec<u8>,
+    prev_clock: u64,
+    prev_period: u32,
+    prev_left: u32,
+    prev_right: u32,
+}
+
+pub fn AudioColumns.new() -> AudioColumns {
+    AudioColumns { clock: [], period: [], left: [], right: [], prev_clock: 0u64, prev_period: 0u32, prev_left: 0u32, prev_right: 0u32 }
+}
+
+pub fn AudioColumns.add(mut c: AudioColumns, f: Frame) {
+    for i in 0..f.sample_clock.len() {
+        put_u64(mut c.clock, f.sample_clock[i].wrapping_sub(c.prev_clock))
+        put_u32(mut c.period, f.sample_period[i] ^ c.prev_period)
+        let pcm: u32 = f.sample_pcm[i]
+        let left: u32 = pcm & 0xFFFFu32
+        let right: u32 = pcm >> 16u32
+        put_u16(mut c.left, left.wrapping_sub(c.prev_left) & 0xFFFFu32)
+        put_u16(mut c.right, right.wrapping_sub(c.prev_right) & 0xFFFFu32)
+        c.prev_clock = f.sample_clock[i]
+        c.prev_period = f.sample_period[i]
+        c.prev_left = left
+        c.prev_right = right
+    }
+}
+
+pub fn AudioColumns.join(c: AudioColumns, mut out: Vec<u8>) {
+    out.push_bytes(c.clock)
+    out.push_bytes(c.period)
+    out.push_bytes(c.left)
+    out.push_bytes(c.right)
+}
+
+pub fn AudioColumns.clear(mut c: AudioColumns) {
+    c.clock.clear()
+    c.period.clear()
+    c.left.clear()
+    c.right.clear()
+    c.prev_clock = 0u64
+    c.prev_period = 0u32
+    c.prev_left = 0u32
+    c.prev_right = 0u32
+}
+
+pub struct WatchColumns {
+    /// Every watch's bytes, each frame XOR the one before.
+    pub value: Vec<u8>,
+    present: Vec<u8>,
+    address: Vec<u8>,
+    hops: Vec<u8>,
+    path: Vec<u8>,
+    prev_value: Vec<u8>,
+    prev_address: Vec<u32>,
+    prev_path: Vec<u32>,
+}
+
+pub fn WatchColumns.new(watches: u64, bytes: u64) -> WatchColumns {
+    WatchColumns {
+        value: [], present: [], address: [], hops: [], path: [],
+        prev_value: Vec.zeroed_u8(bytes),
+        prev_address: Vec.filled(watches, 0u32),
+        prev_path: [],
+    }
+}
+
+pub fn WatchColumns.add(mut c: WatchColumns, f: Frame) {
+    for i in 0..f.watch.len() {
+        c.value.push(f.watch[i] ^ c.prev_value[i])
+        c.prev_value[i] = f.watch[i]
+    }
+    c.present.push_bytes(f.present)
+    for i in 0..f.address.len() {
+        put_u32(mut c.address, f.address[i] ^ c.prev_address[i])
+        c.prev_address[i] = f.address[i]
+        c.hops.push(f.hops[i].to_u8())
+    }
+    while c.prev_path.len() < f.path.len() { c.prev_path.push(0u32) }
+    for i in 0..f.path.len() {
+        put_u32(mut c.path, f.path[i] ^ c.prev_path[i])
+        c.prev_path[i] = f.path[i]
+    }
+}
+
+pub fn WatchColumns.join_meta(c: WatchColumns, mut out: Vec<u8>) {
+    out.push_bytes(c.present)
+    out.push_bytes(c.address)
+    out.push_bytes(c.hops)
+    out.push_bytes(c.path)
+}
+
+pub fn WatchColumns.size(c: WatchColumns) -> u64 {
+    c.value.len() + c.present.len() + c.address.len() + c.hops.len() + c.path.len()
+}
+
+pub fn WatchColumns.clear(mut c: WatchColumns) {
+    c.value.clear()
+    c.present.clear()
+    c.address.clear()
+    c.hops.clear()
+    c.path.clear()
+    std.slice.fill(mut c.prev_value.view_of_mut(), 0u8)
+    std.slice.fill(mut c.prev_address.view_of_mut(), 0u32)
+    c.prev_path.clear()
+}
+
+pub struct TableColumns {
+    pub name: str,
+    /// Number columns and byte columns of the declaration.
+    pub numbers_per_row: u64,
+    pub strings_per_row: u64,
+    /// True if the first declared column is a number, whose values the key block lists.
+    keyed: bool,
+    counts: Vec<u8>,
+    cpu: Vec<u8>,
+    clock: Vec<u8>,
+    numbers: Vec<Vec<u8>>,
+    lengths: Vec<Vec<u8>>,
+    data: Vec<u8>,
+    prev_clock: u64,
+    prev: Vec<u64>,
+    rows: u64,
+    pub keys: Vec<u64>,
+    pub many_keys: bool,
+}
+
+pub fn TableColumns.new(t: Table) -> TableColumns {
+    let numbers: Vec<Vec<u8>> = []
+    let lengths: Vec<Vec<u8>> = []
+    for c in 0..t.columns.len() {
+        let column: Vec<u8> = []
+        if t.columns[c].bytes { lengths.push(move column) } else { numbers.push(move column) }
+    }
+    TableColumns {
+        name: t.name.clone(),
+        numbers_per_row: numbers.len(),
+        strings_per_row: lengths.len(),
+        keyed: !t.columns[0u64].bytes,
+        counts: [], cpu: [], clock: [],
+        prev: Vec.filled(numbers.len(), 0u64),
+        numbers: move numbers,
+        lengths: move lengths,
+        data: [],
+        prev_clock: 0u64,
+        rows: 0u64,
+        keys: [],
+        many_keys: false,
+    }
+}
+
+/// Adds the rows of one frame, which may be none.
+pub fn TableColumns.add(mut c: TableColumns, r: RowBuf) {
+    let rows: u64 = r.cpu.len()
+    put_u32(mut c.counts, rows.to_u32())
+    c.cpu.push_bytes(r.cpu)
+    for i in 0..rows {
+        put_u64(mut c.clock, r.clock[i].wrapping_sub(c.prev_clock))
+        c.prev_clock = r.clock[i]
+        for n in 0..c.numbers_per_row {
+            let v: u64 = r.numbers[i * c.numbers_per_row + n]
+            put_u64(mut c.numbers[n], v ^ c.prev[n])
+            c.prev[n] = v
+        }
+        for s in 0..c.strings_per_row { put_u32(mut c.lengths[s], r.lengths[i * c.strings_per_row + s]) }
+        if c.keyed && !c.many_keys {
+            let key: u64 = r.numbers[i * c.numbers_per_row]
+            if !c.keys.contains(key) {
+                if c.keys.len() < MAX_KEYS { c.keys.push(key) } else { c.many_keys = true }
+            }
+        }
+    }
+    c.rows += rows
+    c.data.push_bytes(r.data)
+}
+
+pub fn TableColumns.join(c: TableColumns, mut out: Vec<u8>) {
+    put_u32(mut out, c.rows.to_u32())
+    out.push_bytes(c.counts)
+    out.push_bytes(c.cpu)
+    out.push_bytes(c.clock)
+    for n in 0..c.numbers.len() { out.push_bytes(c.numbers[n]) }
+    for s in 0..c.lengths.len() { out.push_bytes(c.lengths[s]) }
+    out.push_bytes(c.data)
+}
+
+/// The list of values of the first column, if this segment has one to offer.
+pub fn TableColumns.join_keys(c: TableColumns, mut out: Vec<u8>) {
+    if !c.keyed || c.many_keys { return }
+    put_u32(mut out, c.keys.len().to_u32())
+    for k in 0..c.keys.len() { put_u64(mut out, c.keys[k]) }
+}
+
+pub fn TableColumns.size(c: TableColumns) -> u64 {
+    c.counts.len() + c.rows * (9u64 + 8u64 * c.numbers_per_row + 4u64 * c.strings_per_row) + c.data.len()
+}
+
+pub fn TableColumns.clear(mut c: TableColumns) {
+    c.counts.clear()
+    c.cpu.clear()
+    c.clock.clear()
+    for n in 0..c.numbers.len() { c.numbers[n].clear() }
+    for s in 0..c.lengths.len() { c.lengths[s].clear() }
+    c.data.clear()
+    c.prev_clock = 0u64
+    std.slice.fill(mut c.prev.view_of_mut(), 0u64)
+    c.rows = 0u64
+    c.keys.clear()
+    c.many_keys = false
+}

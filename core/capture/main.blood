@@ -1,0 +1,169 @@
+/// The `capture` program. It exits 0, or 1 when the capture or a file is at fault (or
+/// `verify` finds damage), or 2 when the command line is not understood. Errors go to
+/// standard error.
+namespace capture;
+
+fn mapped(path: str) -> std.ReadMap needs { std.sys.Fs } fails { Error } {
+    match try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) {
+        Result.Ok { value } => value,
+        Result.Err { error } => fail Error.Io { what: "cannot read ${error}" },
+    }
+}
+
+fn open_file(path: str) -> Capture needs { std.sys.Fs } fails { Error } {
+    let map: std.ReadMap = mapped(path)?
+    match try open(path, move map) {
+        Result.Ok { value } => value,
+        // Which of two captures is at fault must show.
+        Result.Err { error } => fail invalid("$path: ${error.message()}"),
+    }
+}
+
+fn cannot_write(e: std.sys.IoError) -> Error {
+    Error.Io { what: "cannot write ${e}" }
+}
+
+/// An output file, written under another name and renamed over `path` once it is whole.
+fn create_file(path: str) -> std.sys.AtomicFile needs { std.sys.Fs } fails { Error } {
+    match try std.sys.AtomicFile.create(path, 420u32) {
+        Result.Ok { value } => value,
+        Result.Err { error } => fail cannot_write(error),
+    }
+}
+
+/// Publishes `file` if `written` succeeded, else removes it.
+fn finish_file(move file: std.sys.AtomicFile, move written: Result<(), Error>) needs { std.sys.Fs } fails { Error } {
+    match move written {
+        Result.Ok { value: _ } => {}
+        Result.Err { error } => {
+            std.sys.AtomicFile.abort(move file)
+            fail error
+        }
+    }
+    try {
+        std.sys.AtomicFile.commit(move file)?
+    } catch {
+        e => fail cannot_write(e),
+    }
+}
+
+fn write_bytes(file: std.sys.AtomicFile, bytes: [u8]) needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.AtomicFile.write_all(file, bytes)?
+    } catch {
+        e => fail cannot_write(e),
+    }
+}
+
+fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Error } {
+    let file: std.sys.AtomicFile = create_file(path)?
+    let written: Result<(), Error> = try write_bytes(file, bytes)
+    finish_file(move file, move written)?
+}
+
+fn pour(c: Capture, mut w: Wav, file: std.sys.AtomicFile) needs { std.sys.Fs } fails { Error } {
+    let chunk: Vec<u8> = []
+    while w.chunk(c, mut chunk)? { write_bytes(file, chunk)? }
+}
+
+fn save_wav(c: Capture, mut w: Wav, path: str) needs { std.sys.Fs } fails { Error } {
+    let file: std.sys.AtomicFile = create_file(path)?
+    let written: Result<(), Error> = try pour(c, mut w, file)
+    finish_file(move file, move written)?
+}
+
+/// Prints an answer that was held back until its file was written.
+fn emit(answer: Json) needs { std.sys.Stdio } fails { Error } {
+    let out: Json = Json.stdout()
+    out.append(answer)
+    out.finish()?
+}
+
+/// Runs a command that reads one capture.
+fn run_on(c: Capture, command: Command) needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
+    let out: Json = Json.stdout()
+    match command {
+        Command.Info { path: _ } => info_query(c, mut out)?,
+        Command.Watch { path: _, query } => watch_query(c, query, mut out)?,
+        Command.Rows { path: _, query } => row_query(c, query, mut out)?,
+        Command.Png { path: _, seq, out: file, crop } => {
+            let answer: Json = Json.memory()
+            let png: Vec<u8> = png_query(c, seq, crop, mut answer)?
+            save(file, png)?
+            emit(answer)?
+        }
+        Command.Changed { path: _, a, b } => changed_query(c, a, b, mut out)?,
+        Command.Sheet { path: _, out: file, seqs, columns, crop } => {
+            let answer: Json = Json.memory()
+            let png: Vec<u8> = sheet_query(c, seqs, columns, crop, mut answer)?
+            save(file, png)?
+            emit(answer)?
+        }
+        Command.Wav { path: _, out: file, from, to } => {
+            let w: Wav = wav_open(c, from, to)?
+            save_wav(c, mut w, file)?
+            put_wav_answer(c, w, mut out)?
+        }
+        Command.Verify { path: _ } => {}
+        Command.Diff { a: _, b: _, query: _ } => {}
+    }
+}
+
+fn file_of(command: Command) -> str {
+    match command {
+        Command.Info { path } => path.clone(),
+        Command.Verify { path } => path.clone(),
+        Command.Watch { path, query: _ } => path.clone(),
+        Command.Rows { path, query: _ } => path.clone(),
+        Command.Png { path, seq: _, out: _, crop: _ } => path.clone(),
+        Command.Changed { path, a: _, b: _ } => path.clone(),
+        Command.Sheet { path, out: _, seqs: _, columns: _, crop: _ } => path.clone(),
+        Command.Diff { a, b: _, query: _ } => a.clone(),
+        Command.Wav { path, out: _, from: _, to: _ } => path.clone(),
+    }
+}
+
+/// False if `verify` found damage.
+fn run(command: Command) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
+    match command {
+        Command.Verify { path } => {
+            let map: std.ReadMap = mapped(path)?
+            defer { let _ = try std.ReadMap.close(move map) }
+            let out: Json = Json.stdout()
+            return verify_query(path, map, mut out)?
+        }
+        Command.Diff { a, b, query } => {
+            let x: Capture = open_file(a)?
+            defer { x.close() }
+            let y: Capture = open_file(b)?
+            defer { y.close() }
+            let out: Json = Json.stdout()
+            compare_query(x, y, query, mut out)?
+        }
+        other => {
+            let c: Capture = open_file(file_of(other))?
+            defer { c.close() }
+            run_on(c, other)?
+        }
+    }
+    true
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process } {
+    provide { std.sys.Host } {
+        let words: Vec<str> = std.os.args()
+        match try parse_command(words) {
+            Result.Ok { value } => match try run(value) {
+                Result.Ok { value: whole } => if !whole { std.sys.Process.exit(1u8) },
+                Result.Err { error } => {
+                    std.sys.Stdio.eprintln("error: ${error.message()}")
+                    std.sys.Process.exit(1u8)
+                }
+            },
+            Result.Err { error } => {
+                std.sys.Stdio.eprintln("error: ${error.message()}")
+                std.sys.Process.exit(2u8)
+            }
+        }
+    }
+}

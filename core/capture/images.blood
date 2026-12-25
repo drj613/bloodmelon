@@ -1,0 +1,172 @@
+/// Pictures as PNG files: one frame, what changed between two, and a contact sheet. The
+/// two screens are one 256 x 384 picture, the top screen first.
+namespace capture;
+
+@derive(Copy)
+pub struct Crop {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub const MAX_SHEET_FRAMES: u64 = 64u64
+/// Pixels between the pictures of a sheet.
+const SHEET_GAP: u64 = 2u64
+
+/// The emulator frame number at each of `seqs`.
+fn frame_numbers(c: Capture, seqs: [u64]) -> Vec<u64> fails { Error } {
+    let s: SegmentData = SegmentData.new()
+    let numbers: Vec<u64> = []
+    for i in 0..seqs.len() {
+        if !s.holds(seqs[i]) { s.load(c, c.segment_of(seqs[i]), 0u32)? }
+        numbers.push(s.number[seqs[i] - s.first])
+    }
+    numbers
+}
+
+fn area(crop: Option<Crop>) -> Crop fails { Error } {
+    let c: Crop = match crop {
+        Option.Some(c) => c,
+        Option.None => Crop { x: 0u32, y: 0u32, width: WIDTH.to_u32(), height: PICTURE_HEIGHT.to_u32() },
+    }
+    if c.width == 0u32 || c.height == 0u32 || c.x.to_u64() + c.width.to_u64() > WIDTH || c.y.to_u64() + c.height.to_u64() > PICTURE_HEIGHT {
+        fail invalid("--crop: ${c.x},${c.y},${c.width},${c.height} is not inside the $WIDTH x $PICTURE_HEIGHT picture")
+    }
+    c
+}
+
+/// Copies the area `a` of `from`, a whole picture, into `to`, which is `width` pixels
+/// wide, at `x`, `y`.
+fn place(from: [u8], a: Crop, mut to: Vec<u8>, width: u64, x: u64, y: u64) {
+    let row: u64 = a.width.to_u64() * 3u64
+    for r in 0..a.height.to_u64() {
+        let dst: u64 = ((y + r) * width + x) * 3u64
+        let src: u64 = ((a.y.to_u64() + r) * WIDTH + a.x.to_u64()) * 3u64
+        to.copy_from_slice(dst, from, src, row)
+    }
+}
+
+/// One frame, or a part of it.
+pub fn png_query(c: Capture, seq: u64, crop: Option<Crop>, mut out: Json) -> Vec<u8> needs { std.sys.Stdio } fails { Error } {
+    check_position(c, seq)?
+    let a: Crop = area(crop)?
+    let p: Pictures = Pictures.new()
+    p.seek(c, seq)?
+    let rgb: Vec<u8> = Vec.zeroed_u8(a.width.to_u64() * a.height.to_u64() * 3u64)
+    place(p.rgb.view_of(), a, mut rgb, a.width.to_u64(), 0u64, 0u64)
+    let seqs: [u64; 1] = [seq]
+    let numbers: Vec<u64> = frame_numbers(c, seqs)?
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_uint("seq", seq)
+    out.field_uint("frame", numbers[0u64])
+    out.field_uint("width", a.width.to_u64())
+    out.field_uint("height", a.height.to_u64())
+    out.end_object()
+    out.finish()?
+    png_rgb(a.width.to_u64(), a.height.to_u64(), rgb)
+}
+
+/// The smallest box holding every pixel of one screen that differs, or nothing.
+fn changed_box(a: [u8], b: [u8], screen: u64) -> Option<Crop> {
+    let base: u64 = screen * SCREEN * 3u64
+    let left: u64 = WIDTH
+    let right: u64 = 0u64
+    let top: u64 = HEIGHT
+    let bottom: u64 = 0u64
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let i: u64 = base + (y * WIDTH + x) * 3u64
+            if a[i] != b[i] || a[i + 1u64] != b[i + 1u64] || a[i + 2u64] != b[i + 2u64] {
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1u64)
+                top = std.num.min(top, y)
+                bottom = y + 1u64
+            }
+        }
+    }
+    if right == 0u64 { return Option.None }
+    Option.Some(Crop { x: left.to_u32(), y: top.to_u32(), width: (right - left).to_u32(), height: (bottom - top).to_u32() })
+}
+
+fn put_box(mut out: Json, key: str, changed: Option<Crop>) {
+    out.key(key)
+    match changed {
+        Option.Some(b) => {
+            out.begin_object()
+            out.field_uint("x", b.x.to_u64())
+            out.field_uint("y", b.y.to_u64())
+            out.field_uint("width", b.width.to_u64())
+            out.field_uint("height", b.height.to_u64())
+            out.end_object()
+        }
+        Option.None => out.null(),
+    }
+}
+
+/// The box of each screen that changed from position `a` to position `b`, in that
+/// screen's own pixels.
+pub fn changed_query(c: Capture, a: u64, b: u64, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    check_position(c, a)?
+    check_position(c, b)?
+    let p: Pictures = Pictures.new()
+    let q: Pictures = Pictures.new()
+    p.seek(c, a)?
+    q.seek(c, b)?
+    let seqs: [u64; 2] = [a, b]
+    let numbers: Vec<u64> = frame_numbers(c, seqs)?
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    for i in 0..2u64 {
+        out.key(if i == 0u64 { "a" } else { "b" })
+        out.begin_object()
+        out.field_uint("seq", seqs[i])
+        out.field_uint("frame", numbers[i])
+        out.end_object()
+    }
+    put_box(mut out, "top", changed_box(p.rgb.view_of(), q.rgb.view_of(), 0u64))
+    put_box(mut out, "bottom", changed_box(p.rgb.view_of(), q.rgb.view_of(), 1u64))
+    out.end_object()
+    out.finish()?
+}
+
+/// The frames at `seqs` side by side, `columns` to a row, in the order given.
+pub fn sheet_query(c: Capture, seqs: [u64], columns: u64, crop: Option<Crop>, mut out: Json) -> Vec<u8> needs { std.sys.Stdio } fails { Error } {
+    let n: u64 = seqs.len()
+    if n == 0u64 || n > MAX_SHEET_FRAMES { fail invalid("a sheet holds 1 to $MAX_SHEET_FRAMES frames, given $n") }
+    if columns == 0u64 { fail invalid("--columns takes a number of at least 1") }
+    for i in 0..n { check_position(c, seqs[i])? }
+    let a: Crop = area(crop)?
+    let w: u64 = a.width.to_u64()
+    let h: u64 = a.height.to_u64()
+    let across: u64 = std.num.min(columns, n)
+    let down: u64 = (n + across - 1u64) / across
+    let width: u64 = across * (w + SHEET_GAP) - SHEET_GAP
+    let height: u64 = down * (h + SHEET_GAP) - SHEET_GAP
+    let rgb: Vec<u8> = Vec.zeroed_u8(width * height * 3u64)
+    let p: Pictures = Pictures.new()
+    let numbers: Vec<u64> = frame_numbers(c, seqs)?
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_uint("width", width)
+    out.field_uint("height", height)
+    out.key("frames")
+    out.begin_array()
+    for i in 0..n {
+        let x: u64 = (i % across) * (w + SHEET_GAP)
+        let y: u64 = (i / across) * (h + SHEET_GAP)
+        p.seek(c, seqs[i])?
+        place(p.rgb.view_of(), a, mut rgb, width, x, y)
+        out.begin_object()
+        out.field_uint("seq", seqs[i])
+        out.field_uint("frame", numbers[i])
+        out.field_uint("x", x)
+        out.field_uint("y", y)
+        out.end_object()
+    }
+    out.end_array()
+    out.end_object()
+    out.finish()?
+    png_rgb(width, height, rgb)
+}

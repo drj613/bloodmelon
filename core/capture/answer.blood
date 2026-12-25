@@ -1,0 +1,105 @@
+/// What queries share: the identity every answer names, frame ranges and conditions on
+/// values.
+namespace capture;
+
+/// The answer's `capture` member: which file and which run.
+pub fn put_identity(mut out: Json, key: str, c: Capture) {
+    out.key(key)
+    out.begin_object()
+    out.field_string("path", c.name)
+    out.field_string("build", c.index.identity.build)
+    out.field_string("rom", c.index.identity.rom)
+    out.field_string("state", c.index.identity.state)
+    out.field_string("options", c.index.identity.options)
+    out.end_object()
+}
+
+/// Positions are numbered from 0 in the order the frames were recorded. They are not the
+/// emulator's frame numbers, which every answer gives as `frame`.
+pub fn check_position(c: Capture, seq: u64) fails { Error } {
+    if seq >= c.index.frames {
+        fail invalid("there is no position $seq: ${c.name} holds ${c.index.frames} frames, at positions from 0")
+    }
+}
+
+/// The positions `from..to`, where a missing `to` is the end of the capture.
+pub fn frame_range(c: Capture, from: u64, to: Option<u64>) -> (u64, u64) fails { Error } {
+    let end: u64 = match to {
+        Option.Some(v) => v,
+        Option.None => c.index.frames,
+    }
+    if end > c.index.frames || from > end {
+        fail invalid("there are no positions $from to $end: ${c.name} holds ${c.index.frames} frames, at positions from 0")
+    }
+    (from, end)
+}
+
+@derive(Copy, Eq)
+pub enum Op { Eq, Ne, Lt, Le, Gt, Ge }
+
+pub fn Op.holds_unsigned(op: Op, a: u64, b: u64) -> bool {
+    match op {
+        Op.Eq => a == b,
+        Op.Ne => a != b,
+        Op.Lt => a < b,
+        Op.Le => a <= b,
+        Op.Gt => a > b,
+        Op.Ge => a >= b,
+    }
+}
+
+pub fn Op.holds_signed(op: Op, a: i64, b: i64) -> bool {
+    match op {
+        Op.Eq => a == b,
+        Op.Ne => a != b,
+        Op.Lt => a < b,
+        Op.Le => a <= b,
+        Op.Gt => a > b,
+        Op.Ge => a >= b,
+    }
+}
+
+/// A comparison with a value given as text, read as the type of what it is compared with.
+pub struct Condition {
+    pub op: Op,
+    pub text: str,
+}
+
+/// Decimal, or hex after `0x`.
+pub fn parse_unsigned(text: str) -> Option<u64> {
+    parse_digits(text, 0u64)
+}
+
+fn parse_digits(text: str, from: u64) -> Option<u64> {
+    let hex: bool = text.len() > from + 2u64 && text.byte(from) == 48u8 && (text.byte(from + 1u64) == 120u8 || text.byte(from + 1u64) == 88u8)
+    let base: u64 = if hex { 16u64 } else { 10u64 }
+    let start: u64 = if hex { from + 2u64 } else { from }
+    if start >= text.len() { return Option.None }
+    let v: u64 = 0u64
+    for i in start..text.len() {
+        let c: u8 = text.byte(i)
+        let d: u64 = if c >= 48u8 && c <= 57u8 { (c - 48u8).to_u64() }
+            else if hex && c >= 97u8 && c <= 102u8 { (c - 87u8).to_u64() }
+            else if hex && c >= 65u8 && c <= 70u8 { (c - 55u8).to_u64() }
+            else { return Option.None }
+        if v > (std.u64.MAX - d) / base { return Option.None }
+        v = v * base + d
+    }
+    Option.Some(v)
+}
+
+pub fn Condition.unsigned(c: Condition) -> u64 fails { Error } {
+    match parse_unsigned(c.text) {
+        Option.Some(v) => v,
+        Option.None => fail invalid("--where: ${c.text} is not an unsigned number"),
+    }
+}
+
+pub fn Condition.signed(c: Condition) -> i64 fails { Error } {
+    let negative: bool = c.text.starts_with("-")
+    let limit: u64 = if negative { 0x8000_0000_0000_0000u64 } else { 0x7FFF_FFFF_FFFF_FFFFu64 }
+    match parse_digits(c.text, if negative { 1u64 } else { 0u64 }) {
+        Option.Some(v) if v <= limit => (if negative { 0u64.wrapping_sub(v) } else { v }).to_i64(),
+        _ => fail invalid("--where: ${c.text} is not a signed number"),
+    }
+}

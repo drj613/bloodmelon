@@ -1,0 +1,415 @@
+/// Two captures compared position by position: the first difference, and how many frames
+/// differ in each stream.
+namespace capture;
+
+pub struct CompareQuery {
+    /// Streams to leave out: frame, input, picture, audio, watch, or a table's name.
+    pub ignore: Vec<str>,
+    /// Stop at the first frame that differs, and count nothing.
+    pub first_only: bool,
+}
+
+pub fn CompareQuery.new() -> CompareQuery {
+    CompareQuery { ignore: [], first_only: false }
+}
+
+/// What a stream compares. A table has its own number in each capture.
+@derive(Copy)
+enum Kind { Frame, Input, Picture, Audio, Watch, Table { a: u64, b: u64 } }
+
+struct Stream {
+    name: str,
+    kind: Kind,
+    /// Frames that differ.
+    differing: u64,
+}
+
+/// Which streams are compared, and what is left out and why.
+struct Plan {
+    streams: Vec<Stream>,
+    ignored: Vec<str>,
+    /// Streams one capture cannot be compared in: it lacks them or declares them otherwise.
+    not_compared: Vec<str>,
+}
+
+fn same_watches(a: [Watch], b: [Watch]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].address != b[i].address || a[i].length != b[i].length || a[i].offset != b[i].offset
+            || !std.slice.eq(a[i].offsets.view_of(), b[i].offsets.view_of()) {
+            return false
+        }
+    }
+    true
+}
+
+fn same_columns(a: Table, b: Table) -> bool {
+    if a.columns.len() != b.columns.len() { return false }
+    for i in 0..a.columns.len() {
+        if a.columns[i].name != b.columns[i].name || a.columns[i].bytes != b.columns[i].bytes { return false }
+    }
+    true
+}
+
+fn Plan.offer(mut p: Plan, q: CompareQuery, name: str, kind: Kind, comparable: bool) {
+    if q.ignore.contains(name) {
+        p.ignored.push(name.clone())
+    } else if !comparable {
+        p.not_compared.push(name.clone())
+    } else {
+        p.streams.push(Stream { name: name.clone(), kind, differing: 0u64 })
+    }
+}
+
+fn find_table(tables: [Table], name: str) -> Option<u64> {
+    for t in 0..tables.len() {
+        if tables[t].name == name { return Option.Some(t) }
+    }
+    Option.None
+}
+
+fn plan(a: Capture, b: Capture, q: CompareQuery) -> Plan fails { Error } {
+    let p: Plan = Plan { streams: [], ignored: [], not_compared: [] }
+    p.offer(q, "frame", Kind.Frame, true)
+    p.offer(q, "input", Kind.Input, true)
+    if a.index.pictures || b.index.pictures { p.offer(q, "picture", Kind.Picture, a.index.pictures && b.index.pictures) }
+    p.offer(q, "audio", Kind.Audio, true)
+    if a.index.watches.len() + b.index.watches.len() != 0u64 {
+        p.offer(q, "watch", Kind.Watch, same_watches(a.index.watches, b.index.watches))
+    }
+    let tables: Vec<str> = []
+    for t in 0..a.index.tables.len() { tables.push(a.index.tables[t].name.clone()) }
+    for t in 0..b.index.tables.len() {
+        if !tables.contains(b.index.tables[t].name) { tables.push(b.index.tables[t].name.clone()) }
+    }
+    for i in 0..tables.len() {
+        let name: str = tables[i].clone()
+        match (find_table(a.index.tables, name), find_table(b.index.tables, name)) {
+            (Option.Some(x), Option.Some(y)) => p.offer(q, name, Kind.Table { a: x, b: y }, same_columns(a.index.tables[x], b.index.tables[y])),
+            _ => p.offer(q, name, Kind.Table { a: 0u64, b: 0u64 }, false),
+        }
+    }
+    let known: Vec<str> = ["frame".clone(), "input".clone(), "picture".clone(), "audio".clone(), "watch".clone()]
+    for i in 0..tables.len() { known.push(tables[i].clone()) }
+    for i in 0..q.ignore.len() {
+        let name: str = q.ignore[i].clone()
+        if !known.contains(name) {
+            let names: str = std.text.join(known, ", ")
+            fail invalid("there is no stream $name to ignore: the streams are $names")
+        }
+    }
+    p
+}
+
+/// True if the two segments store the compared streams in the same bytes, so that no
+/// frame of them differs.
+fn same_segment(p: Plan, a: Segment, da: [u8], b: Segment, db: [u8]) -> bool {
+    if !same_block(a, da, 0u64, b, db, 0u64, BLOCK_FRAMES) { return false }
+    for i in 0..p.streams.len() {
+        let same: bool = match p.streams[i].kind {
+            Kind.Picture => same_block(a, da, 0u64, b, db, 0u64, BLOCK_HASH),
+            Kind.Audio => same_block(a, da, 0u64, b, db, 0u64, BLOCK_AUDIO),
+            Kind.Watch => same_block(a, da, 0u64, b, db, 0u64, BLOCK_WATCH) && same_block(a, da, 0u64, b, db, 0u64, BLOCK_WATCH_META),
+            Kind.Table { a: x, b: y } => same_block(a, da, x, b, db, y, BLOCK_TABLE),
+            Kind.Frame | Kind.Input => true,
+        }
+        if !same { return false }
+    }
+    true
+}
+
+/// One capture's side: its loaded segment.
+struct Side {
+    data: SegmentData,
+    loaded: bool,
+}
+
+fn Side.new() -> Side {
+    Side { data: SegmentData.new(), loaded: false }
+}
+
+/// Loads what the plan compares of the segment holding `seq`, unless it is loaded.
+fn Side.seek(mut side: Side, c: Capture, p: Plan, first_capture: bool, seq: u64) fails { Error } {
+    if side.loaded && side.data.holds(seq) { return }
+    let want: u32 = 0u32
+    for i in 0..p.streams.len() {
+        want = want | match p.streams[i].kind {
+            Kind.Picture => WANT_HASH,
+            Kind.Audio => WANT_AUDIO,
+            Kind.Watch => WANT_WATCH,
+            _ => 0u32,
+        }
+    }
+    let n: u64 = c.segment_of(seq)
+    side.data.load(c, n, want)?
+    let seg: Segment = c.segment(n)?
+    for i in 0..p.streams.len() {
+        match p.streams[i].kind {
+            Kind.Table { a, b } => side.data.load_table(c, seg, if first_capture { a } else { b }, side.data.frames)?,
+            _ => {}
+        }
+    }
+    side.loaded = true
+}
+
+/// The index within the frame of the first sample that differs.
+fn sample_difference(a: SegmentData, ka: u64, b: SegmentData, kb: u64) -> Option<u64> {
+    let x: u64 = a.sample_at[ka]
+    let y: u64 = b.sample_at[kb]
+    let na: u64 = a.sample_at[ka + 1u64] - x
+    let nb: u64 = b.sample_at[kb + 1u64] - y
+    // Most frames agree, and three slice compares show it.
+    if na == nb && std.slice.eq(a.sample_pcm.view_of()[x..x + na], b.sample_pcm.view_of()[y..y + nb])
+        && std.slice.eq(a.sample_clock.view_of()[x..x + na], b.sample_clock.view_of()[y..y + nb])
+        && std.slice.eq(a.sample_period.view_of()[x..x + na], b.sample_period.view_of()[y..y + nb]) {
+        return Option.None
+    }
+    for i in 0..std.num.min(na, nb) {
+        if a.sample_pcm[x + i] != b.sample_pcm[y + i] || a.sample_clock[x + i] != b.sample_clock[y + i]
+            || a.sample_period[x + i] != b.sample_period[y + i] {
+            return Option.Some(i)
+        }
+    }
+    if na == nb { Option.None } else { Option.Some(std.num.min(na, nb)) }
+}
+
+/// The first watch that differs.
+fn watch_difference(watches: [Watch], a: SegmentData, ka: u64, b: SegmentData, kb: u64) -> Option<u64> {
+    let nw: u64 = watches.len()
+    let stride: u64 = watch_stride(watches)
+    let at: u64 = 0u64
+    let pa: u64 = a.path_at[ka]
+    let pb: u64 = b.path_at[kb]
+    for w in 0..nw {
+        let n: u64 = watches[w].length.to_u64()
+        let hops: u64 = a.hops[ka * nw + w].to_u64() * 2u64
+        if a.present[ka * nw + w] != b.present[kb * nw + w] || a.address[ka * nw + w] != b.address[kb * nw + w]
+            || a.hops[ka * nw + w] != b.hops[kb * nw + w]
+            || !std.slice.eq(a.watch.view_of()[ka * stride + at..ka * stride + at + n], b.watch.view_of()[kb * stride + at..kb * stride + at + n])
+            || !std.slice.eq(a.path.view_of()[pa..pa + hops], b.path.view_of()[pb..pb + hops]) {
+            return Option.Some(w)
+        }
+        at += n
+        pa += hops
+        pb += hops
+    }
+    Option.None
+}
+
+/// The index within the frame of the first row that differs.
+fn row_difference(a: TableData, ka: u64, b: TableData, kb: u64) -> Option<u64> {
+    let x: u64 = a.row_at[ka]
+    let y: u64 = b.row_at[kb]
+    let na: u64 = a.row_at[ka + 1u64] - x
+    let nb: u64 = b.row_at[kb + 1u64] - y
+    let nn: u64 = a.numbers_per_row
+    let ns: u64 = a.strings_per_row
+    for i in 0..std.num.min(na, nb) {
+        let i_a: u64 = x + i
+        let i_b: u64 = y + i
+        if a.cpu[i_a] != b.cpu[i_b] || a.clock[i_a] != b.clock[i_b]
+            || !std.slice.eq(a.numbers.view_of()[i_a * nn..(i_a + 1u64) * nn], b.numbers.view_of()[i_b * nn..(i_b + 1u64) * nn])
+            || !std.slice.eq(a.lengths.view_of()[i_a * ns..(i_a + 1u64) * ns], b.lengths.view_of()[i_b * ns..(i_b + 1u64) * ns])
+            || !std.slice.eq(a.data.view_of()[a.data_at[i_a]..a.data_at[i_a + 1u64]], b.data.view_of()[b.data_at[i_b]..b.data_at[i_b + 1u64]]) {
+            return Option.Some(i)
+        }
+    }
+    if na == nb { Option.None } else { Option.Some(std.num.min(na, nb)) }
+}
+
+/// Where stream `s` differs between frame `ka` of `a` and frame `kb` of `b`: the sample,
+/// watch or row, or for pictures 0 for the top screen, 1 for the bottom and 2 for both.
+fn difference(s: Stream, watches: [Watch], a: SegmentData, ka: u64, b: SegmentData, kb: u64) -> Option<u64> {
+    match s.kind {
+        Kind.Frame => if a.number[ka] != b.number[kb] || a.start_clock[ka] != b.start_clock[kb] || a.end_clock[ka] != b.end_clock[kb] {
+            Option.Some(0u64)
+        } else {
+            Option.None
+        },
+        Kind.Input => if a.input[ka] != b.input[kb] { Option.Some(0u64) } else { Option.None },
+        Kind.Picture => {
+            let top: bool = a.hashes[ka * 2u64] != b.hashes[kb * 2u64]
+            let bottom: bool = a.hashes[ka * 2u64 + 1u64] != b.hashes[kb * 2u64 + 1u64]
+            if top && bottom { Option.Some(2u64) } else if top { Option.Some(0u64) }
+            else if bottom { Option.Some(1u64) } else { Option.None }
+        }
+        Kind.Audio => sample_difference(a, ka, b, kb),
+        Kind.Watch => watch_difference(watches, a, ka, b, kb),
+        Kind.Table { a: x, b: y } => row_difference(a.tables[x], ka, b.tables[y], kb),
+    }
+}
+
+fn put_sample(mut out: Json, key: str, s: SegmentData, k: u64, index: u64) {
+    out.key(key)
+    let at: u64 = s.sample_at[k] + index
+    if at >= s.sample_at[k + 1u64] {
+        out.null()
+        return
+    }
+    out.begin_object()
+    out.field_uint("clock", s.sample_clock[at])
+    out.field_uint("period", s.sample_period[at].to_u64())
+    out.key("left")
+    out.int((s.sample_pcm[at] & 0xFFFFu32).to_u16().to_i16().to_i64())
+    out.key("right")
+    out.int((s.sample_pcm[at] >> 16u32).to_u16().to_i16().to_i64())
+    out.end_object()
+}
+
+/// The `first` member: the position, the streams that differ there and where in each.
+fn put_first(mut out: Json, p: Plan, found: [Option<u64>], a: SegmentData, ka: u64, b: SegmentData, kb: u64) {
+    out.begin_object()
+    out.field_uint("seq", a.first + ka)
+    out.field_uint("frame", a.number[ka])
+    out.key("streams")
+    out.begin_array()
+    for i in 0..p.streams.len() {
+        if found[i].is_some() { out.string(p.streams[i].name) }
+    }
+    out.end_array()
+    let rows: Json = Json.memory()
+    rows.begin_object()
+    let tables_differ: bool = false
+    for i in 0..p.streams.len() {
+        let index: u64 = match found[i] {
+            Option.Some(v) => v,
+            Option.None => continue,
+        }
+        match p.streams[i].kind {
+            Kind.Picture => out.field_string("screen", if index == 0u64 { "top" } else if index == 1u64 { "bottom" } else { "both" }),
+            Kind.Audio => {
+                out.key("sample")
+                out.begin_object()
+                out.field_uint("index", index)
+                put_sample(mut out, "a", a, ka, index)
+                put_sample(mut out, "b", b, kb, index)
+                out.end_object()
+            }
+            Kind.Watch => out.field_uint("watch", index),
+            Kind.Table { a: _, b: _ } => {
+                rows.field_uint(p.streams[i].name, index)
+                tables_differ = true
+            }
+            Kind.Frame | Kind.Input => {}
+        }
+    }
+    rows.end_object()
+    if tables_differ {
+        out.key("rows")
+        out.append(rows)
+    }
+    out.end_object()
+}
+
+/// Compares the frames at the positions both captures hold. The first difference goes to
+/// `first`, and each stream of `p` counts its differing frames.
+fn compare_frames(a: Capture, b: Capture, mut p: Plan, first_only: bool, mut first: Json) -> bool fails { Error } {
+    let common: u64 = std.num.min(a.index.frames, b.index.frames)
+    let sa: Side = Side.new()
+    let sb: Side = Side.new()
+    let found: Vec<Option<u64>> = []
+    let differs: bool = false
+    let seq: u64 = 0u64
+    while seq < common {
+        let ia: u64 = a.segment_of(seq)
+        let ib: u64 = b.segment_of(seq)
+        if a.index.segments[ia].first == seq && b.index.segments[ib].first == seq
+            && a.index.segments[ia].frames == b.index.segments[ib].frames {
+            let x: Segment = a.segment(ia)?
+            let y: Segment = b.segment(ib)?
+            if same_segment(p, x, a.map.view_of(), y, b.map.view_of()) {
+                a.release()
+                b.release()
+                seq += x.entry.frames.to_u64()
+                continue
+            }
+        }
+        sa.seek(a, p, true, seq)?
+        sb.seek(b, p, false, seq)?
+        let ka: u64 = seq - sa.data.first
+        let kb: u64 = seq - sb.data.first
+        found.clear()
+        let here: bool = false
+        for i in 0..p.streams.len() {
+            let at: Option<u64> = difference(p.streams[i], a.index.watches, sa.data, ka, sb.data, kb)
+            if at.is_some() {
+                p.streams[i].differing += 1u64
+                here = true
+            }
+            found.push(at)
+        }
+        if here && !differs {
+            put_first(mut first, p, found, sa.data, ka, sb.data, kb)
+            differs = true
+            if first_only { break }
+        }
+        seq += 1u64
+    }
+    differs
+}
+
+/// The first position one capture holds and the other does not, with the emulator frame
+/// there.
+fn put_length(mut first: Json, a: Capture, b: Capture) fails { Error } {
+    let common: u64 = std.num.min(a.index.frames, b.index.frames)
+    let s: SegmentData = SegmentData.new()
+    if a.index.frames > common { s.load(a, a.segment_of(common), 0u32)? } else { s.load(b, b.segment_of(common), 0u32)? }
+    first.begin_object()
+    first.field_uint("seq", common)
+    first.field_uint("frame", s.number[common - s.first])
+    first.key("streams")
+    first.begin_array()
+    first.string("length")
+    first.end_array()
+    first.end_object()
+}
+
+fn put_names(mut out: Json, key: str, names: [str]) {
+    out.key(key)
+    out.begin_array()
+    for i in 0..names.len() { out.string(names[i]) }
+    out.end_array()
+}
+
+pub fn compare_query(a: Capture, b: Capture, q: CompareQuery, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    let p: Plan = plan(a, b, q)?
+    let first: Json = Json.memory()
+    let differs: bool = compare_frames(a, b, mut p, q.first_only, mut first)?
+    if a.index.frames != b.index.frames && !differs {
+        put_length(mut first, a, b)?
+        differs = true
+    }
+    out.begin_object()
+    put_identity(mut out, "capture", a)
+    put_identity(mut out, "other", b)
+    out.key("frames")
+    out.begin_object()
+    out.field_uint("a", a.index.frames)
+    out.field_uint("b", b.index.frames)
+    out.end_object()
+    out.key("complete")
+    out.begin_object()
+    out.field_bool("a", a.index.complete)
+    out.field_bool("b", b.index.complete)
+    out.end_object()
+    out.key("error")
+    out.begin_object()
+    out.field_string("a", a.index.error)
+    out.field_string("b", b.index.error)
+    out.end_object()
+    put_names(mut out, "ignored", p.ignored)
+    put_names(mut out, "not_compared", p.not_compared)
+    // With a stream left uncompared, finding no difference does not make the two the same.
+    out.key("same")
+    if differs { out.boolean(false) } else if p.not_compared.len() == 0u64 { out.boolean(true) } else { out.null() }
+    out.key("first")
+    if differs { out.append(first) } else { out.null() }
+    if !q.first_only {
+        out.key("differing")
+        out.begin_object()
+        for i in 0..p.streams.len() { out.field_uint(p.streams[i].name, p.streams[i].differing) }
+        out.end_object()
+    }
+    out.end_object()
+    out.finish()?
+}

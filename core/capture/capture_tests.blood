@@ -1,0 +1,711 @@
+namespace capture;
+
+const PIXELS: u64 = 49152u64
+
+fn declarations(pictures: bool) -> Setup {
+    let watches: Vec<Watch> = []
+    let none: Vec<u32> = []
+    watches.push(Watch { address: 0x0200_0000u32, offsets: move none, offset: 0u32, length: 4u32, optional: false })
+    let hop: Vec<u32> = [8u32]
+    watches.push(Watch { address: 0x0200_0100u32, offsets: move hop, offset: 2u32, length: 3u32, optional: true })
+    let columns: Vec<Column> = []
+    columns.push(Column { name: "pc", bytes: false })
+    columns.push(Column { name: "data", bytes: true })
+    columns.push(Column { name: "r0", bytes: false })
+    let tables: Vec<Table> = []
+    tables.push(Table { name: "calls", columns: move columns })
+    let script: Vec<Input> = []
+    script.push(Input { keys: 0xFFFu32, touch: false, touch_x: 0u8, touch_y: 0u8, lid_closed: false })
+    script.push(Input { keys: 0xFFEu32, touch: true, touch_x: 200u8, touch_y: 100u8, lid_closed: true })
+    let attachments: Vec<Attachment> = []
+    let state: Vec<u8> = []
+    for i in 0..300u64 { state.push((i % 7u64).to_u8()) }
+    attachments.push(Attachment { name: "state", data: move state })
+    Setup {
+        identity: Identity { build: "test build", rom: "rom-hash", state: "state-hash", options: "a=1" },
+        pictures,
+        watches: move watches,
+        tables: move tables,
+        script: move script,
+        attachments: move attachments,
+    }
+}
+
+/// What a test changes in one frame of the generated run.
+@derive(Copy)
+struct Change {
+    at: u64,
+    watch: u8,
+    pixel: u32,
+    sample: u16,
+    r0: u64,
+    keys: u32,
+}
+
+fn unchanged() -> Change { Change { at: std.u64.MAX, watch: 0u8, pixel: 0u32, sample: 0u16, r0: 0u64, keys: 0u32 } }
+
+/// Frame `n`: watch 0 holds n / 3, watch 1 is unreachable every fifth frame, frame n has
+/// n % 3 rows of `calls`, and one pixel of the top screen moves.
+fn generate(mut f: Frame, mut top: Vec<u32>, mut bottom: Vec<u32>, n: u64, change: Change) {
+    let here: bool = change.at == n
+    f.clear()
+    f.number = 1000u64 + n
+    f.start_clock = 5000u64 + n * 100u64
+    f.end_clock = 5100u64 + n * 100u64
+    f.input = Input { keys: 0xFFFu32 ^ (if here { change.keys } else { 0u32 }), touch: n % 4u64 == 1u64, touch_x: 7u8, touch_y: 9u8, lid_closed: false }
+    for k in 0..3u64 {
+        let left: u16 = (n * 10u64 + k).to_u16() ^ (if here && k == 1u64 { change.sample } else { 0u16 })
+        f.sample(f.start_clock + 30u64 * (k + 1u64), 1024u32, left, 0xFFFFu16)
+    }
+    let value: [u8; 4] = [(n / 3u64).to_u8() ^ (if here { change.watch } else { 0u8 }), 0u8, 0u8, 0u8]
+    f.watch(0x0200_0000u32, value)
+    if n % 5u64 == 4u64 {
+        f.hop(0x0200_0100u32, 0u32)
+        f.unreachable(3u32)
+    } else {
+        f.hop(0x0200_0100u32, 0x0200_2000u32)
+        let data: [u8; 3] = [0xFEu8, 2u8, (n % 2u64).to_u8()]
+        f.watch(0x0200_200Au32, data)
+    }
+    for k in 0..n % 3u64 {
+        let numbers: [u64; 2] = [0x0201_0000u64 + 4u64 * k, n + k + (if here { change.r0 } else { 0u64 })]
+        f.row(0u64, 9u32, f.start_clock + k, numbers)
+        let data: [u8; 2] = [k.to_u8(), n.to_u8()]
+        f.bytes(0u64, data)
+    }
+    top.clear()
+    bottom.clear()
+    for i in 0..PIXELS {
+        top.push(0xFF10_2030u32)
+        bottom.push(0xFF40_5060u32)
+    }
+    top[n % 256u64] = 0xFFFF_FFFFu32
+    if here { bottom[300u64] = bottom[300u64] ^ change.pixel }
+}
+
+fn record(frames: u64, pictures: bool, change: Change) -> Vec<u8> fails { Error } {
+    let w: Writer = Writer.new(declarations(pictures))?
+    let out: Vec<u8> = std.slice.to_vec(w.out)
+    w.taken()
+    let f: Frame = Frame.new()
+    let top: Vec<u32> = []
+    let bottom: Vec<u32> = []
+    for n in 0..frames {
+        generate(mut f, mut top, mut bottom, n, change)
+        if pictures {
+            w.add(f, top, bottom)?
+        } else {
+            let none: [u32] = []
+            w.add(f, none, none)?
+        }
+        out.push_bytes(w.out)
+        w.taken()
+    }
+    w.finish("")
+    out.push_bytes(w.out)
+    out
+}
+
+fn same_rows(a: RowBuf, b: RowBuf) -> bool {
+    std.slice.eq(a.cpu.view_of(), b.cpu.view_of()) && std.slice.eq(a.clock.view_of(), b.clock.view_of())
+        && std.slice.eq(a.numbers.view_of(), b.numbers.view_of()) && std.slice.eq(a.lengths.view_of(), b.lengths.view_of())
+        && std.slice.eq(a.data.view_of(), b.data.view_of())
+}
+
+fn same_frame(a: Frame, b: Frame) -> bool {
+    let tables: u64 = std.num.max(a.tables.len(), b.tables.len())
+    let empty: RowBuf = RowBuf.new()
+    for t in 0..tables {
+        let same: bool = if t >= a.tables.len() { same_rows(empty, b.tables[t]) }
+            else if t >= b.tables.len() { same_rows(a.tables[t], empty) }
+            else { same_rows(a.tables[t], b.tables[t]) }
+        if !same { return false }
+    }
+    a.number == b.number && a.start_clock == b.start_clock && a.end_clock == b.end_clock && a.input == b.input
+        && std.slice.eq(a.sample_clock.view_of(), b.sample_clock.view_of())
+        && std.slice.eq(a.sample_period.view_of(), b.sample_period.view_of())
+        && std.slice.eq(a.sample_pcm.view_of(), b.sample_pcm.view_of())
+        && std.slice.eq(a.watch.view_of(), b.watch.view_of()) && std.slice.eq(a.length.view_of(), b.length.view_of())
+        && std.slice.eq(a.present.view_of(), b.present.view_of()) && std.slice.eq(a.address.view_of(), b.address.view_of())
+        && std.slice.eq(a.hops.view_of(), b.hops.view_of()) && std.slice.eq(a.path.view_of(), b.path.view_of())
+}
+
+fn opened(data: Vec<u8>) -> Capture fails { Error } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(data)
+    open("test", std.ReadMap.from_bytes(move bytes))?
+}
+
+fn checked(data: [u8]) -> Report {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(data)
+    let map: std.ReadMap = std.ReadMap.from_bytes(move bytes)
+    let report: Report = verify(map)
+    let _ = try std.ReadMap.close(move map)
+    report
+}
+
+fn says(out: Json, part: str) -> bool {
+    out.text().contains(part)
+}
+
+test "every field of every frame reads back" {
+    let data: Vec<u8> = record(130u64, true, unchanged())?
+    let c: Capture = opened(data)?
+    defer { c.close() }
+    assert c.index.frames == 130u64
+    assert c.index.complete
+    assert c.index.identity.options == "a=1"
+    assert c.index.script.len() == 2u64 && c.index.script[1u64].touch_x == 200u8 && c.index.script[1u64].lid_closed
+    assert c.index.watches[1u64].offsets[0u64] == 8u32 && c.index.watches[1u64].optional
+    let state: Vec<u8> = c.attachment("state")?
+    assert state.len() == 300u64 && state[8u64] == 1u8
+    let s: SegmentData = SegmentData.new()
+    let f: Frame = Frame.new()
+    let got: Frame = Frame.new()
+    let top: Vec<u32> = []
+    let bottom: Vec<u32> = []
+    let pictures: Pictures = Pictures.new()
+    // Jumps back and forth, so pictures are rebuilt from a segment's start and from the
+    // one before.
+    let order: [u64; 8] = [0u64, 1u64, 63u64, 64u64, 129u64, 5u64, 4u64, 128u64]
+    for i in 0..8u64 {
+        let n: u64 = order[i]
+        generate(mut f, mut top, mut bottom, n, unchanged())
+        s.load(c, n / 64u64, WANT_ALL)?
+        s.frame_into(n - s.first, mut got)
+        assert same_frame(got, f)
+        pictures.seek(c, n)?
+        assert pictures.pixel(n % 256u64) == 0xFF_FFFFu32
+        assert pictures.pixel((n + 1u64) % 256u64) == 0x10_2030u32
+        assert pictures.pixel(PIXELS + 5u64) == 0x40_5060u32
+    }
+    for n in 0u64..130u64 {
+        generate(mut f, mut top, mut bottom, n, unchanged())
+        s.load(c, n / 64u64, WANT_ALL)?
+        s.frame_into(n - s.first, mut got)
+        assert same_frame(got, f)
+    }
+}
+
+test "every flipped byte is reported" {
+    let data: Vec<u8> = record(3u64, true, unchanged())?
+    assert checked(data).ok
+    for i in 0..data.len() {
+        let was: u8 = data[i]
+        data[i] = was ^ 0x40u8
+        let report: Report = checked(data)
+        assert !report.ok && report.fault != ""
+        data[i] = was
+    }
+}
+
+test "every cut length is reported and keeps the whole segments" {
+    let data: Vec<u8> = record(70u64, false, unchanged())?
+    let whole: u64 = checked(data).frames
+    assert whole == 70u64
+    let best: u64 = 0u64
+    for n in 0..data.len() {
+        let report: Report = checked(data[0..n])
+        assert !report.ok
+        assert report.frames == 0u64 || report.frames == 64u64 || report.frames == 70u64
+        assert report.frames >= best
+        best = report.frames
+        // Opening keeps the same frames, in as many segments.
+        match try opened(std.slice.to_vec(data[0..n])) {
+            Result.Ok { value: c } => {
+                assert c.index.frames == report.frames && c.index.segments.len() == (report.frames + 63u64) / 64u64
+                c.close()
+            }
+            Result.Err { error: _ } => assert report.frames == 0u64,
+        }
+    }
+    // Only the end chunk is missing from the longest cuts.
+    assert best == 70u64
+    // What is left opens and answers, as after a killed writer.
+    let c: Capture = opened(std.slice.to_vec(data[0..data.len() - 1u64]))?
+    defer { c.close() }
+    assert c.index.frames == 70u64 && !c.index.complete
+    let s: SegmentData = SegmentData.new()
+    s.load(c, 1u64, 0u32)?
+    assert s.number[5u64] == 1069u64
+}
+
+/// A frame in which every tile of both screens is one no other frame has.
+fn new_tiles(mut top: Vec<u32>, mut bottom: Vec<u32>, n: u64) {
+    top.clear()
+    bottom.clear()
+    for i in 0..PIXELS {
+        let tile: u64 = (i % 256u64) / 8u64 + i / 2048u64 * 32u64
+        top.push((n * 1536u64 + tile).to_u32())
+        bottom.push((n * 1536u64 + 768u64 + tile).to_u32())
+    }
+}
+
+test "a screen may come to show what the other showed" {
+    let w: Writer = Writer.new(declarations(true))?
+    let f: Frame = Frame.new()
+    let top: Vec<u32> = []
+    let bottom: Vec<u32> = []
+    generate(mut f, mut top, mut bottom, 0u64, unchanged())
+    w.add(f, top, bottom)?
+    w.add(f, top, top)?
+    w.finish("")
+    let c: Capture = opened(std.slice.to_vec(w.out.view_of()))?
+    defer { c.close() }
+    let pictures: Pictures = Pictures.new()
+    pictures.seek(c, 1u64)?
+    assert pictures.pixel(PIXELS + 5u64) == 0x10_2030u32
+}
+
+test "pictures come back after the tile dictionary fills and is emptied" {
+    let w: Writer = Writer.new(declarations(true))?
+    let out: Vec<u8> = []
+    let f: Frame = Frame.new()
+    let top: Vec<u32> = []
+    let bottom: Vec<u32> = []
+    // 1536 new tiles a frame pass the 65535 the dictionary holds in frame 42.
+    for n in 0..50u64 {
+        generate(mut f, mut top, mut bottom, n, unchanged())
+        new_tiles(mut top, mut bottom, n)
+        w.add(f, top, bottom)?
+    }
+    w.finish("")
+    out.push_bytes(w.out)
+    assert checked(out).ok
+    let c: Capture = opened(out)?
+    defer { c.close() }
+    let pictures: Pictures = Pictures.new()
+    let order: [u64; 5] = [49u64, 0u64, 41u64, 42u64, 43u64]
+    for i in 0..5u64 {
+        let n: u64 = order[i]
+        pictures.seek(c, n)?
+        assert pictures.pixel(8u64) == (n * 1536u64 + 1u64).to_u32()
+        assert pictures.pixel(PIXELS + 2048u64) == (n * 1536u64 + 768u64 + 32u64).to_u32()
+    }
+}
+
+test "pictures come back after eight segments, when the dictionary starts again" {
+    let data: Vec<u8> = record(520u64, true, unchanged())?
+    let c: Capture = opened(data)?
+    defer { c.close() }
+    assert c.index.segments.len() == 9u64 && (c.index.segments[8u64].flags & 1u32) == 1u32
+    let pictures: Pictures = Pictures.new()
+    let order: [u64; 4] = [515u64, 2u64, 511u64, 513u64]
+    for i in 0..4u64 {
+        let n: u64 = order[i]
+        pictures.seek(c, n)?
+        assert pictures.pixel(n % 256u64) == 0xFF_FFFFu32
+        assert pictures.pixel(PIXELS) == 0x40_5060u32
+    }
+}
+
+test "the header, segments and trailer lie where README.md says" {
+    provide { std.sys.Host } {
+        let w: Writer = Writer.new(declarations(false))?
+        let f: Frame = Frame.new()
+        let top: Vec<u32> = []
+        let bottom: Vec<u32> = []
+        let none: [u32] = []
+        generate(mut f, mut top, mut bottom, 1u64, unchanged())
+        w.add(f, none, none)?
+        w.finish("out of power")
+        let d: Vec<u8> = std.slice.to_vec(w.out.view_of())
+        assert magic_is(d, 0u64, "BMCAP001")
+        let body: u64 = std.bytes.load_u32_le(d, 8u64).to_u64()
+        // Magic, length, body and checksum, then the attachment's stored bytes.
+        let after: u64 = 12u64 + body + 4u64
+        assert std.bytes.load_u32_le(d, after - 4u64) == std.hash.crc32(d.view_of()[0u64..after - 4u64])
+        let trailer: u64 = d.len() - 12u64
+        assert magic_is(d, trailer + 8u64, "BMCE")
+        let end: u64 = std.bytes.load_u64_le(d, trailer)
+        assert magic_is(d, end, "END1")
+        assert std.bytes.load_u64_le(d, end + 8u64) == 1u64
+        // The end chunk lists the one segment: offset, first frame, frames, flags.
+        let at: u64 = end + 8u64 + 8u64 + 4u64 + 12u64
+        assert std.bytes.load_u32_le(d, at) == 1u32
+        let segment: u64 = std.bytes.load_u64_le(d, at + 4u64)
+        assert magic_is(d, segment, "SEG1")
+        let directory: u64 = std.bytes.load_u32_le(d, segment + 4u64).to_u64()
+        let blocks: u64 = std.bytes.load_u32_le(d, segment + 8u64 + 16u64).to_u64()
+        assert directory == 20u64 + blocks * 16u64
+        assert d[segment + 8u64 + 20u64] == 1u8
+        let other: Vec<u8> = d.clone()
+        other[at + 4u64 + 20u64] = 1u8
+        let body_end: u64 = other.len() - 16u64
+        let crc: u32 = std.hash.crc32(other.view_of()[end..body_end])
+        std.bytes.store_u32_le_slice(mut other, body_end, crc)
+        assert checked(other).fault.ends_with("a segment is not as the end chunk lists it")
+        let c: Capture = opened(d)?
+        defer { c.close() }
+        let out: Json = Json.memory()
+        info_query(c, mut out)?
+        assert says(out, "\"frames\":1,\"complete\":true,\"error\":\"out of power\",\"first_frame\":1001,\"last_frame\":1001,")
+        assert says(out, "\"attachments\":[{\"name\":\"state\",\"bytes\":300}]")
+    }
+}
+
+test "a WAV file holds the samples of the range" {
+    let c: Capture = opened(record(100u64, false, unchanged())?)?
+    defer { c.close() }
+    let w: Wav = wav_open(c, 63u64, Option.Some(65u64))?
+    assert w.samples == 6u64 && w.rate == 32728u64
+    let file: Vec<u8> = []
+    let chunk: Vec<u8> = []
+    while w.chunk(c, mut chunk)? { file.push_bytes(chunk) }
+    assert file.len() == 44u64 + 24u64
+    assert std.bytes.load_u32_le(file, 4u64) == 60u32 && std.bytes.load_u32_le(file, 40u64) == 24u32
+    assert std.bytes.load_u32_le(file, 24u64) == 32728u32
+    // Frame 63's first sample: left 630, right -1. The range crosses into segment 1.
+    assert std.bytes.load_u32_le(file, 44u64) == 0xFFFF_0276u32
+    assert std.bytes.load_u32_le(file, 64u64) == 0xFFFF_0282u32
+    // 33513982 Hz over 512 clocks a sample is 65457.0 samples a second, not 65456.
+    let w2: Writer = Writer.new(declarations(false))?
+    let f: Frame = Frame.new()
+    let top: Vec<u32> = []
+    let bottom: Vec<u32> = []
+    let none: [u32] = []
+    generate(mut f, mut top, mut bottom, 0u64, unchanged())
+    f.sample_period[0u64] = 512u32
+    w2.add(f, none, none)?
+    w2.finish("")
+    let fast: Capture = opened(std.slice.to_vec(w2.out.view_of()))?
+    defer { fast.close() }
+    assert wav_open(fast, 0u64, Option.None)?.rate == 65457u64
+    // No sample lasts 0 clocks, whatever the later ones say.
+    let w3: Writer = Writer.new(declarations(false))?
+    for n in 0..65u64 {
+        generate(mut f, mut top, mut bottom, n, unchanged())
+        if n == 0u64 { f.sample_period[0u64] = 0u32 }
+        w3.add(f, none, none)?
+    }
+    w3.finish("")
+    let odd: Capture = opened(std.slice.to_vec(w3.out.view_of()))?
+    defer { odd.close() }
+    match try wav_open(odd, 0u64, Option.None) {
+        Result.Ok { value: _ } => assert false,
+        Result.Err { error } => assert error.message().contains("a sample has no period"),
+    }
+}
+
+test "a frame that does not fit the declarations is refused" {
+    let w: Writer = Writer.new(declarations(false))?
+    let f: Frame = Frame.new()
+    let none: [u32] = []
+    let one: [u8; 4] = [0u8; 4]
+    f.watch(0u32, one)
+    assert refusal(try w.add(f, none, none)) == "frame 0: 1 watches given, 2 declared"
+    f.watch(0u32, one)
+    assert refusal(try w.add(f, none, none)) == "frame 0: watch 1 has 4 bytes, declared 3"
+    f.clear()
+    f.watch(0u32, one)
+    f.unreachable(3u32)
+    let numbers: [u64; 1] = [1u64]
+    f.row(0u64, 9u32, 0u64, numbers)
+    assert refusal(try w.add(f, none, none)) == "frame 0: table calls: 1 rows with 1 numbers and 0 byte strings, declared 2 and 1 a row"
+    f.clear()
+    f.watch(0u32, one)
+    f.unreachable(3u32)
+    let pair: [u64; 2] = [1u64, 2u64]
+    f.row(0u64, 9u32, 0u64, pair)
+    assert refusal(try w.add(f, none, none)) == "frame 0: table calls: 1 rows with 2 numbers and 0 byte strings, declared 2 and 1 a row"
+    f.clear()
+    f.watch(0u32, one)
+    f.unreachable(3u32)
+    let top: Vec<u32> = []
+    top.push(0u32)
+    assert refusal(try w.add(f, top, none)) == "frame 0: the capture holds no pictures, but pixels were given"
+    let bad: Setup = declarations(false)
+    bad.tables[0u64].columns[0u64].name = "seq"
+    match try Writer.new(move bad) {
+        Result.Err { error } => assert error.message() == "table calls: the column name seq is taken by the query output",
+        Result.Ok { value: _ } => assert false,
+    }
+    let twice: Setup = declarations(false)
+    twice.attachments.push(Attachment { name: "state", data: [] })
+    match try Writer.new(move twice) {
+        Result.Err { error } => assert error.message() == "two attachments are named state",
+        Result.Ok { value: _ } => assert false,
+    }
+}
+
+test "a frame too large for a block is refused and leaves the capture whole" {
+    let w: Writer = Writer.new(declarations(false))?
+    let f: Frame = Frame.new()
+    let top: Vec<u32> = []
+    let bottom: Vec<u32> = []
+    generate(mut f, mut top, mut bottom, 0u64, unchanged())
+    let none: [u32] = []
+    w.add(f, none, none)?
+    // Frame 1 has one row of `calls`. Its fixed part is 3 samples of 16 bytes, 7 watch bytes,
+    // 6 bytes for each of 2 watches, 8 for one hop and 29 for the row, 104 in all.
+    generate(mut f, mut top, mut bottom, 1u64, unchanged())
+    let data: Vec<u8> = Vec.filled(MAX_FRAME_BYTES - 103u64, 7u8)
+    f.tables[0u64].data = move data
+    f.tables[0u64].lengths[0u64] = (MAX_FRAME_BYTES - 103u64).to_u32()
+    assert refusal(try w.add(f, none, none)) == "frame 1 has 67108865 bytes of sound, watches and rows, more than 67108864"
+    generate(mut f, mut top, mut bottom, 1u64, unchanged())
+    w.add(f, none, none)?
+    w.finish("")
+    assert std.slice.eq(w.out.view_of(), record(2u64, false, unchanged())?.view_of())
+}
+
+fn refusal(r: Result<(), Error>) -> str {
+    match r {
+        Result.Ok { value: _ } => "accepted",
+        Result.Err { error } => error.message(),
+    }
+}
+
+test "a watch query reports changes and conditions, and says where it was cut" {
+    provide { std.sys.Host } {
+        let c: Capture = opened(record(100u64, false, unchanged())?)?
+        defer { c.close() }
+        let out: Json = Json.memory()
+        let q: WatchQuery = WatchQuery.new(0u64)
+        q.changes = true
+        q.limit = 2u64
+        watch_query(c, q, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":0,\"frame\":1000,\"present\":true,\"address\":33554432,\"hex\":\"00000000\",\"value\":0},{\"seq\":3,")
+        assert says(out, "\"cut\":true,\"next\":\"--from 6\"")
+        out.clear()
+        q.changes = false
+        q.limit = 1u64
+        q.condition = Option.Some(Condition { op: Op.Ge, text: "30" })
+        watch_query(c, q, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":90,\"frame\":1090,") && says(out, "\"value\":30}]")
+        out.clear()
+        let u: WatchQuery = WatchQuery.new(1u64)
+        u.from = 4u64
+        u.to = Option.Some(6u64)
+        u.field = Option.Some(Field { offset: 1u32, width: 2u32, signed: true })
+        watch_query(c, u, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":4,\"frame\":1004,\"present\":false,\"path\":[[33554688,0]]},{\"seq\":5,\"frame\":1005,\"present\":true,\"address\":33562634,\"hex\":\"fe0201\",\"value\":258}],\"cut\":false")
+        out.clear()
+        u.field = Option.Some(Field { offset: 0u32, width: 1u32, signed: true })
+        u.condition = Option.Some(Condition { op: Op.Lt, text: "-1" })
+        watch_query(c, u, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":4,\"frame\":1004,") == false && says(out, "\"value\":-2}],\"cut\":false")
+        out.clear()
+        assert refusal(try watch_query(c, WatchQuery.new(2u64), mut out)) == "there is no watch 2: the capture has watches 0 to 1"
+    }
+}
+
+/// A capture of two pointer watches. The second reads through `found`; the last frame of
+/// `broken` stops before that read.
+fn two_pointers(broken: bool) -> Vec<u8> fails { Error } {
+    let setup: Setup = declarations(false)
+    setup.watches.clear()
+    for i in 0u32..2u32 {
+        let hop: Vec<u32> = [8u32]
+        setup.watches.push(Watch { address: 0x0200_0100u32 + i * 4u32, offsets: move hop, offset: 0u32, length: 1u32, optional: true })
+    }
+    let w: Writer = Writer.new(setup)?
+    let f: Frame = Frame.new()
+    for n in 0u32..2u32 {
+        f.clear()
+        for i in 0u32..2u32 {
+            if !(broken && n == 1u32 && i == 1u32) { f.hop(0x0200_0100u32 + i * 4u32, 0x10u32 + i) }
+            f.unreachable(1u32)
+        }
+        let none: [u32] = []
+        w.add(f, none, none)?
+    }
+    w.finish("")
+    std.slice.to_vec(w.out)
+}
+
+test "each watch keeps its own pointer path" {
+    provide { std.sys.Host } {
+        let a: Capture = opened(two_pointers(false)?)?
+        defer { a.close() }
+        let out: Json = Json.memory()
+        watch_query(a, WatchQuery.new(1u64), mut out)?
+        assert says(out, "\"present\":false,\"path\":[[33554692,17]]}")
+        let b: Capture = opened(two_pointers(true)?)?
+        defer { b.close() }
+        out.clear()
+        // The capture with the shorter path first: its reads agree as far as they go.
+        compare_query(b, a, CompareQuery.new(), mut out)?
+        assert says(out, "\"same\":false,\"first\":{\"seq\":1,") && says(out, "\"streams\":[\"watch\"],\"watch\":1}")
+    }
+}
+
+test "a row query selects by a column and resumes inside a frame" {
+    provide { std.sys.Host } {
+        let c: Capture = opened(record(100u64, false, unchanged())?)?
+        defer { c.close() }
+        let out: Json = Json.memory()
+        let q: RowQuery = RowQuery.new("calls")
+        q.limit = 2u64
+        row_query(c, q, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":1,\"frame\":1001,\"cpu\":9,\"clock\":5100,\"pc\":33619968,\"data\":\"0001\",\"r0\":1},{\"seq\":2,")
+        assert says(out, "\"cut\":true,\"next\":\"--from 2 --skip 1\"")
+        out.clear()
+        q.from = 2u64
+        q.skip = 1u64
+        q.limit = 1u64
+        row_query(c, q, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":2,\"frame\":1002,\"cpu\":9,\"clock\":5201,\"pc\":33619972,\"data\":\"0102\",\"r0\":3}]")
+        out.clear()
+        q.from = 1u64
+        q.limit = 2u64
+        row_query(c, q, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":2,\"frame\":1002,\"cpu\":9,\"clock\":5200,")
+        out.clear()
+        let short: Capture = opened(record(2u64, false, unchanged())?)?
+        defer { short.close() }
+        let only: RowQuery = RowQuery.new("calls")
+        only.condition = Option.Some(ColumnCondition { column: "pc", condition: Condition { op: Op.Eq, text: "0x02010000" } })
+        row_query(short, only, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":1,")
+        out.clear()
+        let w: RowQuery = RowQuery.new("calls")
+        w.condition = Option.Some(ColumnCondition { column: "r0", condition: Condition { op: Op.Ge, text: "97" } })
+        row_query(c, w, mut out)?
+        assert says(out, "\"seq\":97,") && says(out, "\"seq\":98,") && !says(out, "\"seq\":96,")
+        out.clear()
+        // The first column has a list of values per segment; a value in no list skips all.
+        w.condition = Option.Some(ColumnCondition { column: "pc", condition: Condition { op: Op.Eq, text: "0x02010004" } })
+        w.limit = 1u64
+        row_query(c, w, mut out)?
+        assert says(out, "\"rows\":[{\"seq\":2,")
+        out.clear()
+        assert refusal(try row_query(c, RowQuery.new("lists"), mut out)) == "there is no table lists: the capture has calls"
+    }
+}
+
+test "a comparison names the first differing frame and stream" {
+    provide { std.sys.Host } {
+        let change: Change = unchanged()
+        let changes: [Change; 5] = [change, change, change, change, change]
+        changes[0].watch = 1u8
+        changes[1].pixel = 0x10000u32
+        changes[2].sample = 1u16
+        changes[3].r0 = 1u64
+        changes[4].keys = 1u32
+        let wanted: [str; 5] = [
+            "\"streams\":[\"watch\"],\"watch\":0}",
+            "\"streams\":[\"picture\"],\"screen\":\"bottom\"}",
+            "\"streams\":[\"audio\"],\"sample\":{\"index\":1,\"a\":{\"clock\":12160,\"period\":1024,\"left\":710,\"right\":-1},\"b\":{\"clock\":12160,\"period\":1024,\"left\":711,\"right\":-1}}}",
+            "\"streams\":[\"calls\"],\"rows\":{\"calls\":0}}",
+            "\"streams\":[\"input\"]}",
+        ]
+        for i in 0..5u64 {
+            changes[i].at = 71u64
+            let a: Capture = opened(record(100u64, true, changes[i])?)?
+            defer { a.close() }
+            let b: Capture = opened(record(100u64, true, unchanged())?)?
+            defer { b.close() }
+            let out: Json = Json.memory()
+            let q: CompareQuery = CompareQuery.new()
+            compare_query(a, b, q, mut out)?
+            assert says(out, "\"same\":false,\"first\":{\"seq\":71,\"frame\":1071,")
+            assert says(out, wanted[i])
+        }
+        let a: Capture = opened(record(100u64, true, changes[0])?)?
+        defer { a.close() }
+        // The second capture lost its end, not its frames.
+        let short: Vec<u8> = record(90u64, false, unchanged())?
+        short.truncate(short.len() - 1u64)
+        let b: Capture = opened(short)?
+        defer { b.close() }
+        let out: Json = Json.memory()
+        let q: CompareQuery = CompareQuery.new()
+        q.ignore.push("watch")
+        compare_query(a, b, q, mut out)?
+        assert says(out, "\"same\":false,\"first\":{\"seq\":90,\"frame\":1090,\"streams\":[\"length\"]}")
+        assert says(out, "\"frames\":{\"a\":100,\"b\":90},\"complete\":{\"a\":true,\"b\":false},\"error\":{\"a\":\"\",\"b\":\"\"}")
+        assert says(out, "\"ignored\":[\"watch\"],\"not_compared\":[\"picture\"]")
+        out.clear()
+        q.ignore.push("sound")
+        assert refusal(try compare_query(a, b, q, mut out)) == "there is no stream sound to ignore: the streams are frame, input, picture, audio, watch, calls"
+    }
+}
+
+test "a comparison reads damage both captures share" {
+    provide { std.sys.Host } {
+        let data: Vec<u8> = record(3u64, false, unchanged())?
+        let at: u64 = segment_at(data, read_header(data)?.end)?.blocks[0u64].at
+        data[at] = data[at] ^ 1u8
+        let a: Capture = opened(data)?
+        defer { a.close() }
+        let b: Capture = opened(data)?
+        defer { b.close() }
+        let out: Json = Json.memory()
+        assert refusal(try compare_query(a, b, CompareQuery.new(), mut out)).contains("a block's checksum does not match")
+    }
+}
+
+test "blocks that do not fit their segment are damage" {
+    let out: Vec<u8> = []
+    let three: [u8; 3] = [1u8, 2u8, 3u8]
+    assert !unpack(CODEC_RAW, three, 2u64, mut out) && out.len() == 0u64
+    // A tile dictionary with half a tile, and one with more tiles than a number can name.
+    let extra: [u64; 2] = [96u64, DICTIONARY_TILES * TILE_BYTES]
+    for i in 0..2u64 {
+        let w: Writer = Writer.new(declarations(true))?
+        let f: Frame = Frame.new()
+        let top: Vec<u32> = []
+        let bottom: Vec<u32> = []
+        generate(mut f, mut top, mut bottom, 0u64, unchanged())
+        w.add(f, top, bottom)?
+        w.tiles.dict.resize_u8(w.tiles.dict.len() + extra[i], 0u8)
+        w.finish("")
+        let c: Capture = opened(std.slice.to_vec(w.out.view_of()))?
+        defer { c.close() }
+        let pictures: Pictures = Pictures.new()
+        assert refusal(try pictures.seek(c, 0u64)).contains("the tile dictionary is not whole tiles, or too many")
+    }
+}
+
+test "pictures: a PNG, a crop, the changed box and a contact sheet" {
+    provide { std.sys.Host } {
+        let c: Capture = opened(record(4u64, true, unchanged())?)?
+        defer { c.close() }
+        let out: Json = Json.memory()
+        let png: Vec<u8> = png_query(c, 2u64, Option.None, mut out)?
+        assert png_size(png) == (256u32, 384u32)
+        let crop: Crop = Crop { x: 1u32, y: 0u32, width: 3u32, height: 2u32 }
+        let small: Vec<u8> = png_query(c, 2u64, Option.Some(crop), mut out)?
+        assert png_size(small) == (3u32, 2u32)
+        let rows: Vec<u8> = unpacked(small)?
+        // A filter byte, then red, green and blue: the white pixel of frame 2 is at x 2.
+        let wanted: [u8; 10] = [0u8, 0x10u8, 0x20u8, 0x30u8, 0xFFu8, 0xFFu8, 0xFFu8, 0x10u8, 0x20u8, 0x30u8]
+        assert std.slice.eq(rows.view_of()[0u64..10u64], wanted)
+        out.clear()
+        changed_query(c, 0u64, 2u64, mut out)?
+        assert says(out, "\"top\":{\"x\":0,\"y\":0,\"width\":3,\"height\":1},\"bottom\":null")
+        out.clear()
+        let seqs: [u64; 3] = [0u64, 1u64, 2u64]
+        let sheet: Vec<u8> = sheet_query(c, seqs, 2u64, Option.Some(crop), mut out)?
+        assert png_size(sheet) == (8u32, 6u32)
+        assert says(out, "\"frames\":[{\"seq\":0,\"frame\":1000,\"x\":0,\"y\":0},{\"seq\":1,\"frame\":1001,\"x\":5,\"y\":0},{\"seq\":2,\"frame\":1002,\"x\":0,\"y\":4}]")
+    }
+}
+
+fn png_size(png: Vec<u8>) -> (u32, u32) {
+    (std.bytes.load_u32_be(png, 16u64), std.bytes.load_u32_be(png, 20u64))
+}
+
+/// The filtered rows of a PNG with one IDAT chunk.
+fn unpacked(png: Vec<u8>) -> Vec<u8> fails { std.compress.deflate.Error } {
+    let n: u64 = std.bytes.load_u32_be(png, 33u64).to_u64()
+    std.compress.deflate.inflate_zlib(png.view_of()[41u64..41u64 + n], std.compress.deflate.Options.default())?
+}
+
+test "a command line that is not understood says what to do" {
+    let bad: [(str, str); 4] = [
+        ("watch run.cap", "usage: capture watch FILE WATCH [--from SEQ] [--to SEQ] [--field OFFSET:TYPE] [--changes] [--where OP VALUE] [--limit N]"),
+        ("rows run.cap calls --where pc 4", "--where takes COLUMN OP VALUE"),
+        ("info run.cap --fast", "info does not take --fast"),
+        ("frames run.cap", "there is no command frames"),
+    ]
+    for i in 0..4u64 {
+        let words: Vec<str> = bad[i].0.split(" ")
+        match try parse_command(words) {
+            Result.Ok { value: _ } => assert false,
+            Result.Err { error } => assert error.message().starts_with(bad[i].1),
+        }
+    }
+}

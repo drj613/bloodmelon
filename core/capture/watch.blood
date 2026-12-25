@@ -1,0 +1,209 @@
+/// One watch over a range of positions: every value, only changes, or only the frames
+/// where a condition on the value holds.
+namespace capture;
+
+/// An integer inside a watch's bytes, little-endian.
+@derive(Copy)
+pub struct Field {
+    pub offset: u32,
+    /// 1, 2, 4 or 8 bytes.
+    pub width: u32,
+    pub signed: bool,
+}
+
+pub struct WatchQuery {
+    pub watch: u64,
+    pub from: u64,
+    pub to: Option<u64>,
+    /// What `value` is and what the condition and `changes` look at. Without it, the whole
+    /// watch, read as an unsigned integer if it is at most 8 bytes.
+    pub field: Option<Field>,
+    /// Only frames where the value, or whether the watch is reachable, differs from the
+    /// frame before, and the first frame of the range.
+    pub changes: bool,
+    pub condition: Option<Condition>,
+    /// Most rows in one answer.
+    pub limit: u64,
+}
+
+pub const DEFAULT_LIMIT: u64 = 1000u64
+
+pub fn WatchQuery.new(watch: u64) -> WatchQuery {
+    WatchQuery {
+        watch, from: 0u64, to: Option.None, field: Option.None, changes: false, condition: Option.None, limit: DEFAULT_LIMIT,
+    }
+}
+
+/// The bytes of the watch a query looks at, and how to read them.
+@derive(Copy)
+struct Selection {
+    /// Position in the frame's watch bytes of the watch and of the selected part.
+    start: u64,
+    length: u64,
+    at: u64,
+    width: u64,
+    signed: bool,
+}
+
+/// A condition's value, read the way the selection is read.
+@derive(Copy)
+struct Target {
+    op: Op,
+    unsigned: u64,
+    signed: i64,
+}
+
+fn selection(c: Capture, q: WatchQuery) -> Selection fails { Error } {
+    let n: u64 = c.index.watches.len()
+    if q.watch >= n {
+        if n == 0u64 { fail invalid("there is no watch ${q.watch}: the capture has no watches") }
+        fail invalid("there is no watch ${q.watch}: the capture has watches 0 to ${n - 1u64}")
+    }
+    let start: u64 = 0u64
+    for i in 0..q.watch { start += c.index.watches[i].length.to_u64() }
+    let length: u64 = c.index.watches[q.watch].length.to_u64()
+    match q.field {
+        Option.Some(f) => {
+            if f.offset.to_u64() + f.width.to_u64() > length {
+                fail invalid("--field: ${f.width} bytes at offset ${f.offset} are not inside watch ${q.watch}, which has $length")
+            }
+            Selection { start, length, at: start + f.offset.to_u64(), width: f.width.to_u64(), signed: f.signed }
+        }
+        Option.None => Selection { start, length, at: start, width: length, signed: false },
+    }
+}
+
+fn target(q: WatchQuery, sel: Selection) -> Option<Target> fails { Error } {
+    match q.condition {
+        Option.Some(w) => {
+            if sel.width > 8u64 {
+                fail invalid("--where: watch ${q.watch} has ${sel.length} bytes; say which to compare with --field OFFSET:TYPE")
+            }
+            let t: Target = Target { op: w.op, unsigned: 0u64, signed: 0i64 }
+            if sel.signed { t.signed = w.signed()? } else { t.unsigned = w.unsigned()? }
+            Option.Some(t)
+        }
+        Option.None => Option.None,
+    }
+}
+
+fn little_endian(b: [u8]) -> u64 {
+    let v: u64 = 0u64
+    for i in 0..b.len() { v = v | (b[i].to_u64() << (8u64 * i)) }
+    v
+}
+
+fn sign_extend(v: u64, width: u64) -> i64 {
+    let shift: u64 = 64u64 - 8u64 * width
+    (v << shift).to_i64() >> shift.to_i64()
+}
+
+fn Target.met(t: Target, v: u64, sel: Selection) -> bool {
+    if sel.signed { t.op.holds_signed(sign_extend(v, sel.width), t.signed) } else { t.op.holds_unsigned(v, t.unsigned) }
+}
+
+/// Where frame `k` keeps what it has one of per watch, for watch `w`.
+fn slot(s: SegmentData, k: u64, w: u64) -> u64 {
+    k * (s.present.len() / s.frames) + w
+}
+
+/// The `n` bytes at `from` of the watch bytes of frame `k`.
+fn watch_bytes(s: SegmentData, k: u64, from: u64, n: u64) -> [u8] {
+    let at: u64 = k * (s.watch.len() / s.frames) + from
+    s.watch.view_of()[at..at + n]
+}
+
+/// The pointers read on the way to watch `w` in frame `k`, as pairs of the address read and
+/// the pointer found there.
+fn put_path(mut out: Json, s: SegmentData, k: u64, w: u64) {
+    let at: u64 = s.path_at[k]
+    for i in 0..w { at += s.hops[slot(s, k, i)].to_u64() * 2u64 }
+    out.key("path")
+    out.begin_array()
+    for h in 0..s.hops[slot(s, k, w)].to_u64() {
+        out.begin_array()
+        out.uint(s.path[at + 2u64 * h].to_u64())
+        out.uint(s.path[at + 2u64 * h + 1u64].to_u64())
+        out.end_array()
+    }
+    out.end_array()
+}
+
+fn put_watch_row(mut out: Json, s: SegmentData, k: u64, w: u64, sel: Selection) {
+    out.begin_object()
+    out.field_uint("seq", s.first + k)
+    out.field_uint("frame", s.number[k])
+    let present: bool = s.present[slot(s, k, w)] != 0u8
+    out.field_bool("present", present)
+    if present {
+        out.field_uint("address", s.address[slot(s, k, w)].to_u64())
+        out.key("hex")
+        out.hex(watch_bytes(s, k, sel.start, sel.length))
+        if sel.width <= 8u64 {
+            let v: u64 = little_endian(watch_bytes(s, k, sel.at, sel.width))
+            out.key("value")
+            if sel.signed { out.int(sign_extend(v, sel.width)) } else { out.uint(v) }
+        }
+    } else {
+        put_path(mut out, s, k, w)
+    }
+    out.end_object()
+}
+
+/// What `changes` compares frames by: whether the watch was reached, and the selected
+/// bytes.
+fn put_state(mut state: Vec<u8>, s: SegmentData, k: u64, w: u64, sel: Selection) {
+    state.clear()
+    state.push(s.present[slot(s, k, w)])
+    state.push_bytes(watch_bytes(s, k, sel.at, sel.width))
+}
+
+fn condition_holds(t: Option<Target>, s: SegmentData, k: u64, w: u64, sel: Selection) -> bool {
+    match t {
+        Option.Some(want) => s.present[slot(s, k, w)] != 0u8 && want.met(little_endian(watch_bytes(s, k, sel.at, sel.width)), sel),
+        Option.None => true,
+    }
+}
+
+pub fn watch_query(c: Capture, q: WatchQuery, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    let sel: Selection = selection(c, q)?
+    let want: Option<Target> = target(q, sel)?
+    let (from, to) = frame_range(c, q.from, q.to)?
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_uint("watch", q.watch)
+    out.key("rows")
+    out.begin_array()
+    let s: SegmentData = SegmentData.new()
+    let state: Vec<u8> = []
+    let before: Vec<u8> = []
+    let rows: u64 = 0u64
+    let next: Option<u64> = Option.None
+    let seq: u64 = from
+    while seq < to {
+        if !s.holds(seq) { s.load(c, c.segment_of(seq), WANT_WATCH)? }
+        let k: u64 = seq - s.first
+        let listed: bool = condition_holds(want, s, k, q.watch, sel)
+        if q.changes {
+            put_state(mut state, s, k, q.watch, sel)
+            if seq > from && std.slice.eq(state.view_of(), before.view_of()) { listed = false }
+            before.clear()
+            before.push_bytes(state)
+        }
+        if listed {
+            if rows == q.limit {
+                next = Option.Some(seq)
+                break
+            }
+            put_watch_row(mut out, s, k, q.watch, sel)
+            rows += 1u64
+            out.drain()?
+        }
+        seq += 1u64
+    }
+    out.end_array()
+    out.field_bool("cut", next.is_some())
+    if next is .Some(at) { out.field_string("next", "--from $at") }
+    out.end_object()
+    out.finish()?
+}

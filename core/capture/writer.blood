@@ -1,0 +1,281 @@
+/// The writer. It touches no file: finished bytes collect in `out`, which the caller
+/// writes and then drops with `taken`. It holds the pending segment, the tile dictionary and
+/// one entry for each segment written.
+namespace capture;
+
+/// Where a segment is, as the end chunk lists it.
+pub struct SegmentEntry {
+    pub offset: u64,
+    pub first: u64,
+    pub frames: u32,
+    /// Bit 0: the tile dictionary is empty at the start of this segment.
+    pub flags: u32,
+}
+
+pub struct Writer {
+    pictures: bool,
+    /// The declared length of each watch.
+    watch_lengths: Vec<u32>,
+    /// Finished bytes the caller has not taken yet.
+    pub out: Vec<u8>,
+    taken_bytes: u64,
+    /// Frames added.
+    pub total: u64,
+    frame: FrameColumns,
+    audio: AudioColumns,
+    watch: WatchColumns,
+    tables: Vec<TableColumns>,
+    tiles: TileWriter,
+    tile_index: Vec<u8>,
+    hashes: Vec<u8>,
+    /// Frames in the segment being built.
+    pending: u32,
+    /// Segments finished since the dictionary was last emptied.
+    dictionary_age: u32,
+    /// The first dictionary entry the pending segment added.
+    first_entry: u64,
+    index: Vec<SegmentEntry>,
+    body: Vec<u8>,
+    blocks: Vec<Block>,
+    joined: Vec<u8>,
+    scratch: std.compress.zstd.CompressScratch,
+}
+
+/// Fails if the declarations cannot be stored.
+pub fn Writer.new(move setup: Setup) -> Writer fails { Error } {
+    let fault: str = declaration_fault(setup.watches, setup.tables)
+    if fault != "" { fail invalid(fault) }
+    for i in 0..setup.attachments.len() {
+        for k in 0..i {
+            if setup.attachments[k].name == setup.attachments[i].name { fail invalid("two attachments are named ${setup.attachments[i].name}") }
+        }
+        let n: u64 = setup.attachments[i].data.len()
+        if n > MAX_BLOCK { fail invalid("the attachment ${setup.attachments[i].name} has $n bytes, more than $MAX_BLOCK") }
+    }
+    let out: Vec<u8> = []
+    put_header(mut out, setup)
+    let watch_lengths: Vec<u32> = []
+    let watch_bytes: u64 = 0u64
+    for i in 0..setup.watches.len() {
+        watch_lengths.push(setup.watches[i].length)
+        watch_bytes += setup.watches[i].length.to_u64()
+    }
+    let tables: Vec<TableColumns> = []
+    for t in 0..setup.tables.len() { tables.push(TableColumns.new(setup.tables[t])) }
+    Writer {
+        pictures: setup.pictures,
+        watch: WatchColumns.new(setup.watches.len(), watch_bytes),
+        watch_lengths: move watch_lengths,
+        out: move out,
+        taken_bytes: 0u64,
+        total: 0u64,
+        frame: FrameColumns.new(),
+        audio: AudioColumns.new(),
+        tables: move tables,
+        tiles: TileWriter.new(setup.pictures),
+        tile_index: [],
+        hashes: [],
+        pending: 0u32,
+        dictionary_age: 0u32,
+        first_entry: 0u64,
+        index: [],
+        body: [],
+        blocks: [],
+        joined: [],
+        scratch: std.compress.zstd.CompressScratch.new(),
+    }
+}
+
+/// Call after writing `out` somewhere.
+pub fn Writer.taken(mut w: Writer) {
+    w.taken_bytes += w.out.len()
+    // The header can carry large attachments, whose room the segments do not need.
+    if w.total == 0u64 { w.out = [] } else { w.out.clear() }
+}
+
+/// Bytes produced so far, taken or not.
+pub fn Writer.size(w: Writer) -> u64 {
+    w.taken_bytes + w.out.len()
+}
+
+fn Writer.check(w: Writer, f: Frame, top: u64, bottom: u64) fails { Error } {
+    let at: str = "frame ${w.total}"
+    let watches: u64 = w.watch_lengths.len()
+    if f.present.len() != watches { fail invalid("$at: ${f.present.len()} watches given, $watches declared") }
+    let path: u64 = 0u64
+    for i in 0..watches {
+        if f.length[i] != w.watch_lengths[i] { fail invalid("$at: watch $i has ${f.length[i]} bytes, declared ${w.watch_lengths[i]}") }
+        if f.hops[i].to_u64() > MAX_HOPS { fail invalid("$at: watch $i has more than $MAX_HOPS pointer hops") }
+        path += f.hops[i].to_u64() * 2u64
+    }
+    if f.path.len() != path { fail invalid("$at: a pointer hop has no watch after it") }
+    for t in 0..f.tables.len() {
+        let rows: u64 = f.tables[t].cpu.len()
+        if t >= w.tables.len() {
+            if rows != 0u64 { fail invalid("$at: rows for table $t, ${w.tables.len()} declared") }
+            continue
+        }
+        let numbers: u64 = f.tables[t].numbers.len()
+        let strings: u64 = f.tables[t].lengths.len()
+        let want_numbers: u64 = w.tables[t].numbers_per_row
+        let want_strings: u64 = w.tables[t].strings_per_row
+        if numbers != rows * want_numbers || strings != rows * want_strings {
+            fail invalid("$at: table ${w.tables[t].name}: $rows rows with $numbers numbers and $strings byte strings, declared $want_numbers and $want_strings a row")
+        }
+    }
+    let bytes: u64 = f.size()
+    if bytes > MAX_FRAME_BYTES { fail invalid("$at has $bytes bytes of sound, watches and rows, more than $MAX_FRAME_BYTES") }
+    if w.pictures {
+        if top != SCREEN || bottom != SCREEN { fail invalid("$at: a screen has $SCREEN pixels, given $top and $bottom") }
+    } else if top != 0u64 || bottom != 0u64 {
+        fail invalid("$at: the capture holds no pictures, but pixels were given")
+    }
+}
+
+/// Stores one frame. `top` and `bottom` are the screens as XRGB8888, row by row, or empty
+/// in a capture without pictures. A frame that does not fit the declarations is refused
+/// and nothing of it is stored.
+pub fn Writer.add(mut w: Writer, f: Frame, top: [u32], bottom: [u32]) fails { Error } {
+    w.check(f, top.len(), bottom.len())?
+    if w.pictures {
+        // A frame may add a new tile at every position.
+        if w.tiles.entries + SCREEN_TILES * 2u64 > DICTIONARY_TILES {
+            w.flush()
+            w.dictionary_age = 0u32
+        }
+        if w.pending == 0u32 && w.dictionary_age == 0u32 { w.tiles.reset() }
+        if w.pending == 0u32 { w.first_entry = w.tiles.entries }
+    }
+    w.frame.add(f)
+    w.audio.add(f)
+    w.watch.add(f)
+    let empty: RowBuf = RowBuf.new()
+    for t in 0..w.tables.len() {
+        if t < f.tables.len() { w.tables[t].add(f.tables[t]) } else { w.tables[t].add(empty) }
+    }
+    if w.pictures { w.add_picture(top, bottom) }
+    w.total += 1u64
+    w.pending += 1u32
+    if w.pending >= SEGMENT_FRAMES || w.buffered() >= SEGMENT_BYTES { w.flush() }
+}
+
+fn Writer.add_picture(mut w: Writer, top: [u32], bottom: [u32]) {
+    w.tiles.add(top, bottom)
+    for s in 0..2u64 {
+        let h: u64 = w.tiles.screen_hash(s)
+        put_u64(mut w.hashes, h)
+    }
+    // The first frame of a segment stores whole entry numbers.
+    if w.pending == 0u32 {
+        for t in 0..w.tiles.cur.len() { put_u16(mut w.tile_index, w.tiles.cur[t]) }
+    } else {
+        w.tile_index.push_bytes(w.tiles.changes)
+    }
+}
+
+fn Writer.buffered(w: Writer) -> u64 {
+    let n: u64 = w.audio.clock.len() * 2u64 + w.watch.size() + w.tile_index.len()
+    for t in 0..w.tables.len() { n += w.tables[t].size() }
+    n
+}
+
+/// Compresses `joined` into the pending segment as one block, unless it is empty.
+fn Writer.block(mut w: Writer, kind: u32, table: u64, stored_raw: bool) {
+    if w.joined.len() == 0u64 { return }
+    let start: u64 = w.body.len()
+    let codec: u32 = CODEC_RAW
+    if stored_raw { w.body.push_bytes(w.joined) } else { codec = pack(mut w.scratch, w.joined, mut w.body) }
+    let crc: u32 = std.hash.crc32(w.body.view_of()[start..w.body.len()])
+    w.blocks.push(Block { kind, codec, table: table.to_u32(), raw_len: w.joined.len(), stored_len: w.body.len() - start, crc, at: start })
+    w.joined.clear()
+}
+
+fn Writer.build_blocks(mut w: Writer) {
+    w.body.clear()
+    w.blocks.clear()
+    w.joined.clear()
+    w.frame.join(mut w.joined)
+    w.block(BLOCK_FRAMES, 0u64, false)
+    w.audio.join(mut w.joined)
+    w.block(BLOCK_AUDIO, 0u64, false)
+    w.joined.push_bytes(w.watch.value)
+    w.block(BLOCK_WATCH, 0u64, false)
+    w.watch.join_meta(mut w.joined)
+    w.block(BLOCK_WATCH_META, 0u64, false)
+    for t in 0..w.tables.len() {
+        w.tables[t].join(mut w.joined)
+        w.block(BLOCK_TABLE, t, false)
+        w.tables[t].join_keys(mut w.joined)
+        w.block(BLOCK_KEYS, t, true)
+    }
+    if w.pictures {
+        w.joined.push_bytes(w.hashes)
+        w.block(BLOCK_HASH, 0u64, true)
+        w.joined.push_bytes(w.tiles.dict.view_of()[w.first_entry * TILE_BYTES..w.tiles.dict.len()])
+        w.block(BLOCK_TILES, 0u64, false)
+        w.joined.push_bytes(w.tile_index)
+        w.block(BLOCK_TILE_INDEX, 0u64, false)
+    }
+}
+
+/// Writes the pending frames as one segment.
+fn Writer.flush(mut w: Writer) {
+    if w.pending == 0u32 { return }
+    w.build_blocks()
+    let start: u64 = w.out.len()
+    let offset: u64 = w.taken_bytes + start
+    let first: u64 = w.total - w.pending.to_u64()
+    let flags: u32 = if w.pictures && w.dictionary_age == 0u32 { 1u32 } else { 0u32 }
+    w.out.push_bytes(std.bytes.of_str(SEGMENT_MAGIC))
+    put_u32(mut w.out, (20u64 + w.blocks.len() * 16u64).to_u32())
+    put_u64(mut w.out, first)
+    put_u32(mut w.out, w.pending)
+    put_u32(mut w.out, flags)
+    put_u32(mut w.out, w.blocks.len().to_u32())
+    for i in 0..w.blocks.len() {
+        put_u8(mut w.out, w.blocks[i].kind)
+        put_u8(mut w.out, w.blocks[i].codec)
+        put_u16(mut w.out, w.blocks[i].table)
+        put_u32(mut w.out, w.blocks[i].raw_len.to_u32())
+        put_u32(mut w.out, w.blocks[i].stored_len.to_u32())
+        put_u32(mut w.out, w.blocks[i].crc)
+    }
+    let crc: u32 = std.hash.crc32(w.out.view_of()[start..w.out.len()])
+    put_u32(mut w.out, crc)
+    w.out.push_bytes(w.body)
+    w.index.push(SegmentEntry { offset, first, frames: w.pending, flags })
+
+    w.frame.clear()
+    w.audio.clear()
+    w.watch.clear()
+    for t in 0..w.tables.len() { w.tables[t].clear() }
+    w.hashes.clear()
+    w.tile_index.clear()
+    w.pending = 0u32
+    w.dictionary_age = (w.dictionary_age + 1u32) % DICTIONARY_SEGMENTS
+}
+
+/// Writes the last segment and the end chunk. `error` says why a run ended early, and is
+/// empty for one that ran as planned. Add no frame afterwards.
+pub fn Writer.finish(mut w: Writer, error: str) {
+    w.flush()
+    let body: Vec<u8> = []
+    put_u64(mut body, w.total)
+    put_str(mut body, error)
+    put_u32(mut body, w.index.len().to_u32())
+    for i in 0..w.index.len() {
+        put_u64(mut body, w.index[i].offset)
+        put_u64(mut body, w.index[i].first)
+        put_u32(mut body, w.index[i].frames)
+        put_u32(mut body, w.index[i].flags)
+    }
+    let start: u64 = w.out.len()
+    let offset: u64 = w.taken_bytes + start
+    w.out.push_bytes(std.bytes.of_str(END_MAGIC))
+    put_u32(mut w.out, body.len().to_u32())
+    w.out.push_bytes(body)
+    let crc: u32 = std.hash.crc32(w.out.view_of()[start..w.out.len()])
+    put_u32(mut w.out, crc)
+    put_u64(mut w.out, offset)
+    w.out.push_bytes(std.bytes.of_str(TRAILER_MAGIC))
+}

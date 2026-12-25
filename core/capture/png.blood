@@ -1,0 +1,41 @@
+/// A PNG of 8-bit RGB pixels.
+namespace capture;
+
+fn put_be32(mut o: Vec<u8>, v: u32) {
+    let b: [u8; 4] = [(v >> 24u32).to_u8(), (v >> 16u32).to_u8(), (v >> 8u32).to_u8(), v.to_u8()]
+    o.push_bytes(b)
+}
+
+fn chunk(mut o: Vec<u8>, kind: str, data: [u8]) {
+    put_be32(mut o, data.len().to_u32())
+    let start: u64 = o.len()
+    o.push_bytes(std.bytes.of_str(kind))
+    o.push_bytes(data)
+    let crc: u32 = std.hash.crc32(o.view_of()[start..o.len()])
+    put_be32(mut o, crc)
+}
+
+/// `rgb` holds the rows top to bottom.
+pub fn png_rgb(width: u64, height: u64, rgb: [u8]) -> Vec<u8> requires rgb.len() == width * height * 3u64 {
+    let row: u64 = width * 3u64
+    let filtered: Vec<u8> = []
+    for y in 0..height {
+        filtered.push(0u8)
+        filtered.push_bytes(rgb[y * row..(y + 1u64) * row])
+    }
+    let out: Vec<u8> = []
+    let signature: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    out.push_bytes(signature)
+    let head: Vec<u8> = []
+    put_be32(mut head, width.to_u32())
+    put_be32(mut head, height.to_u32())
+    // 8 bits a sample, RGB, deflate, filter per row, not interlaced.
+    let form: [u8; 5] = [8u8, 2u8, 0u8, 0u8, 0u8]
+    head.push_bytes(form)
+    chunk(mut out, "IHDR", head)
+    let packed: Vec<u8> = std.compress.deflate.deflate_zlib(filtered)
+    chunk(mut out, "IDAT", packed)
+    let nothing: [u8] = []
+    chunk(mut out, "IEND", nothing)
+    out
+}

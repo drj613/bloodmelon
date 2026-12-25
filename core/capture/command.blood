@@ -1,0 +1,264 @@
+/// The `capture` command line. Anything not understood is an error that says what to
+/// write instead.
+namespace capture;
+
+pub enum Command {
+    Info { path: str },
+    Verify { path: str },
+    Watch { path: str, query: WatchQuery },
+    Rows { path: str, query: RowQuery },
+    Png { path: str, seq: u64, out: str, crop: Option<Crop> },
+    Changed { path: str, a: u64, b: u64 },
+    Sheet { path: str, out: str, seqs: Vec<u64>, columns: u64, crop: Option<Crop> },
+    Diff { a: str, b: str, query: CompareQuery },
+    Wav { path: str, out: str, from: u64, to: Option<u64> },
+}
+
+pub const COMMANDS: str = "info, verify, watch, rows, png, changed, sheet, diff, wav"
+
+fn usage(command: str) -> str {
+    match command {
+        "info" => "capture info FILE",
+        "verify" => "capture verify FILE",
+        "watch" => "capture watch FILE WATCH [--from SEQ] [--to SEQ] [--field OFFSET:TYPE] [--changes] [--where OP VALUE] [--limit N]",
+        "rows" => "capture rows FILE TABLE [--from SEQ] [--to SEQ] [--skip N] [--where COLUMN OP VALUE] [--limit N]",
+        "png" => "capture png FILE SEQ OUT [--crop X,Y,WIDTH,HEIGHT]",
+        "changed" => "capture changed FILE SEQ SEQ",
+        "sheet" => "capture sheet FILE OUT SEQ... [--columns N] [--crop X,Y,WIDTH,HEIGHT]",
+        "diff" => "capture diff FILE FILE [--ignore STREAM]... [--first]",
+        _ => "capture wav FILE OUT [--from SEQ] [--to SEQ]",
+    }
+}
+
+/// The words after the program name, read in order.
+struct Words {
+    command: str,
+    all: Vec<str>,
+    at: u64,
+    /// The words that are not options or their values.
+    plain: Vec<str>,
+}
+
+fn Words.more(w: Words) -> bool {
+    w.at < w.all.len()
+}
+
+fn Words.next(mut w: Words) -> str {
+    let v: str = w.all[w.at].clone()
+    w.at += 1u64
+    v
+}
+
+/// The value of the option `name`, described by `what`.
+fn Words.value(mut w: Words, name: str, what: str) -> str fails { Error } {
+    if !w.more() { fail invalid("$name takes $what; usage: ${usage(w.command)}") }
+    w.next()
+}
+
+fn Words.unknown(w: Words, option: str) -> Error {
+    invalid("${w.command} does not take $option; usage: ${usage(w.command)}")
+}
+
+fn Words.number(mut w: Words, name: str) -> u64 fails { Error } {
+    let text: str = w.value(name, "a number")?
+    as_number(name, text)?
+}
+
+fn as_number(name: str, text: str) -> u64 fails { Error } {
+    match parse_unsigned(text) {
+        Option.Some(v) => v,
+        Option.None => fail invalid("$name takes a number, not $text"),
+    }
+}
+
+fn Words.limit(mut w: Words) -> u64 fails { Error } {
+    let n: u64 = w.number("--limit")?
+    if n == 0u64 { fail invalid("--limit takes a number of at least 1") }
+    n
+}
+
+fn Words.condition(mut w: Words, what: str) -> Condition fails { Error } {
+    let op: str = w.value("--where", what)?
+    let text: str = w.value("--where", what)?
+    let o: Op = match op {
+        "eq" => Op.Eq,
+        "ne" => Op.Ne,
+        "lt" => Op.Lt,
+        "le" => Op.Le,
+        "gt" => Op.Gt,
+        "ge" => Op.Ge,
+        _ => fail invalid("--where: $op is not one of eq, ne, lt, le, gt, ge"),
+    }
+    Condition { op: o, text: move text }
+}
+
+fn field(text: str) -> Field fails { Error } {
+    let parts: Vec<str> = text.split(":")
+    if parts.len() == 2u64 {
+        let kind: str = parts[1u64].clone()
+        let (width, signed): (u32, bool) = match kind {
+            "u8" => (1u32, false),
+            "u16" => (2u32, false),
+            "u32" => (4u32, false),
+            "u64" => (8u32, false),
+            "i8" => (1u32, true),
+            "i16" => (2u32, true),
+            "i32" => (4u32, true),
+            "i64" => (8u32, true),
+            _ => (0u32, false),
+        }
+        if parse_unsigned(parts[0u64]) is .Some(offset) {
+            if width != 0u32 && offset < MAX_WATCH_LENGTH.to_u64() { return Field { offset: offset.to_u32(), width, signed } }
+        }
+    }
+    fail invalid("--field takes OFFSET:TYPE, with TYPE one of u8, u16, u32, u64, i8, i16, i32, i64; not $text")
+}
+
+fn crop(text: str) -> Crop fails { Error } {
+    let parts: Vec<str> = text.split(",")
+    let v: Vec<u32> = []
+    for i in 0..parts.len() {
+        if parse_unsigned(parts[i]) is .Some(n) {
+            if n <= 1024u64 { v.push(n.to_u32()) }
+        }
+    }
+    if parts.len() != 4u64 || v.len() != 4u64 { fail invalid("--crop takes X,Y,WIDTH,HEIGHT, not $text") }
+    Crop { x: v[0u64], y: v[1u64], width: v[2u64], height: v[3u64] }
+}
+
+/// The plain words, which must number `n`.
+fn Words.exactly(w: Words, n: u64) fails { Error } {
+    if w.plain.len() != n { fail invalid("usage: ${usage(w.command)}") }
+}
+
+fn watch_command(mut w: Words) -> Command fails { Error } {
+    let query: WatchQuery = WatchQuery.new(0u64)
+    while w.more() {
+        let word: str = w.next()
+        match word {
+            "--from" => query.from = w.number("--from")?,
+            "--to" => query.to = Option.Some(w.number("--to")?),
+            "--field" => query.field = Option.Some(field(w.value("--field", "OFFSET:TYPE")?)?),
+            "--changes" => query.changes = true,
+            "--where" => query.condition = Option.Some(w.condition("OP VALUE")?),
+            "--limit" => query.limit = w.limit()?,
+            _ => {
+                if word.starts_with("--") { fail w.unknown(word) }
+                w.plain.push(move word)
+            }
+        }
+    }
+    w.exactly(2u64)?
+    query.watch = as_number("WATCH", w.plain[1u64])?
+    Command.Watch { path: w.plain[0u64].clone(), query: move query }
+}
+
+fn rows_command(mut w: Words) -> Command fails { Error } {
+    let query: RowQuery = RowQuery.new("")
+    while w.more() {
+        let word: str = w.next()
+        match word {
+            "--from" => query.from = w.number("--from")?,
+            "--to" => query.to = Option.Some(w.number("--to")?),
+            "--skip" => query.skip = w.number("--skip")?,
+            "--where" => {
+                let column: str = w.value("--where", "COLUMN OP VALUE")?
+                let condition: Condition = w.condition("COLUMN OP VALUE")?
+                query.condition = Option.Some(ColumnCondition { column: move column, condition: move condition })
+            }
+            "--limit" => query.limit = w.limit()?,
+            _ => {
+                if word.starts_with("--") { fail w.unknown(word) }
+                w.plain.push(move word)
+            }
+        }
+    }
+    w.exactly(2u64)?
+    query.table = w.plain[1u64].clone()
+    Command.Rows { path: w.plain[0u64].clone(), query: move query }
+}
+
+fn diff_command(mut w: Words) -> Command fails { Error } {
+    let query: CompareQuery = CompareQuery.new()
+    while w.more() {
+        let word: str = w.next()
+        match word {
+            "--ignore" => query.ignore.push(w.value("--ignore", "a stream")?),
+            "--first" => query.first_only = true,
+            _ => {
+                if word.starts_with("--") { fail w.unknown(word) }
+                w.plain.push(move word)
+            }
+        }
+    }
+    w.exactly(2u64)?
+    Command.Diff { a: w.plain[0u64].clone(), b: w.plain[1u64].clone(), query: move query }
+}
+
+fn picture_command(mut w: Words) -> Command fails { Error } {
+    let area: Option<Crop> = Option.None
+    let columns: u64 = 4u64
+    while w.more() {
+        let word: str = w.next()
+        if word == "--crop" && w.command != "changed" {
+            area = Option.Some(crop(w.value("--crop", "X,Y,WIDTH,HEIGHT")?)?)
+        } else if word == "--columns" && w.command == "sheet" {
+            columns = w.number("--columns")?
+        } else {
+            if word.starts_with("--") { fail w.unknown(word) }
+            w.plain.push(move word)
+        }
+    }
+    if w.command == "png" {
+        w.exactly(3u64)?
+        return Command.Png { path: w.plain[0u64].clone(), seq: as_number("SEQ", w.plain[1u64])?, out: w.plain[2u64].clone(), crop: area }
+    }
+    if w.command == "changed" {
+        w.exactly(3u64)?
+        return Command.Changed { path: w.plain[0u64].clone(), a: as_number("SEQ", w.plain[1u64])?, b: as_number("SEQ", w.plain[2u64])? }
+    }
+    if w.plain.len() < 3u64 { fail invalid("usage: ${usage(w.command)}") }
+    let seqs: Vec<u64> = []
+    for i in 2..w.plain.len() { seqs.push(as_number("SEQ", w.plain[i])?) }
+    Command.Sheet { path: w.plain[0u64].clone(), out: w.plain[1u64].clone(), seqs: move seqs, columns, crop: area }
+}
+
+fn file_command(mut w: Words) -> Command fails { Error } {
+    let from: u64 = 0u64
+    let to: Option<u64> = Option.None
+    while w.more() {
+        let word: str = w.next()
+        if word == "--from" && w.command == "wav" {
+            from = w.number("--from")?
+        } else if word == "--to" && w.command == "wav" {
+            to = Option.Some(w.number("--to")?)
+        } else {
+            if word.starts_with("--") { fail w.unknown(word) }
+            w.plain.push(move word)
+        }
+    }
+    if w.command == "wav" {
+        w.exactly(2u64)?
+        return Command.Wav { path: w.plain[0u64].clone(), out: w.plain[1u64].clone(), from, to }
+    }
+    w.exactly(1u64)?
+    let path: str = w.plain[0u64].clone()
+    if w.command == "info" { Command.Info { path: move path } } else { Command.Verify { path: move path } }
+}
+
+/// Reads the words after the program name.
+pub fn parse_command(words: [str]) -> Command fails { Error } {
+    if words.len() == 0u64 { fail invalid("usage: capture COMMAND ...; the commands are $COMMANDS") }
+    let all: Vec<str> = []
+    for i in 1..words.len() { all.push(words[i].clone()) }
+    let command: str = words[0u64].clone()
+    let w: Words = Words { command: command.clone(), all: move all, at: 0u64, plain: [] }
+    match command {
+        "info" | "verify" | "wav" => file_command(mut w)?,
+        "watch" => watch_command(mut w)?,
+        "rows" => rows_command(mut w)?,
+        "png" | "changed" | "sheet" => picture_command(mut w)?,
+        "diff" => diff_command(mut w)?,
+        _ => fail invalid("there is no command $command; the commands are $COMMANDS"),
+    }
+}

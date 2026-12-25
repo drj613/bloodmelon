@@ -1,0 +1,191 @@
+/// The bytes of a capture file: constants, little-endian fields and the header. README.md
+/// describes the whole layout.
+namespace capture;
+
+pub const WIDTH: u64 = 256u64
+pub const HEIGHT: u64 = 192u64
+/// Pixels of one screen.
+pub const SCREEN: u64 = 49152u64
+pub const TILE: u64 = 8u64
+/// A tile as stored: 8 x 8 pixels of red, green and blue.
+pub const TILE_BYTES: u64 = 192u64
+/// Tiles of one screen.
+pub const SCREEN_TILES: u64 = 768u64
+
+pub const SEGMENT_FRAMES: u32 = 64u32
+/// A segment also ends when its columns reach this many bytes.
+pub const SEGMENT_BYTES: u64 = 8388608u64
+/// Segments that share one tile dictionary.
+pub const DICTIONARY_SEGMENTS: u32 = 8u32
+/// Tile numbers are 16 bits.
+pub const DICTIONARY_TILES: u64 = 65535u64
+/// No block is longer than this unpacked.
+pub const MAX_BLOCK: u64 = 268435456u64
+/// Most bytes of sound, watches and rows in one frame. A segment ends at SEGMENT_BYTES or
+/// with the frame that passes it, so its blocks stay under MAX_BLOCK.
+pub const MAX_FRAME_BYTES: u64 = 67108864u64
+
+pub const CODEC_RAW: u32 = 0u32
+pub const CODEC_ZSTD: u32 = 1u32
+
+pub const BLOCK_FRAMES: u32 = 1u32
+pub const BLOCK_AUDIO: u32 = 2u32
+pub const BLOCK_WATCH: u32 = 3u32
+pub const BLOCK_WATCH_META: u32 = 4u32
+pub const BLOCK_TABLE: u32 = 5u32
+pub const BLOCK_KEYS: u32 = 6u32
+pub const BLOCK_HASH: u32 = 7u32
+pub const BLOCK_TILES: u32 = 8u32
+pub const BLOCK_TILE_INDEX: u32 = 9u32
+
+/// Bytes of the frame columns for one frame.
+pub const FRAME_BYTES: u64 = 32u64
+/// Bytes of the audio columns for one sample.
+pub const SAMPLE_BYTES: u64 = 16u64
+/// Most values of a table's first column listed for a segment.
+pub const MAX_KEYS: u64 = 256u64
+
+pub const HEADER_MAGIC: str = "BMCAP001"
+pub const SEGMENT_MAGIC: str = "SEG1"
+pub const END_MAGIC: str = "END1"
+pub const TRAILER_MAGIC: str = "BMCE"
+
+/// A block as a segment's directory lists it.
+pub struct Block {
+    pub kind: u32,
+    pub codec: u32,
+    pub table: u32,
+    pub raw_len: u64,
+    pub stored_len: u64,
+    pub crc: u32,
+    /// Position of the stored bytes: in the file when read, in the segment's body while
+    /// it is written.
+    pub at: u64,
+}
+
+/// What can be wrong with a capture, a declaration, a frame or a request.
+@derive(Eq)
+pub enum Error {
+    /// The file does not hold what was written.
+    Damaged { offset: u64, what: str },
+    /// The request or the data given cannot be used.
+    Invalid { what: str },
+    /// An operating system error.
+    Io { what: str },
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        Error.Damaged { offset, what } => "damaged at byte $offset: $what; `capture verify FILE` reports the frames that still read",
+        Error.Invalid { what } => what.clone(),
+        Error.Io { what } => what.clone(),
+    }
+}
+
+pub fn invalid(what: str) -> Error { Error.Invalid { what: what.clone() } }
+
+pub fn damaged(offset: u64, what: str) -> Error { Error.Damaged { offset, what: what.clone() } }
+
+// --- writing ---
+
+pub fn put_u8(mut o: Vec<u8>, v: u32) {
+    o.push(v.to_u8())
+}
+
+pub fn put_u16(mut o: Vec<u8>, v: u32) {
+    o.push(v.to_u8())
+    o.push((v >> 8u32).to_u8())
+}
+
+pub fn put_u32(mut o: Vec<u8>, v: u32) {
+    let b: [u8; 4] = [v.to_u8(), (v >> 8u32).to_u8(), (v >> 16u32).to_u8(), (v >> 24u32).to_u8()]
+    o.push_bytes(b)
+}
+
+pub fn put_u64(mut o: Vec<u8>, v: u64) {
+    let at: u64 = o.len()
+    o.resize_u8(at + 8u64, 0u8)
+    std.bytes.store_u64_le_slice(mut o, at, v)
+}
+
+pub fn put_str(mut o: Vec<u8>, s: str) {
+    put_u32(mut o, s.len().to_u32())
+    o.push_bytes(std.bytes.of_str(s))
+}
+
+// --- reading ---
+
+/// A read position that stays inside its bytes. A read past the end sets `bad` and
+/// returns zero.
+pub struct Cur {
+    pub pos: u64,
+    pub bad: bool,
+}
+
+pub fn Cur.at(pos: u64) -> Cur {
+    Cur { pos, bad: false }
+}
+
+fn take(d: [u8], mut c: Cur, n: u64) -> bool {
+    if c.bad || c.pos > d.len() || n > d.len() - c.pos {
+        c.bad = true
+        return false
+    }
+    true
+}
+
+pub fn get_u8(d: [u8], mut c: Cur) -> u32 {
+    if !take(d, mut c, 1u64) { return 0u32 }
+    let v: u32 = d[c.pos].to_u32()
+    c.pos += 1u64
+    v
+}
+
+pub fn get_u16(d: [u8], mut c: Cur) -> u32 {
+    if !take(d, mut c, 2u64) { return 0u32 }
+    let v: u32 = std.bytes.load_u16_le(d, c.pos).to_u32()
+    c.pos += 2u64
+    v
+}
+
+pub fn get_u32(d: [u8], mut c: Cur) -> u32 {
+    if !take(d, mut c, 4u64) { return 0u32 }
+    let v: u32 = std.bytes.load_u32_le(d, c.pos)
+    c.pos += 4u64
+    v
+}
+
+pub fn get_u64(d: [u8], mut c: Cur) -> u64 {
+    if !take(d, mut c, 8u64) { return 0u64 }
+    let v: u64 = std.bytes.load_u64_le(d, c.pos)
+    c.pos += 8u64
+    v
+}
+
+pub fn get_str(d: [u8], mut c: Cur) -> str {
+    let n: u64 = get_u32(d, mut c).to_u64()
+    if !take(d, mut c, n) { return "" }
+    let s: str = std.text.from_utf8_lossy(d[c.pos..c.pos + n])
+    c.pos += n
+    s
+}
+
+/// A count of items of at least `size` bytes each, which the rest of `d` can hold.
+pub fn get_count(d: [u8], mut c: Cur, size: u64) -> u64 {
+    let n: u64 = get_u32(d, mut c).to_u64()
+    if n * size > d.len() - std.num.min(c.pos, d.len()) {
+        c.bad = true
+        return 0u64
+    }
+    n
+}
+
+pub fn magic_is(d: [u8], at: u64, magic: str) -> bool {
+    at <= d.len() && magic.len() <= d.len() - at && std.slice.eq(d[at..at + magic.len()], std.bytes.of_str(magic))
+}
+
+/// True if the four bytes after `d[start..end]` are its CRC-32.
+pub fn sealed(d: [u8], start: u64, end: u64) -> bool {
+    start <= end && end <= d.len() && d.len() - end >= 4u64
+        && std.hash.crc32(d[start..end]) == std.bytes.load_u32_le(d, end)
+}

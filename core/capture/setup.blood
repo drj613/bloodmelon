@@ -1,0 +1,291 @@
+/// What a capture declares before its first frame, kept in the header.
+namespace capture;
+
+pub const MAX_WATCHES: u64 = 4096u64
+pub const MAX_WATCH_LENGTH: u32 = 4096u32
+/// The path length of one frame is one byte.
+pub const MAX_HOPS: u64 = 255u64
+pub const MAX_TABLES: u64 = 64u64
+pub const MAX_COLUMNS: u64 = 256u64
+
+/// Which run this is, so it can be told apart and run again.
+pub struct Identity {
+    /// The emulator build.
+    pub build: str,
+    pub rom: str,
+    /// The starting state, by hash.
+    pub state: str,
+    /// The options the run was started with.
+    pub options: str,
+}
+
+/// Bytes read at the end of every frame. The read starts at `address`; for each of
+/// `offsets` the word there is read and the offset added to it. `length` bytes are then
+/// read at that address plus `offset`. Offsets are signed, stored as their two's complement.
+pub struct Watch {
+    pub address: u32,
+    pub offsets: Vec<u32>,
+    pub offset: u32,
+    pub length: u32,
+    /// A run may go on while this watch cannot be reached.
+    pub optional: bool,
+}
+
+pub struct Column {
+    pub name: str,
+    /// A byte string if true, else an unsigned integer of up to 64 bits.
+    pub bytes: bool,
+}
+
+/// Rows a run collects, such as calls to hooked functions or the nodes of a list walk.
+/// Every row also says which CPU and at which clock.
+pub struct Table {
+    pub name: str,
+    pub columns: Vec<Column>,
+}
+
+/// The input of one frame.
+@derive(Copy, Eq)
+pub struct Input {
+    /// Bits 0 to 9 are A, B, Select, Start, Right, Left, Up, Down, R and L, bits 10 and 11
+    /// X and Y. A pressed key is 0.
+    pub keys: u32,
+    pub touch: bool,
+    pub touch_x: u8,
+    pub touch_y: u8,
+    pub lid_closed: bool,
+}
+
+pub const NO_INPUT: Input = Input { keys: 0xFFFu32, touch: false, touch_x: 0u8, touch_y: 0u8, lid_closed: false }
+
+/// An input in one word: the keys, the lid in bit 12, the pen in bit 13 and its position
+/// in bytes 2 and 3.
+pub fn Input.pack(i: Input) -> u32 {
+    (i.keys & 0xFFFu32) | (if i.lid_closed { 0x1000u32 } else { 0u32 }) | (if i.touch { 0x2000u32 } else { 0u32 })
+        | (i.touch_x.to_u32() << 16u32) | (i.touch_y.to_u32() << 24u32)
+}
+
+pub fn unpack_input(w: u32) -> Input {
+    Input {
+        keys: w & 0xFFFu32,
+        lid_closed: (w & 0x1000u32) != 0u32,
+        touch: (w & 0x2000u32) != 0u32,
+        touch_x: (w >> 16u32).to_u8(),
+        touch_y: (w >> 24u32).to_u8(),
+    }
+}
+
+/// A whole file carried in the header, such as the starting state.
+pub struct Attachment {
+    pub name: str,
+    pub data: Vec<u8>,
+}
+
+/// Everything a writer is given before the first frame.
+pub struct Setup {
+    pub identity: Identity,
+    /// False for a capture without pictures.
+    pub pictures: bool,
+    pub watches: Vec<Watch>,
+    pub tables: Vec<Table>,
+    /// The input planned for each frame, which may be longer than what was recorded.
+    pub script: Vec<Input>,
+    pub attachments: Vec<Attachment>,
+}
+
+pub fn Setup.new(move identity: Identity) -> Setup {
+    Setup { identity: move identity, pictures: true, watches: [], tables: [], script: [], attachments: [] }
+}
+
+/// Names the query output gives its own keys, or a comparison its own streams.
+fn taken_column(name: str) -> bool {
+    name == "seq" || name == "frame" || name == "cpu" || name == "clock"
+}
+
+fn taken_table(name: str) -> bool {
+    name == "frame" || name == "input" || name == "picture" || name == "audio" || name == "watch" || name == "length"
+}
+
+/// Why the declarations cannot be used, or an empty string.
+pub fn declaration_fault(watches: [Watch], tables: [Table]) -> str {
+    if watches.len() > MAX_WATCHES { return "${watches.len()} watches, more than $MAX_WATCHES" }
+    for i in 0..watches.len() {
+        if watches[i].length == 0u32 || watches[i].length > MAX_WATCH_LENGTH {
+            return "watch $i: length ${watches[i].length} is not 1 to $MAX_WATCH_LENGTH"
+        }
+        if watches[i].offsets.len() > MAX_HOPS { return "watch $i: more than $MAX_HOPS offsets" }
+    }
+    if tables.len() > MAX_TABLES { return "${tables.len()} tables, more than $MAX_TABLES" }
+    for t in 0..tables.len() {
+        let name: str = tables[t].name.clone()
+        if name == "" { return "table $t has no name" }
+        if taken_table(name) { return "the table name $name is taken by a stream" }
+        for u in 0..t {
+            if tables[u].name == name { return "two tables are named $name" }
+        }
+        let n: u64 = tables[t].columns.len()
+        if n == 0u64 || n > MAX_COLUMNS { return "table $name: $n columns, not 1 to $MAX_COLUMNS" }
+        for c in 0..n {
+            let column: str = tables[t].columns[c].name.clone()
+            if column == "" { return "table $name: column $c has no name" }
+            if taken_column(column) { return "table $name: the column name $column is taken by the query output" }
+            for d in 0..c {
+                if tables[t].columns[d].name == column { return "table $name: two columns are named $column" }
+            }
+        }
+    }
+    ""
+}
+
+/// An attachment as the header lists it. Its bytes follow the header.
+pub struct Stored {
+    pub name: str,
+    pub codec: u32,
+    pub raw_len: u64,
+    pub stored_len: u64,
+    pub crc: u32,
+    /// Position of its bytes in the file.
+    pub at: u64,
+}
+
+fn put_declarations(mut o: Vec<u8>, s: Setup) {
+    put_str(mut o, s.identity.build)
+    put_str(mut o, s.identity.rom)
+    put_str(mut o, s.identity.state)
+    put_str(mut o, s.identity.options)
+    put_u8(mut o, if s.pictures { 1u32 } else { 0u32 })
+    put_u32(mut o, s.watches.len().to_u32())
+    for i in 0..s.watches.len() {
+        put_u32(mut o, s.watches[i].address)
+        put_u32(mut o, s.watches[i].offset)
+        put_u32(mut o, s.watches[i].length)
+        put_u8(mut o, if s.watches[i].optional { 1u32 } else { 0u32 })
+        put_u8(mut o, s.watches[i].offsets.len().to_u32())
+        for k in 0..s.watches[i].offsets.len() { put_u32(mut o, s.watches[i].offsets[k]) }
+    }
+    put_u32(mut o, s.tables.len().to_u32())
+    for t in 0..s.tables.len() {
+        put_str(mut o, s.tables[t].name)
+        put_u32(mut o, s.tables[t].columns.len().to_u32())
+        for c in 0..s.tables[t].columns.len() {
+            put_str(mut o, s.tables[t].columns[c].name)
+            put_u8(mut o, if s.tables[t].columns[c].bytes { 1u32 } else { 0u32 })
+        }
+    }
+    put_u32(mut o, s.script.len().to_u32())
+    for i in 0..s.script.len() { put_u32(mut o, s.script[i].pack()) }
+}
+
+/// The header chunk and the attachments after it.
+pub fn put_header(mut o: Vec<u8>, s: Setup) {
+    let body: Vec<u8> = []
+    put_declarations(mut body, s)
+    let data: Vec<u8> = []
+    let scratch: std.compress.zstd.CompressScratch = std.compress.zstd.CompressScratch.new()
+    put_u32(mut body, s.attachments.len().to_u32())
+    for i in 0..s.attachments.len() {
+        let start: u64 = data.len()
+        let codec: u32 = pack(mut scratch, s.attachments[i].data, mut data)
+        put_str(mut body, s.attachments[i].name)
+        put_u8(mut body, codec)
+        put_u64(mut body, s.attachments[i].data.len())
+        put_u64(mut body, data.len() - start)
+        put_u32(mut body, std.hash.crc32(data.view_of()[start..data.len()]))
+    }
+    let from: u64 = o.len()
+    o.push_bytes(std.bytes.of_str(HEADER_MAGIC))
+    put_u32(mut o, body.len().to_u32())
+    o.push_bytes(body)
+    let crc: u32 = std.hash.crc32(o.view_of()[from..o.len()])
+    put_u32(mut o, crc)
+    o.push_bytes(data)
+}
+
+/// What the header chunk says.
+pub struct Header {
+    pub identity: Identity,
+    pub pictures: bool,
+    pub watches: Vec<Watch>,
+    pub tables: Vec<Table>,
+    pub script: Vec<Input>,
+    pub attachments: Vec<Stored>,
+    /// Position of the first segment.
+    pub end: u64,
+}
+
+fn get_watches(d: [u8], mut c: Cur) -> Vec<Watch> {
+    let watches: Vec<Watch> = []
+    let n: u64 = get_count(d, mut c, 14u64)
+    if n > MAX_WATCHES { c.bad = true }
+    if c.bad { return watches }
+    for _ in 0..n {
+        let address: u32 = get_u32(d, mut c)
+        let offset: u32 = get_u32(d, mut c)
+        let length: u32 = get_u32(d, mut c)
+        let optional: bool = get_u8(d, mut c) != 0u32
+        let hops: u32 = get_u8(d, mut c)
+        let offsets: Vec<u32> = []
+        for _ in 0..hops { offsets.push(get_u32(d, mut c)) }
+        watches.push(Watch { address, offsets: move offsets, offset, length, optional })
+    }
+    watches
+}
+
+fn get_tables(d: [u8], mut c: Cur) -> Vec<Table> {
+    let tables: Vec<Table> = []
+    let n: u64 = get_count(d, mut c, 8u64)
+    if n > MAX_TABLES { c.bad = true }
+    if c.bad { return tables }
+    for _ in 0..n {
+        let name: str = get_str(d, mut c)
+        let count: u64 = get_count(d, mut c, 5u64)
+        if count > MAX_COLUMNS { c.bad = true }
+        if c.bad { return tables }
+        let columns: Vec<Column> = []
+        for _ in 0..count {
+            let column: str = get_str(d, mut c)
+            let bytes: bool = get_u8(d, mut c) != 0u32
+            columns.push(Column { name: move column, bytes })
+        }
+        tables.push(Table { name: move name, columns: move columns })
+    }
+    tables
+}
+
+pub fn read_header(d: [u8]) -> Header fails { Error } {
+    if d.len() < 12u64 || !magic_is(d, 0u64, HEADER_MAGIC) { fail invalid("not a capture file, or its first bytes are gone") }
+    let n: u64 = std.bytes.load_u32_le(d, 8u64).to_u64()
+    let body_end: u64 = 12u64 + n
+    if !sealed(d, 0u64, body_end) { fail damaged(0u64, "the header's checksum does not match") }
+    let c: Cur = Cur.at(12u64)
+    let identity: Identity = Identity {
+        build: get_str(d, mut c),
+        rom: get_str(d, mut c),
+        state: get_str(d, mut c),
+        options: get_str(d, mut c),
+    }
+    let pictures: bool = get_u8(d, mut c) != 0u32
+    let watches: Vec<Watch> = get_watches(d, mut c)
+    let tables: Vec<Table> = get_tables(d, mut c)
+    let script: Vec<Input> = []
+    let planned: u64 = get_count(d, mut c, 4u64)
+    for _ in 0..planned { script.push(unpack_input(get_u32(d, mut c))) }
+    let attachments: Vec<Stored> = []
+    let count: u64 = get_count(d, mut c, 25u64)
+    let at: u64 = body_end + 4u64
+    for _ in 0..count {
+        let name: str = get_str(d, mut c)
+        let codec: u32 = get_u8(d, mut c)
+        let raw_len: u64 = get_u64(d, mut c)
+        let stored_len: u64 = get_u64(d, mut c)
+        let crc: u32 = get_u32(d, mut c)
+        if stored_len > MAX_BLOCK || raw_len > MAX_BLOCK { c.bad = true }
+        if c.bad { break }
+        attachments.push(Stored { name: move name, codec, raw_len, stored_len, crc, at })
+        at += stored_len
+    }
+    if c.bad || c.pos != body_end || declaration_fault(watches, tables) != "" {
+        fail damaged(0u64, "the header does not parse")
+    }
+    Header { identity: move identity, pictures, watches: move watches, tables: move tables, script: move script, attachments: move attachments, end: at }
+}

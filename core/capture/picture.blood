@@ -1,0 +1,97 @@
+/// Pictures rebuilt from the tile dictionary and the tile numbers of each frame.
+namespace capture;
+
+/// Both screens, top over bottom.
+pub const PICTURE_HEIGHT: u64 = 384u64
+
+pub struct Pictures {
+    /// The segment `numbers` holds, or `std.u64.MAX`.
+    segment: u64,
+    /// Frames of `segment` applied to `cur`.
+    done: u64,
+    /// The dictionary of the segments `dict_from..dict_end`.
+    dict: Vec<u8>,
+    dict_from: u64,
+    dict_end: u64,
+    cur: Vec<u32>,
+    numbers: Vec<u8>,
+    /// Red, green and blue of the frame last sought, 256 x 384.
+    pub rgb: Vec<u8>,
+    raw: Vec<u8>,
+}
+
+pub fn Pictures.new() -> Pictures {
+    Pictures {
+        segment: std.u64.MAX, done: 0u64, dict: [], dict_from: 0u64, dict_end: 0u64,
+        cur: Vec.filled(SCREEN_TILES * 2u64, 0u32), numbers: [], rgb: Vec.zeroed_u8(SCREEN * 6u64), raw: [],
+    }
+}
+
+/// Puts frame `seq` of `c` in `rgb`. Frames sought in order cost one step each.
+pub fn Pictures.seek(mut p: Pictures, c: Capture, seq: u64) fails { Error } {
+    if !c.index.pictures { fail invalid("the capture holds no pictures") }
+    let i: u64 = c.segment_of(seq)
+    let k: u64 = seq - c.index.segments[i].first
+    if p.segment != i || p.done > k + 1u64 { p.load(c, i)? }
+    while p.done <= k {
+        let base: u64 = p.done * SCREEN_TILES * 4u64
+        for t in 0..SCREEN_TILES * 2u64 {
+            let v: u32 = std.bytes.load_u16_le(p.numbers, base + t * 2u64).to_u32()
+            p.cur[t] = if p.done == 0u64 { v } else { p.cur[t] ^ v }
+        }
+        p.done += 1u64
+    }
+    p.draw(c.index.segments[i].offset)?
+}
+
+fn Pictures.load(mut p: Pictures, c: Capture, i: u64) fails { Error } {
+    c.release()
+    p.segment = std.u64.MAX
+    let from: u64 = i
+    while (c.index.segments[from].flags & 1u32) == 0u32 {
+        if from == 0u64 { fail damaged(c.index.segments[0u64].offset, "no segment starts the tile dictionary") }
+        from -= 1u64
+    }
+    if from != p.dict_from {
+        p.dict.clear()
+        p.dict_from = from
+        p.dict_end = from
+    }
+    while p.dict_end <= i {
+        let s: Segment = c.segment(p.dict_end)?
+        s.read(c.map.view_of(), BLOCK_TILES, 0u64, mut p.raw)?
+        if p.raw.len() % TILE_BYTES != 0u64 || p.dict.len() + p.raw.len() > DICTIONARY_TILES * TILE_BYTES {
+            fail damaged(s.entry.offset, "the tile dictionary is not whole tiles, or too many")
+        }
+        p.dict.push_bytes(p.raw)
+        p.dict_end += 1u64
+    }
+    let s: Segment = c.segment(i)?
+    s.read(c.map.view_of(), BLOCK_TILE_INDEX, 0u64, mut p.numbers)?
+    if p.numbers.len() != s.entry.frames.to_u64() * SCREEN_TILES * 4u64 {
+        fail damaged(s.entry.offset, "a block is not the size its segment needs")
+    }
+    p.segment = i
+    p.done = 0u64
+}
+
+fn Pictures.draw(mut p: Pictures, at: u64) fails { Error } {
+    let entries: u64 = p.dict.len() / TILE_BYTES
+    let t: u64 = 0u64
+    for ty in 0..PICTURE_HEIGHT / TILE {
+        for tx in 0..WIDTH / TILE {
+            let e: u64 = p.cur[t].to_u64()
+            if e >= entries { fail damaged(at, "a tile number is not in the dictionary") }
+            for r in 0..TILE {
+                let dst: u64 = ((ty * TILE + r) * WIDTH + tx * TILE) * 3u64
+                p.rgb.copy_from_slice(dst, p.dict.view_of(), e * TILE_BYTES + r * 24u64, 24u64)
+            }
+            t += 1u64
+        }
+    }
+}
+
+/// The pixel `i` of the frame last sought, as 0xRRGGBB. The bottom screen follows the top.
+pub fn Pictures.pixel(p: Pictures, i: u64) -> u32 {
+    (p.rgb[i * 3u64].to_u32() << 16u32) | (p.rgb[i * 3u64 + 1u64].to_u32() << 8u32) | p.rgb[i * 3u64 + 2u64].to_u32()
+}

@@ -1,0 +1,100 @@
+/// What a capture holds, and whether every byte of it is as written.
+namespace capture;
+
+fn put_watches(mut out: Json, watches: [Watch]) {
+    out.key("watches")
+    out.begin_array()
+    for i in 0..watches.len() {
+        out.begin_object()
+        out.field_uint("address", watches[i].address.to_u64())
+        out.key("offsets")
+        out.begin_array()
+        for k in 0..watches[i].offsets.len() { out.int(watches[i].offsets[k].to_i32().to_i64()) }
+        out.end_array()
+        out.key("offset")
+        out.int(watches[i].offset.to_i32().to_i64())
+        out.field_uint("length", watches[i].length.to_u64())
+        out.field_bool("optional", watches[i].optional)
+        out.end_object()
+    }
+    out.end_array()
+}
+
+fn put_tables(mut out: Json, tables: [Table]) {
+    out.key("tables")
+    out.begin_array()
+    for t in 0..tables.len() {
+        out.begin_object()
+        out.field_string("name", tables[t].name)
+        out.key("columns")
+        out.begin_array()
+        for c in 0..tables[t].columns.len() {
+            out.begin_object()
+            out.field_string("name", tables[t].columns[c].name)
+            out.field_bool("bytes", tables[t].columns[c].bytes)
+            out.end_object()
+        }
+        out.end_array()
+        out.end_object()
+    }
+    out.end_array()
+}
+
+pub fn info_query(c: Capture, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_uint("bytes", c.map.view_of().len())
+    out.field_uint("frames", c.index.frames)
+    out.field_bool("complete", c.index.complete)
+    out.field_string("error", c.index.error)
+    if c.index.frames != 0u64 {
+        let s: SegmentData = SegmentData.new()
+        s.load(c, 0u64, 0u32)?
+        out.field_uint("first_frame", s.number[0u64])
+        s.load(c, c.index.segments.len() - 1u64, 0u32)?
+        out.field_uint("last_frame", s.number[s.frames - 1u64])
+    }
+    out.field_bool("pictures", c.index.pictures)
+    put_watches(mut out, c.index.watches)
+    put_tables(mut out, c.index.tables)
+    out.field_uint("script_frames", c.index.script.len())
+    out.key("attachments")
+    out.begin_array()
+    for i in 0..c.index.attachments.len() {
+        out.begin_object()
+        out.field_string("name", c.index.attachments[i].name)
+        out.field_uint("bytes", c.index.attachments[i].raw_len)
+        out.end_object()
+    }
+    out.end_array()
+    out.end_object()
+    out.finish()?
+}
+
+/// The answer to `verify` for the capture `map` holds, called `name`. Returns true if it
+/// is whole.
+pub fn verify_query(name: str, map: std.ReadMap, mut out: Json) -> bool needs { std.sys.Stdio } fails { Error } {
+    let report: Report = verify(map)
+    out.begin_object()
+    out.key("capture")
+    out.begin_object()
+    out.field_string("path", name)
+    try {
+        let h: Header = read_header(map.view_of())?
+        out.field_string("build", h.identity.build)
+        out.field_string("rom", h.identity.rom)
+        out.field_string("state", h.identity.state)
+        out.field_string("options", h.identity.options)
+    } catch {
+        // A header that does not read names no run; `fault` says what is wrong with it.
+        _ => {}
+    }
+    out.end_object()
+    out.field_bool("ok", report.ok)
+    out.field_bool("complete", report.complete)
+    out.field_uint("frames", report.frames)
+    out.field_string("fault", report.fault)
+    out.end_object()
+    out.finish()?
+    report.ok
+}

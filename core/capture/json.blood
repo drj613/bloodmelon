@@ -1,0 +1,160 @@
+/// JSON written as it is produced.
+namespace capture;
+
+const DRAIN_AT: u64 = 65536u64
+
+pub struct Json {
+    buf: std.bytes.Bytes,
+    /// False keeps everything in the buffer, for a caller that wants the text.
+    stdout: bool,
+    /// True if the next item follows another one.
+    comma: bool,
+}
+
+pub fn Json.memory() -> Json {
+    Json { buf: std.bytes.Bytes.new(), stdout: false, comma: false }
+}
+
+pub fn Json.stdout() -> Json {
+    Json { buf: std.bytes.Bytes.new(), stdout: true, comma: false }
+}
+
+pub fn Json.text(j: Json) -> str {
+    std.text.from_utf8_lossy(j.buf.view_of())
+}
+
+pub fn Json.clear(mut j: Json) {
+    j.buf.clear()
+    j.comma = false
+}
+
+fn Json.item(mut j: Json) {
+    if j.comma { j.buf.push_byte(44u8) }
+    j.comma = true
+}
+
+pub fn Json.begin_object(mut j: Json) {
+    j.item()
+    j.buf.push_byte(123u8)
+    j.comma = false
+}
+
+pub fn Json.end_object(mut j: Json) {
+    j.buf.push_byte(125u8)
+    j.comma = true
+}
+
+pub fn Json.begin_array(mut j: Json) {
+    j.item()
+    j.buf.push_byte(91u8)
+    j.comma = false
+}
+
+pub fn Json.end_array(mut j: Json) {
+    j.buf.push_byte(93u8)
+    j.comma = true
+}
+
+pub fn Json.key(mut j: Json, name: str) {
+    j.string(name)
+    j.buf.push_byte(58u8)
+    j.comma = false
+}
+
+pub fn Json.uint(mut j: Json, v: u64) {
+    j.item()
+    j.buf.push_u64(v)
+}
+
+pub fn Json.int(mut j: Json, v: i64) {
+    j.item()
+    j.buf.push_i64(v)
+}
+
+pub fn Json.boolean(mut j: Json, v: bool) {
+    j.item()
+    j.buf.push_str(if v { "true" } else { "false" })
+}
+
+pub fn Json.null(mut j: Json) {
+    j.item()
+    j.buf.push_str("null")
+}
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+fn Json.push_hex(mut j: Json, b: u8) {
+    j.buf.push_byte(hex_digit(b >> 4u8))
+    j.buf.push_byte(hex_digit(b & 15u8))
+}
+
+/// A string of two hex digits a byte.
+pub fn Json.hex(mut j: Json, data: [u8]) {
+    j.item()
+    j.buf.push_byte(34u8)
+    for i in 0..data.len() { j.push_hex(data[i]) }
+    j.buf.push_byte(34u8)
+}
+
+pub fn Json.string(mut j: Json, s: str) {
+    j.item()
+    j.buf.push_byte(34u8)
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if c == 34u8 || c == 92u8 {
+            j.buf.push_byte(92u8)
+            j.buf.push_byte(c)
+        } else if c < 32u8 {
+            j.buf.push_str("\\u00")
+            j.push_hex(c)
+        } else {
+            j.buf.push_byte(c)
+        }
+    }
+    j.buf.push_byte(34u8)
+}
+
+/// The value `other` holds, as the next item.
+pub fn Json.append(mut j: Json, other: Json) {
+    j.item()
+    j.buf.push_bytes(other.buf.view_of())
+}
+
+pub fn Json.field_uint(mut j: Json, name: str, v: u64) {
+    j.key(name)
+    j.uint(v)
+}
+
+pub fn Json.field_string(mut j: Json, name: str, v: str) {
+    j.key(name)
+    j.string(v)
+}
+
+pub fn Json.field_bool(mut j: Json, name: str, v: bool) {
+    j.key(name)
+    j.boolean(v)
+}
+
+fn Json.write_buffer(mut j: Json) needs { std.sys.Stdio } fails { Error } {
+    try {
+        std.sys.Stdio.write_out(j.buf.view_of())?
+    } catch {
+        e => fail Error.Io { what: "cannot write ${e}" },
+    }
+    j.buf.clear()
+}
+
+/// Writes out what has collected, once there is enough of it. Call between rows.
+pub fn Json.drain(mut j: Json) needs { std.sys.Stdio } fails { Error } {
+    if j.stdout && j.buf.len() >= DRAIN_AT { j.write_buffer()? }
+}
+
+/// Ends the answer with a line end and writes out the rest.
+pub fn Json.finish(mut j: Json) needs { std.sys.Stdio } fails { Error } {
+    if j.stdout {
+        j.buf.push_byte(10u8)
+        j.write_buffer()?
+    }
+}

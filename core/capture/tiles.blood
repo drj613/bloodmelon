@@ -1,0 +1,136 @@
+/// The writer's picture side: find the 8x8 tiles that changed since the last frame, hash
+/// them, and give each distinct one a number in the tile dictionary.
+namespace capture;
+
+const SLOTS: u64 = 131072u64
+
+pub struct TileWriter {
+    /// The previous frame's pixels, top screen then bottom.
+    prev: Vec<u32>,
+    /// False when `prev` must not be trusted.
+    has_prev: bool,
+    /// 8 bytes per tile position: the hash of the RGB bytes it shows.
+    tile_hash: Vec<u8>,
+    /// The dictionary entry each tile position shows.
+    pub cur: Vec<u32>,
+    /// 2 bytes per tile position: the entry XOR the previous frame's.
+    pub changes: Vec<u8>,
+    /// RGB bytes of every entry.
+    pub dict: Vec<u8>,
+    dict_hash: Vec<u64>,
+    /// Open addressing by hash, holding entry number plus one.
+    slots: Vec<u32>,
+    pub entries: u64,
+}
+
+pub fn TileWriter.new(pictures: bool) -> TileWriter {
+    let tiles: u64 = if pictures { SCREEN_TILES * 2u64 } else { 0u64 }
+    TileWriter {
+        prev: Vec.filled(if pictures { SCREEN * 2u64 } else { 0u64 }, 0u32),
+        has_prev: false,
+        tile_hash: Vec.zeroed_u8(tiles * 8u64),
+        cur: Vec.filled(tiles, 0u32),
+        changes: Vec.zeroed_u8(tiles * 2u64),
+        dict: [],
+        dict_hash: [],
+        slots: Vec.filled(if pictures { SLOTS } else { 0u64 }, 0u32),
+        entries: 0u64,
+    }
+}
+
+/// Forgets the dictionary.
+pub fn TileWriter.reset(mut v: TileWriter) {
+    v.dict.clear()
+    v.dict_hash.clear()
+    std.slice.fill(mut v.slots.view_of_mut(), 0u32)
+    v.entries = 0u64
+    v.has_prev = false
+}
+
+/// True if the tile whose first pixel is `at` differs from the previous frame.
+fn tile_changed(px: [u32], prev: [u32], at: u64) -> bool {
+    for r in 0..TILE {
+        let row: u64 = at + r * WIDTH
+        if !std.slice.eq(px[row..row + TILE], prev[row..row + TILE]) { return true }
+    }
+    false
+}
+
+/// Copies one tile out as RGB bytes and remembers its pixels.
+fn gather(px: [u32], mut prev: [u32], base: u64, at: u64, mut out: [u8]) requires out.len() == 192u64 {
+    for r in 0..TILE {
+        let row: u64 = at + r * WIDTH
+        for k in 0..TILE {
+            let p: u32 = px[row + k]
+            prev[base + row + k] = p
+            let o: u64 = (r * TILE + k) * 3u64
+            out[o] = (p >> 16u32).to_u8()
+            out[o + 1u64] = (p >> 8u32).to_u8()
+            out[o + 2u64] = p.to_u8()
+        }
+    }
+}
+
+/// The entry holding `tile`, adding it if it is new.
+fn intern(mut v: TileWriter, tile: [u8], h: u64) -> u32 {
+    let s: u64 = h & (SLOTS - 1u64)
+    loop {
+        let held: u32 = v.slots[s]
+        if held == 0u32 { break }
+        let e: u64 = held.to_u64() - 1u64
+        if v.dict_hash[e] == h && std.slice.eq(v.dict.view_of()[e * TILE_BYTES..(e + 1u64) * TILE_BYTES], tile) {
+            return held - 1u32
+        }
+        s = (s + 1u64) & (SLOTS - 1u64)
+    }
+    v.slots[s] = (v.entries + 1u64).to_u32()
+    v.dict.push_bytes(tile)
+    v.dict_hash.push(h)
+    v.entries += 1u64
+    (v.entries - 1u64).to_u32()
+}
+
+/// Takes one screen (0 the top, 1 the bottom) of the next frame.
+fn TileWriter.add_screen(mut v: TileWriter, screen: u64, px: [u32]) {
+    let base: u64 = screen * SCREEN
+    let t: u64 = screen * SCREEN_TILES
+    let tile: [u8; 192] = [0u8; 192]
+    for ty in 0..HEIGHT / TILE {
+        // Most rows of tiles hold what they held, and one compare shows it.
+        let from: u64 = ty * TILE * WIDTH
+        let still: bool = v.has_prev && std.slice.eq(px[from..from + TILE * WIDTH], v.prev.view_of()[base + from..base + from + TILE * WIDTH])
+        for tx in 0..WIDTH / TILE {
+            let at: u64 = from + tx * TILE
+            if still {
+                std.bytes.store_u16_le_slice(mut v.changes, t * 2u64, 0u16)
+                t += 1u64
+                continue
+            }
+            if v.has_prev && !tile_changed(px, v.prev.view_of()[base..base + SCREEN], at) {
+                std.bytes.store_u16_le_slice(mut v.changes, t * 2u64, 0u16)
+                t += 1u64
+                continue
+            }
+            gather(px, mut v.prev, base, at, mut tile)
+            let hash: u64 = std.hash.xxh64(tile, 0u64)
+            std.bytes.store_u64_le_slice(mut v.tile_hash, t * 8u64, hash)
+            let e: u32 = intern(mut v, tile, hash)
+            std.bytes.store_u16_le_slice(mut v.changes, t * 2u64, (e ^ v.cur[t]).to_u16())
+            v.cur[t] = e
+            t += 1u64
+        }
+    }
+}
+
+/// Takes one frame. Afterwards `cur`, `changes` and `screen_hash` describe it.
+pub fn TileWriter.add(mut v: TileWriter, top: [u32], bottom: [u32]) {
+    v.add_screen(0u64, top)
+    v.add_screen(1u64, bottom)
+    v.has_prev = true
+}
+
+/// The hash of screen `s` of the frame last added: the hash of its tiles' hashes.
+pub fn TileWriter.screen_hash(v: TileWriter, s: u64) -> u64 {
+    let n: u64 = SCREEN_TILES * 8u64
+    std.hash.xxh64(v.tile_hash.view_of()[s * n..(s + 1u64) * n], 0u64)
+}

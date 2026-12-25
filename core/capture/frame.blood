@@ -1,0 +1,147 @@
+/// One emulated frame: what a core fills and hands to `Writer.add`, and what
+/// `SegmentData.frame_into` gives back. Pictures are not part of it.
+namespace capture;
+
+/// The rows one table gained during a frame, in order.
+pub struct RowBuf {
+    pub cpu: Vec<u8>,
+    pub clock: Vec<u64>,
+    /// The number columns of each row, in declaration order.
+    pub numbers: Vec<u64>,
+    /// The length of each byte column of each row, in declaration order.
+    pub lengths: Vec<u32>,
+    pub data: Vec<u8>,
+}
+
+pub fn RowBuf.new() -> RowBuf {
+    RowBuf { cpu: [], clock: [], numbers: [], lengths: [], data: [] }
+}
+
+pub struct Frame {
+    /// The emulator's frame counter.
+    pub number: u64,
+    /// The system clock when the frame began and ended.
+    pub start_clock: u64,
+    pub end_clock: u64,
+    pub input: Input,
+    /// Per sample: the clock it was made at, the clocks it lasts, and left in the low half
+    /// with right in the high half.
+    pub sample_clock: Vec<u64>,
+    pub sample_period: Vec<u32>,
+    pub sample_pcm: Vec<u32>,
+    /// Every watch's bytes, in declaration order. An unreachable watch holds zeros.
+    pub watch: Vec<u8>,
+    pub length: Vec<u32>,
+    pub present: Vec<u8>,
+    /// Per watch: the address read, or 0.
+    pub address: Vec<u32>,
+    /// Per watch: the pointer hops in `path`.
+    pub hops: Vec<u32>,
+    /// The address read and the pointer found, for every hop of every watch.
+    pub path: Vec<u32>,
+    pending_hops: u32,
+    pub tables: Vec<RowBuf>,
+}
+
+pub fn Frame.new() -> Frame {
+    Frame {
+        number: 0u64,
+        start_clock: 0u64,
+        end_clock: 0u64,
+        input: NO_INPUT,
+        sample_clock: [],
+        sample_period: [],
+        sample_pcm: [],
+        watch: [],
+        length: [],
+        present: [],
+        address: [],
+        hops: [],
+        path: [],
+        pending_hops: 0u32,
+        tables: [],
+    }
+}
+
+/// Empties the frame, keeping its storage. Call before filling the next one.
+pub fn Frame.clear(mut f: Frame) {
+    f.number = 0u64
+    f.start_clock = 0u64
+    f.end_clock = 0u64
+    f.input = NO_INPUT
+    f.sample_clock.clear()
+    f.sample_period.clear()
+    f.sample_pcm.clear()
+    f.watch.clear()
+    f.length.clear()
+    f.present.clear()
+    f.address.clear()
+    f.hops.clear()
+    f.path.clear()
+    f.pending_hops = 0u32
+    for t in 0..f.tables.len() {
+        f.tables[t].cpu.clear()
+        f.tables[t].clock.clear()
+        f.tables[t].numbers.clear()
+        f.tables[t].lengths.clear()
+        f.tables[t].data.clear()
+    }
+}
+
+/// The bytes the frame takes in a segment before compression, without its pictures.
+fn Frame.size(f: Frame) -> u64 {
+    let n: u64 = f.sample_clock.len() * 16u64 + f.watch.len() + f.present.len() * 6u64 + f.path.len() * 4u64
+    for t in 0..f.tables.len() {
+        n += f.tables[t].cpu.len() * 9u64 + f.tables[t].numbers.len() * 8u64 + f.tables[t].lengths.len() * 4u64 + f.tables[t].data.len()
+    }
+    n
+}
+
+/// One output sample of the mixer.
+pub fn Frame.sample(mut f: Frame, clock: u64, period: u32, left: u16, right: u16) {
+    f.sample_clock.push(clock)
+    f.sample_period.push(period)
+    f.sample_pcm.push(left.to_u32() | (right.to_u32() << 16u32))
+}
+
+/// A pointer read on the way to the next watch.
+pub fn Frame.hop(mut f: Frame, read_at: u32, pointer: u32) {
+    f.path.push(read_at)
+    f.path.push(pointer)
+    f.pending_hops += 1u32
+}
+
+fn Frame.end_watch(mut f: Frame, present: u8, address: u32, length: u32) {
+    f.present.push(present)
+    f.address.push(address)
+    f.length.push(length)
+    f.hops.push(f.pending_hops)
+    f.pending_hops = 0u32
+}
+
+/// The next declared watch: the bytes read at `address`.
+pub fn Frame.watch(mut f: Frame, address: u32, bytes: [u8]) {
+    f.watch.push_bytes(bytes)
+    f.end_watch(1u8, address, bytes.len().to_u32())
+}
+
+/// The next declared watch, which could not be reached.
+pub fn Frame.unreachable(mut f: Frame, length: u32) {
+    f.watch.resize_u8(f.watch.len() + length.to_u64(), 0u8)
+    f.end_watch(0u8, 0u32, length)
+}
+
+/// Starts a row of table `table` with its number columns. Its byte columns follow with
+/// `bytes`, one call each.
+pub fn Frame.row(mut f: Frame, table: u64, cpu: u32, clock: u64, numbers: [u64]) {
+    while f.tables.len() <= table { f.tables.push(RowBuf.new()) }
+    f.tables[table].cpu.push(cpu.to_u8())
+    f.tables[table].clock.push(clock)
+    for i in 0..numbers.len() { f.tables[table].numbers.push(numbers[i]) }
+}
+
+/// The next byte column of the last row of `table`.
+pub fn Frame.bytes(mut f: Frame, table: u64, data: [u8]) {
+    f.tables[table].lengths.push(data.len().to_u32())
+    f.tables[table].data.push_bytes(data)
+}

@@ -1,0 +1,32 @@
+/// Block compression.
+namespace capture;
+
+/// Appends `input` to `out` and returns the codec used: data that zstd does not shrink is
+/// stored raw.
+pub fn pack(mut scratch: std.compress.zstd.CompressScratch, input: [u8], mut out: Vec<u8>) -> u32 {
+    let start: u64 = out.len()
+    let _ = std.compress.zstd.compress_with_scratch_into(input, mut scratch, mut out)
+    if out.len() - start < input.len() { return CODEC_ZSTD }
+    out.truncate(start)
+    out.push_bytes(input)
+    CODEC_RAW
+}
+
+/// Replaces `out` with the `raw_len` bytes `data` holds, or returns false.
+pub fn unpack(codec: u32, data: [u8], raw_len: u64, mut out: Vec<u8>) -> bool {
+    out.clear()
+    if raw_len > MAX_BLOCK { return false }
+    if codec == CODEC_RAW {
+        if data.len() != raw_len { return false }
+        out.push_bytes(data)
+    } else if codec == CODEC_ZSTD {
+        try {
+            let _ = std.compress.zstd.decompress_into(data, raw_len, mut out)?
+        } catch {
+            _ => return false,
+        }
+    } else {
+        return false
+    }
+    out.len() == raw_len
+}

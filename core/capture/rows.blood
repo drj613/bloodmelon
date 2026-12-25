@@ -1,0 +1,185 @@
+/// The rows of one table over a range of positions, optionally only those where a
+/// condition on a column holds.
+namespace capture;
+
+pub struct ColumnCondition {
+    /// A number column of the table, or `cpu` or `clock`.
+    pub column: str,
+    pub condition: Condition,
+}
+
+pub struct RowQuery {
+    pub table: str,
+    pub from: u64,
+    pub to: Option<u64>,
+    /// Matching rows of the frame at `from` to leave out: where a cut answer stopped.
+    pub skip: u64,
+    pub condition: Option<ColumnCondition>,
+    /// Most rows in one answer.
+    pub limit: u64,
+}
+
+pub fn RowQuery.new(table: str) -> RowQuery {
+    RowQuery { table: table.clone(), from: 0u64, to: Option.None, skip: 0u64, condition: Option.None, limit: DEFAULT_LIMIT }
+}
+
+/// What a condition on rows reads. `at` counts the number columns.
+@derive(Copy)
+enum Source { Cpu, Clock, Number { at: u64 } }
+
+@derive(Copy)
+struct Match {
+    source: Source,
+    op: Op,
+    value: u64,
+}
+
+fn table_number(c: Capture, name: str) -> u64 fails { Error } {
+    let names: Vec<str> = []
+    for t in 0..c.index.tables.len() {
+        if c.index.tables[t].name == name { return t }
+        names.push(c.index.tables[t].name.clone())
+    }
+    if names.len() == 0u64 { fail invalid("there is no table $name: the capture has no tables") }
+    let listed: str = std.text.join(names, ", ")
+    fail invalid("there is no table $name: the capture has $listed")
+}
+
+fn resolve(t: Table, w: ColumnCondition) -> Match fails { Error } {
+    let value: u64 = w.condition.unsigned()?
+    let op: Op = w.condition.op
+    if w.column == "cpu" { return Match { source: Source.Cpu, op, value } }
+    if w.column == "clock" { return Match { source: Source.Clock, op, value } }
+    let number: u64 = 0u64
+    let names: Vec<str> = ["cpu".clone(), "clock".clone()]
+    for i in 0..t.columns.len() {
+        if t.columns[i].name == w.column {
+            if t.columns[i].bytes { fail invalid("--where: the column ${w.column} holds bytes; --where takes a number column") }
+            return Match { source: Source.Number { at: number }, op, value }
+        }
+        if !t.columns[i].bytes {
+            number += 1u64
+            names.push(t.columns[i].name.clone())
+        }
+    }
+    let listed: str = std.text.join(names, ", ")
+    fail invalid("--where: table ${t.name} has no column ${w.column}; its number columns are $listed")
+}
+
+fn Match.holds(m: Match, d: TableData, row: u64) -> bool {
+    let v: u64 = match m.source {
+        Source.Cpu => d.cpu[row].to_u64(),
+        Source.Clock => d.clock[row],
+        Source.Number { at } => d.numbers[row * d.numbers_per_row + at],
+    }
+    m.op.holds_unsigned(v, m.value)
+}
+
+/// The value an `eq` condition on the table's first column asks for, which the key block of
+/// a segment can rule out.
+fn wanted_key(t: Table, want: Option<Match>) -> Option<u64> {
+    if want is .Some(m) {
+        match m.source {
+            Source.Number { at } => if at == 0u64 && m.op == Op.Eq && !t.columns[0u64].bytes { return Option.Some(m.value) },
+            _ => {}
+        }
+    }
+    Option.None
+}
+
+/// True if the segment lists the values of the table's first column and `value` is not
+/// among them.
+fn lacks_key(seg: Segment, d: [u8], t: u64, value: u64, mut raw: Vec<u8>) -> bool fails { Error } {
+    seg.read(d, BLOCK_KEYS, t, mut raw)?
+    if raw.len() == 0u64 { return false }
+    if raw.len() < 4u64 { fail short(seg.entry.offset) }
+    let n: u64 = std.bytes.load_u32_le(raw, 0u64).to_u64()
+    if raw.len() != 4u64 + n * 8u64 { fail short(seg.entry.offset) }
+    for i in 0..n {
+        if std.bytes.load_u64_le(raw, 4u64 + i * 8u64) == value { return false }
+    }
+    true
+}
+
+fn put_table_row(mut out: Json, s: SegmentData, k: u64, t: Table, d: TableData, row: u64) {
+    out.begin_object()
+    out.field_uint("seq", s.first + k)
+    out.field_uint("frame", s.number[k])
+    out.field_uint("cpu", d.cpu[row].to_u64())
+    out.field_uint("clock", d.clock[row])
+    let number: u64 = row * d.numbers_per_row
+    let string: u64 = row * d.strings_per_row
+    let at: u64 = d.data_at[row]
+    for i in 0..t.columns.len() {
+        out.key(t.columns[i].name)
+        if t.columns[i].bytes {
+            let n: u64 = d.lengths[string].to_u64()
+            out.hex(d.data.view_of()[at..at + n])
+            at += n
+            string += 1u64
+        } else {
+            out.uint(d.numbers[number])
+            number += 1u64
+        }
+    }
+    out.end_object()
+}
+
+pub fn row_query(c: Capture, q: RowQuery, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    let t: u64 = table_number(c, q.table)?
+    let want: Option<Match> = match q.condition {
+        Option.Some(w) => Option.Some(resolve(c.index.tables[t], w)?),
+        Option.None => Option.None,
+    }
+    let key: Option<u64> = wanted_key(c.index.tables[t], want)
+    let (from, to) = frame_range(c, q.from, q.to)?
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_string("table", q.table)
+    out.key("rows")
+    out.begin_array()
+    let s: SegmentData = SegmentData.new()
+    let raw: Vec<u8> = []
+    let rows: u64 = 0u64
+    let next: str = ""
+    let seq: u64 = from
+    while seq < to && next == "" {
+        let i: u64 = c.segment_of(seq)
+        let seg: Segment = c.segment(i)?
+        let end: u64 = std.num.min(to, seg.entry.first + seg.entry.frames.to_u64())
+        if key is .Some(value) {
+            if lacks_key(seg, c.map.view_of(), t, value, mut raw)? {
+                c.release()
+                seq = end
+                continue
+            }
+        }
+        s.load(c, i, 0u32)?
+        s.load_table(c, seg, t, s.frames)?
+        while seq < end && next == "" {
+            let k: u64 = seq - s.first
+            // Matching rows of this frame so far.
+            let matched: u64 = 0u64
+            for row in s.tables[t].row_at[k]..s.tables[t].row_at[k + 1u64] {
+                if want is .Some(m) {
+                    if !m.holds(s.tables[t], row) { continue }
+                }
+                matched += 1u64
+                if seq == q.from && matched <= q.skip { continue }
+                if rows == q.limit {
+                    next = if matched == 1u64 { "--from $seq" } else { "--from $seq --skip ${matched - 1u64}" }
+                    break
+                }
+                put_table_row(mut out, s, k, c.index.tables[t], s.tables[t], row)
+                rows += 1u64
+                out.drain()?
+            }
+            seq += 1u64
+        }
+    }
+    out.end_array()
+    out.field_bool("cut", next != "")
+    if next != "" { out.field_string("next", next) }
+    out.end_object()
+    out.finish()?
+}

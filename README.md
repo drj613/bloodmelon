@@ -6,8 +6,9 @@ A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emul
 It does not run a game yet. The CPUs, the main loop, the I/O registers, video memory, the
 sound unit, the cartridge slots, the SPI bus with its firmware and touch screen, the clock chip,
 the 3D geometry engine and both renderers are written and match melonDS on recorded input. A
-console starts from a melonDS savestate or straight from a ROM. Next are the Wi-Fi unit and
-connecting the geometry engine and the renderers.
+console starts from a melonDS savestate or straight from a ROM. Runs can be
+recorded in a compact capture format and searched. Next are the Wi-Fi unit and connecting the
+geometry engine and the renderers.
 
 | Path | What it is |
 |---|---|

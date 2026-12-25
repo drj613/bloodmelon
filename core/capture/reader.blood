@@ -1,0 +1,321 @@
+/// Reading. A capture is read through a mapping of the whole file: opening touches the
+/// header and the end chunk, and a query decompresses only the blocks it asks for.
+namespace capture;
+
+pub struct Segment {
+    pub entry: SegmentEntry,
+    blocks: Vec<Block>,
+    /// Position just past the segment.
+    end: u64,
+}
+
+/// Parses the segment at `at`. Checks the directory and that every block is inside the
+/// file, not the blocks' contents.
+pub fn segment_at(d: [u8], at: u64) -> Segment fails { Error } {
+    if !magic_is(d, at, SEGMENT_MAGIC) || d.len() - at < 8u64 { fail damaged(at, "no segment starts here") }
+    let n: u64 = std.bytes.load_u32_le(d, at + 4u64).to_u64()
+    let dir_end: u64 = at + 8u64 + n
+    if !sealed(d, at, dir_end) { fail damaged(at, "the segment directory's checksum does not match") }
+    let c: Cur = Cur.at(at + 8u64)
+    let first: u64 = get_u64(d, mut c)
+    let frames: u32 = get_u32(d, mut c)
+    let flags: u32 = get_u32(d, mut c)
+    let count: u64 = get_count(d, mut c, 16u64)
+    if n != 20u64 + count * 16u64 || frames == 0u32 || frames > SEGMENT_FRAMES {
+        fail damaged(at, "the segment directory does not parse")
+    }
+    let pos: u64 = dir_end + 4u64
+    let blocks: Vec<Block> = []
+    for _ in 0..count {
+        let kind: u32 = get_u8(d, mut c)
+        let codec: u32 = get_u8(d, mut c)
+        let table: u32 = get_u16(d, mut c)
+        let raw_len: u64 = get_u32(d, mut c).to_u64()
+        let stored_len: u64 = get_u32(d, mut c).to_u64()
+        let crc: u32 = get_u32(d, mut c)
+        if stored_len > d.len() - pos { fail damaged(at, "the segment runs past the end of the file") }
+        blocks.push(Block { kind, codec, table, raw_len, stored_len, crc, at: pos })
+        pos += stored_len
+    }
+    Segment { entry: SegmentEntry { offset: at, first, frames, flags }, blocks: move blocks, end: pos }
+}
+
+fn Segment.find(s: Segment, kind: u32, table: u64) -> Option<u64> {
+    for i in 0..s.blocks.len() {
+        if s.blocks[i].kind == kind && s.blocks[i].table.to_u64() == table { return Option.Some(i) }
+    }
+    Option.None
+}
+
+fn block_matches(d: [u8], b: Block) -> bool {
+    std.hash.crc32(d[b.at..b.at + b.stored_len]) == b.crc
+}
+
+fn Segment.intact(s: Segment, d: [u8]) -> bool {
+    for i in 0..s.blocks.len() {
+        if !block_matches(d, s.blocks[i]) { return false }
+    }
+    true
+}
+
+/// Replaces `out` with the block `kind` of `table`, unpacked. A segment without that
+/// block leaves `out` empty.
+pub fn Segment.read(s: Segment, d: [u8], kind: u32, table: u64, mut out: Vec<u8>) fails { Error } {
+    out.clear()
+    if s.find(kind, table) is .Some(i) {
+        let at: u64 = s.blocks[i].at
+        if !block_matches(d, s.blocks[i]) { fail damaged(at, "a block's checksum does not match") }
+        if !unpack(s.blocks[i].codec, d[at..at + s.blocks[i].stored_len], s.blocks[i].raw_len, mut out) {
+            fail damaged(at, "a block does not unpack")
+        }
+    }
+}
+
+/// True if both segments store the same sound bytes for one block, or neither has it.
+pub fn same_block(a: Segment, da: [u8], ta: u64, b: Segment, db: [u8], tb: u64, kind: u32) -> bool {
+    match (a.find(kind, ta), b.find(kind, tb)) {
+        (Option.Some(i), Option.Some(j)) => a.blocks[i].codec == b.blocks[j].codec && a.blocks[i].raw_len == b.blocks[j].raw_len
+            && a.blocks[i].crc == b.blocks[j].crc && block_matches(da, a.blocks[i])
+            && std.slice.eq(da[a.blocks[i].at..a.blocks[i].at + a.blocks[i].stored_len], db[b.blocks[j].at..b.blocks[j].at + b.blocks[j].stored_len]),
+        (Option.None, Option.None) => true,
+        _ => false,
+    }
+}
+
+/// What opening a capture finds: its header and where its segments are.
+pub struct Index {
+    pub identity: Identity,
+    pub pictures: bool,
+    pub watches: Vec<Watch>,
+    pub tables: Vec<Table>,
+    pub script: Vec<Input>,
+    pub attachments: Vec<Stored>,
+    pub segments: Vec<SegmentEntry>,
+    /// Frames that can be read.
+    pub frames: u64,
+    /// False if the file has no valid end chunk, as after a crash or a cut. The segments
+    /// are then the whole ones at the front of the file.
+    pub complete: bool,
+    /// Why the run ended early, as the writer was told. Empty for a planned end.
+    pub error: str,
+    header_end: u64,
+}
+
+struct End {
+    frames: u64,
+    error: str,
+    segments: Vec<SegmentEntry>,
+    at: u64,
+}
+
+/// The end chunk, if the file ends in a whole one that describes consecutive frames.
+fn read_end(d: [u8], header_end: u64) -> Option<End> {
+    let len: u64 = d.len()
+    if len < header_end + 12u64 || !magic_is(d, len - 4u64, TRAILER_MAGIC) { return Option.None }
+    let at: u64 = std.bytes.load_u64_le(d, len - 12u64)
+    if at < header_end || at > len - 12u64 || !magic_is(d, at, END_MAGIC) || len - at < 8u64 { return Option.None }
+    let body_end: u64 = at + 8u64 + std.bytes.load_u32_le(d, at + 4u64).to_u64()
+    if body_end + 16u64 != len || !sealed(d, at, body_end) { return Option.None }
+    let c: Cur = Cur.at(at + 8u64)
+    let frames: u64 = get_u64(d, mut c)
+    let error: str = get_str(d, mut c)
+    let count: u64 = get_count(d, mut c, 24u64)
+    let segments: Vec<SegmentEntry> = []
+    let next: u64 = 0u64
+    for _ in 0..count {
+        let offset: u64 = get_u64(d, mut c)
+        let first: u64 = get_u64(d, mut c)
+        let n: u32 = get_u32(d, mut c)
+        let flags: u32 = get_u32(d, mut c)
+        if first != next { return Option.None }
+        next += n.to_u64()
+        segments.push(SegmentEntry { offset, first, frames: n, flags })
+    }
+    if c.bad || c.pos != body_end || next != frames { return Option.None }
+    Option.Some(End { frames, error: move error, segments: move segments, at })
+}
+
+/// The segment at `at`, if it is whole and continues from frame `first`.
+fn whole_segment(d: [u8], at: u64, first: u64) -> Option<Segment> {
+    if at >= d.len() { return Option.None }
+    match try segment_at(d, at) {
+        Result.Ok { value } => if value.entry.first == first && value.intact(d) { Option.Some(value) } else { Option.None },
+        Result.Err { error: _ } => Option.None,
+    }
+}
+
+fn read_index(map: std.ReadMap) -> Index fails { Error } {
+    let d: [u8] = map.view_of()
+    let h: Header = read_header(d)?
+    let header_end: u64 = h.end
+    let Header { identity, pictures, watches, tables, script, attachments, end: _ } = move h
+    let index: Index = Index {
+        identity: move identity, pictures, watches: move watches, tables: move tables, script: move script,
+        attachments: move attachments, segments: [], frames: 0u64, complete: false, error: "", header_end,
+    }
+    match read_end(d, header_end) {
+        Option.Some(end) => {
+            let End { frames, error, segments, at: _ } = move end
+            index.complete = true
+            index.frames = frames
+            index.error = move error
+            index.segments = move segments
+        }
+        Option.None => {
+            let at: u64 = header_end
+            loop {
+                match whole_segment(d, at, index.frames) {
+                    Option.Some(s) => {
+                        index.frames += s.entry.frames.to_u64()
+                        index.segments.push(s.entry)
+                        at = s.end
+                    }
+                    Option.None => break,
+                }
+                release(map)
+            }
+        }
+    }
+    index
+}
+
+/// Gives the mapped pages read so far back to the system, so that reading a long capture
+/// does not keep the whole file resident.
+fn release(map: std.ReadMap) {
+    try { map.advise(std.MmapAdvice.DontNeed)? } catch { _ => {} }
+}
+
+/// An open capture. `close` it when done.
+pub linear struct Capture {
+    map: std.ReadMap,
+    /// What the answers call this capture, normally its path.
+    pub name: str,
+    pub index: Index,
+}
+
+fn close_map(move map: std.ReadMap) {
+    let _ = try std.ReadMap.close(move map)
+}
+
+/// Opens the capture held by `map`, which is closed if it is not one.
+pub fn open(name: str, move map: std.ReadMap) -> Capture fails { Error } {
+    match try read_index(map) {
+        Result.Ok { value } => Capture { map: move map, name: name.clone(), index: move value },
+        Result.Err { error } => {
+            close_map(move map)
+            fail error
+        }
+    }
+}
+
+pub fn Capture.close(move c: Capture) {
+    let Capture { map, name: _, index: _ } = move c
+    close_map(move map)
+}
+
+pub fn Capture.release(c: Capture) {
+    release(c.map)
+}
+
+/// The number of the segment holding frame `seq`, which must be less than `index.frames`.
+pub fn Capture.segment_of(c: Capture, seq: u64) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = c.index.segments.len()
+    while hi - lo > 1u64 {
+        let mid: u64 = (lo + hi) / 2u64
+        if c.index.segments[mid].first <= seq { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The directory of segment `i`, which must agree with the index.
+pub fn Capture.segment(c: Capture, i: u64) -> Segment fails { Error } {
+    let want: SegmentEntry = c.index.segments[i]
+    let s: Segment = segment_at(c.map.view_of(), want.offset)?
+    if s.entry.first != want.first || s.entry.frames != want.frames || s.entry.flags != want.flags {
+        fail damaged(want.offset, "the segment is not the one the end chunk lists")
+    }
+    s
+}
+
+/// True if the file holds the attachment's stored bytes as they were written.
+fn attachment_whole(d: [u8], a: Stored) -> bool {
+    a.at <= d.len() && a.stored_len <= d.len() - a.at && std.hash.crc32(d[a.at..a.at + a.stored_len]) == a.crc
+}
+
+/// The bytes of the attachment `name`.
+pub fn Capture.attachment(c: Capture, name: str) -> Vec<u8> fails { Error } {
+    for i in 0..c.index.attachments.len() {
+        if c.index.attachments[i].name != name { continue }
+        let d: [u8] = c.map.view_of()
+        let a: Stored = c.index.attachments[i]
+        if !attachment_whole(d, a) { fail damaged(a.at, "the attachment $name is damaged or cut") }
+        let out: Vec<u8> = []
+        if !unpack(a.codec, d[a.at..a.at + a.stored_len], a.raw_len, mut out) {
+            fail damaged(a.at, "the attachment $name does not unpack")
+        }
+        return out
+    }
+    fail invalid("there is no attachment $name")
+}
+
+pub struct Report {
+    pub ok: bool,
+    /// Frames of the whole segments at the front of the file.
+    pub frames: u64,
+    /// True if the file ends in a valid end chunk.
+    pub complete: bool,
+    /// The first fault, or empty.
+    pub fault: str,
+}
+
+/// Checks every byte of a capture.
+pub fn verify(map: std.ReadMap) -> Report {
+    let d: [u8] = map.view_of()
+    let report: Report = Report { ok: false, frames: 0u64, complete: false, fault: "" }
+    let h: Header = match try read_header(d) {
+        Result.Ok { value } => value,
+        Result.Err { error } => {
+            report.fault = error.message()
+            return report
+        }
+    }
+    for i in 0..h.attachments.len() {
+        if !attachment_whole(d, h.attachments[i]) {
+            report.fault = "the attachment ${h.attachments[i].name} is damaged or cut"
+            break
+        }
+    }
+    let walked: Vec<SegmentEntry> = []
+    let at: u64 = h.end
+    loop {
+        match whole_segment(d, at, report.frames) {
+            Option.Some(s) => {
+                report.frames += s.entry.frames.to_u64()
+                walked.push(s.entry)
+                at = s.end
+                release(map)
+            }
+            Option.None => break,
+        }
+    }
+    let fault: str = match read_end(d, h.end) {
+        Option.Some(end) => {
+            report.complete = true
+            if end.at != at || !same_entries(end.segments, walked) { "damaged at byte $at: a segment is not as the end chunk lists it" }
+            else { "" }
+        }
+        Option.None => if at == d.len() { "no end chunk: the capture was not finished" } else { "damaged or cut at byte $at" },
+    }
+    if report.fault == "" { report.fault = fault }
+    report.ok = report.fault == ""
+    report
+}
+
+fn same_entries(a: [SegmentEntry], b: [SegmentEntry]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].offset != b[i].offset || a[i].first != b[i].first || a[i].frames != b[i].frames || a[i].flags != b[i].flags { return false }
+    }
+    true
+}

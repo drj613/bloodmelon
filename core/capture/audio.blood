@@ -1,0 +1,94 @@
+/// The audio of a range of positions as a WAV file, produced a segment at a time.
+namespace capture;
+
+/// The system clock in Hz, which sample periods count.
+const SYSTEM_CLOCK: u64 = 33513982u64
+const WAV_HEADER: u64 = 44u64
+
+pub struct Wav {
+    next: u64,
+    pub from: u64,
+    pub to: u64,
+    pub samples: u64,
+    /// Samples a second.
+    pub rate: u64,
+    period: u32,
+    started: bool,
+    data: SegmentData,
+}
+
+/// Fails if the range holds no samples or too many for a WAV file.
+pub fn wav_open(c: Capture, from: u64, to: Option<u64>) -> Wav fails { Error } {
+    let (first, end) = frame_range(c, from, to)?
+    let data: SegmentData = SegmentData.new()
+    let samples: u64 = 0u64
+    let first_period: Option<u32> = Option.None
+    let seq: u64 = first
+    while seq < end {
+        data.load(c, c.segment_of(seq), 0u32)?
+        let last: u64 = std.num.min(end, data.first + data.frames)
+        let n: u64 = data.sample_at[last - data.first] - data.sample_at[seq - data.first]
+        if n != 0u64 && first_period.is_none() {
+            data.load(c, c.segment_of(seq), WANT_AUDIO)?
+            first_period = Option.Some(data.sample_period[data.sample_at[seq - data.first]])
+        }
+        samples += n
+        seq = last
+    }
+    let Option.Some(period) = first_period else { fail invalid("positions $first to $end hold no audio samples") }
+    if period == 0u32 { fail damaged(c.index.segments[c.segment_of(first)].offset, "a sample has no period") }
+    if samples * 4u64 > std.u32.MAX.to_u64() - WAV_HEADER {
+        fail invalid("$samples samples do not fit in a WAV file; take a shorter range")
+    }
+    let rate: u64 = (SYSTEM_CLOCK + period.to_u64() / 2u64) / period.to_u64()
+    Wav { next: first, from: first, to: end, samples, rate, period, started: false, data: move data }
+}
+
+fn put_wav_header(mut out: Vec<u8>, samples: u64, rate: u64) {
+    let size: u32 = (samples * 4u64).to_u32()
+    out.push_bytes(std.bytes.of_str("RIFF"))
+    put_u32(mut out, size + 36u32)
+    out.push_bytes(std.bytes.of_str("WAVEfmt "))
+    put_u32(mut out, 16u32)
+    // PCM, two channels of 16 bits.
+    put_u16(mut out, 1u32)
+    put_u16(mut out, 2u32)
+    put_u32(mut out, rate.to_u32())
+    put_u32(mut out, (rate * 4u64).to_u32())
+    put_u16(mut out, 4u32)
+    put_u16(mut out, 16u32)
+    out.push_bytes(std.bytes.of_str("data"))
+    put_u32(mut out, size)
+}
+
+/// Replaces `out` with the next part of the file. False once the file is complete.
+pub fn Wav.chunk(mut w: Wav, c: Capture, mut out: Vec<u8>) -> bool fails { Error } {
+    out.clear()
+    if w.next >= w.to { return false }
+    if !w.started {
+        put_wav_header(mut out, w.samples, w.rate)
+        w.started = true
+    }
+    w.data.load(c, c.segment_of(w.next), WANT_AUDIO)?
+    let last: u64 = std.num.min(w.to, w.data.first + w.data.frames)
+    for k in w.data.sample_at[w.next - w.data.first]..w.data.sample_at[last - w.data.first] {
+        if w.data.sample_period[k] != w.period {
+            fail invalid("the sample rate changes between positions ${w.next} and $last; take the two parts apart")
+        }
+        put_u32(mut out, w.data.sample_pcm[k])
+    }
+    w.next = last
+    true
+}
+
+/// What the answer to a WAV request says.
+pub fn put_wav_answer(c: Capture, w: Wav, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_uint("from", w.from)
+    out.field_uint("to", w.to)
+    out.field_uint("samples", w.samples)
+    out.field_uint("rate", w.rate)
+    out.end_object()
+    out.finish()?
+}

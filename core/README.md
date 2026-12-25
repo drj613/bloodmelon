@@ -1,7 +1,8 @@
 # core
 
 The emulator core, in Blood. `nds/` is the console. `geometry/`, `render2d/` and `render3d/`
-are parts of the video hardware.
+are parts of the video hardware. `capture/` is the [file format for recorded
+runs](capture/README.md), with its writer, reader and queries.
 
 ## nds
 

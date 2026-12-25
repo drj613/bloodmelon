@@ -1,0 +1,300 @@
+/// A segment's blocks turned back into columns of whole values.
+namespace capture;
+
+pub const WANT_AUDIO: u32 = 1u32
+pub const WANT_WATCH: u32 = 2u32
+pub const WANT_TABLES: u32 = 4u32
+pub const WANT_HASH: u32 = 8u32
+pub const WANT_ALL: u32 = 15u32
+
+/// One table's rows of a segment.
+pub struct TableData {
+    /// First row of each frame, and one past the last row.
+    pub row_at: Vec<u64>,
+    pub cpu: Vec<u8>,
+    pub clock: Vec<u64>,
+    /// `numbers_per_row` values a row.
+    pub numbers: Vec<u64>,
+    /// `strings_per_row` lengths a row.
+    pub lengths: Vec<u32>,
+    pub numbers_per_row: u64,
+    pub strings_per_row: u64,
+    /// First byte in `data` of each row, and one past the last byte.
+    pub data_at: Vec<u64>,
+    pub data: Vec<u8>,
+}
+
+fn TableData.new(t: Table) -> TableData {
+    let numbers: u64 = 0u64
+    for c in 0..t.columns.len() {
+        if !t.columns[c].bytes { numbers += 1u64 }
+    }
+    TableData {
+        row_at: [], cpu: [], clock: [], numbers: [], lengths: [], data_at: [], data: [],
+        numbers_per_row: numbers, strings_per_row: t.columns.len() - numbers,
+    }
+}
+
+/// A decoded segment. The frame columns are always there; the rest as `load` was asked.
+pub struct SegmentData {
+    pub first: u64,
+    pub frames: u64,
+    pub number: Vec<u64>,
+    pub start_clock: Vec<u64>,
+    pub end_clock: Vec<u64>,
+    pub input: Vec<u32>,
+    /// First sample of each frame, and one past the last sample.
+    pub sample_at: Vec<u64>,
+    pub sample_clock: Vec<u64>,
+    pub sample_period: Vec<u32>,
+    pub sample_pcm: Vec<u32>,
+    /// The declared length of each watch.
+    watch_lengths: Vec<u32>,
+    /// Every watch's bytes, frame after frame.
+    pub watch: Vec<u8>,
+    /// One of each per watch per frame.
+    pub present: Vec<u8>,
+    pub address: Vec<u32>,
+    pub hops: Vec<u8>,
+    pub path: Vec<u32>,
+    /// First `path` value of each frame, and one past the last.
+    pub path_at: Vec<u64>,
+    pub tables: Vec<TableData>,
+    /// Two screen hashes per frame.
+    pub hashes: Vec<u64>,
+    raw: Vec<u8>,
+}
+
+pub fn SegmentData.new() -> SegmentData {
+    SegmentData {
+        first: 0u64, frames: 0u64,
+        number: [], start_clock: [], end_clock: [], input: [], sample_at: [],
+        sample_clock: [], sample_period: [], sample_pcm: [],
+        watch_lengths: [], watch: [], present: [], address: [], hops: [], path: [], path_at: [],
+        tables: [], hashes: [], raw: [],
+    }
+}
+
+/// True if `seq` is a frame of the loaded segment.
+pub fn SegmentData.holds(s: SegmentData, seq: u64) -> bool {
+    seq >= s.first && seq - s.first < s.frames
+}
+
+fn short(at: u64) -> Error { damaged(at, "a block is not the size its segment needs") }
+
+/// Loads segment `i` of `c`: the frame columns and those named by `want`.
+pub fn SegmentData.load(mut s: SegmentData, c: Capture, i: u64, want: u32) fails { Error } {
+    c.release()
+    let seg: Segment = c.segment(i)?
+    let d: [u8] = c.map.view_of()
+    let n: u64 = seg.entry.frames.to_u64()
+    s.first = seg.entry.first
+    s.frames = 0u64
+    s.load_frames(d, seg, n)?
+    if (want & WANT_AUDIO) != 0u32 { s.load_audio(d, seg, n)? }
+    if (want & WANT_WATCH) != 0u32 { s.load_watches(d, seg, n, c.index.watches)? }
+    if (want & WANT_TABLES) != 0u32 {
+        for t in 0..c.index.tables.len() { s.load_table(c, seg, t, n)? }
+    }
+    if (want & WANT_HASH) != 0u32 {
+        seg.read(d, BLOCK_HASH, 0u64, mut s.raw)?
+        if s.raw.len() != (if c.index.pictures { n * 16u64 } else { 0u64 }) { fail short(seg.entry.offset) }
+        s.hashes.clear()
+        for k in 0..s.raw.len() / 8u64 { s.hashes.push(std.bytes.load_u64_le(s.raw, k * 8u64)) }
+    }
+    s.frames = n
+}
+
+fn SegmentData.load_frames(mut s: SegmentData, d: [u8], seg: Segment, n: u64) fails { Error } {
+    seg.read(d, BLOCK_FRAMES, 0u64, mut s.raw)?
+    if s.raw.len() != n * FRAME_BYTES { fail short(seg.entry.offset) }
+    s.number.clear()
+    s.start_clock.clear()
+    s.end_clock.clear()
+    s.input.clear()
+    s.sample_at.clear()
+    let number: u64 = 0u64
+    let end: u64 = 0u64
+    let input: u32 = 0u32
+    let samples: u64 = 0u64
+    for k in 0..n {
+        number = number.wrapping_add(std.bytes.load_u64_le(s.raw, k * 8u64))
+        let start: u64 = end.wrapping_add(std.bytes.load_u64_le(s.raw, n * 8u64 + k * 8u64))
+        end = start.wrapping_add(std.bytes.load_u64_le(s.raw, n * 16u64 + k * 8u64))
+        input = input ^ std.bytes.load_u32_le(s.raw, n * 24u64 + k * 4u64)
+        s.number.push(number)
+        s.start_clock.push(start)
+        s.end_clock.push(end)
+        s.input.push(input)
+        s.sample_at.push(samples)
+        samples += std.bytes.load_u32_le(s.raw, n * 28u64 + k * 4u64).to_u64()
+    }
+    s.sample_at.push(samples)
+}
+
+fn SegmentData.load_audio(mut s: SegmentData, d: [u8], seg: Segment, n: u64) fails { Error } {
+    let samples: u64 = s.sample_at[n]
+    seg.read(d, BLOCK_AUDIO, 0u64, mut s.raw)?
+    if s.raw.len() / SAMPLE_BYTES != samples || s.raw.len() % SAMPLE_BYTES != 0u64 { fail short(seg.entry.offset) }
+    s.sample_clock.clear()
+    s.sample_period.clear()
+    s.sample_pcm.clear()
+    let clock: u64 = 0u64
+    let period: u32 = 0u32
+    let left: u32 = 0u32
+    let right: u32 = 0u32
+    for k in 0..samples {
+        clock = clock.wrapping_add(std.bytes.load_u64_le(s.raw, k * 8u64))
+        period = period ^ std.bytes.load_u32_le(s.raw, samples * 8u64 + k * 4u64)
+        left = left.wrapping_add(std.bytes.load_u16_le(s.raw, samples * 12u64 + k * 2u64).to_u32()) & 0xFFFFu32
+        right = right.wrapping_add(std.bytes.load_u16_le(s.raw, samples * 14u64 + k * 2u64).to_u32()) & 0xFFFFu32
+        s.sample_clock.push(clock)
+        s.sample_period.push(period)
+        s.sample_pcm.push(left | (right << 16u32))
+    }
+}
+
+/// Bytes of all watches together in one frame.
+pub fn watch_stride(watches: [Watch]) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..watches.len() { n += watches[i].length.to_u64() }
+    n
+}
+
+fn SegmentData.load_watches(mut s: SegmentData, d: [u8], seg: Segment, n: u64, watches: [Watch]) fails { Error } {
+    let nw: u64 = watches.len()
+    let stride: u64 = watch_stride(watches)
+    s.watch_lengths.clear()
+    for w in 0..nw { s.watch_lengths.push(watches[w].length) }
+    seg.read(d, BLOCK_WATCH, 0u64, mut s.watch)?
+    if s.watch.len() != n * stride { fail short(seg.entry.offset) }
+    for k in stride..n * stride { s.watch[k] = s.watch[k] ^ s.watch[k - stride] }
+    seg.read(d, BLOCK_WATCH_META, 0u64, mut s.raw)?
+    if s.raw.len() < n * nw * 6u64 { fail short(seg.entry.offset) }
+    s.present.clear()
+    s.address.clear()
+    s.hops.clear()
+    s.path.clear()
+    s.path_at.clear()
+    s.present.push_bytes(s.raw.view_of()[0u64..n * nw])
+    for k in 0..n * nw {
+        let v: u32 = std.bytes.load_u32_le(s.raw, n * nw + k * 4u64)
+        let before: u32 = if k >= nw { s.address[k - nw] } else { 0u32 }
+        s.address.push(v ^ before)
+    }
+    s.hops.push_bytes(s.raw.view_of()[n * nw * 5u64..n * nw * 6u64])
+    let prev: Vec<u32> = []
+    let pos: u64 = n * nw * 6u64
+    for k in 0..n {
+        s.path_at.push(s.path.len())
+        let values: u64 = 0u64
+        for w in 0..nw { values += s.hops[k * nw + w].to_u64() * 2u64 }
+        if (s.raw.len() - pos) / 4u64 < values { fail short(seg.entry.offset) }
+        while prev.len() < values { prev.push(0u32) }
+        for j in 0..values {
+            prev[j] = prev[j] ^ std.bytes.load_u32_le(s.raw, pos + j * 4u64)
+            s.path.push(prev[j])
+        }
+        pos += values * 4u64
+    }
+    s.path_at.push(s.path.len())
+    if pos != s.raw.len() { fail short(seg.entry.offset) }
+}
+
+/// Decodes table `t` of the loaded segment into `tables[t]`.
+pub fn SegmentData.load_table(mut s: SegmentData, c: Capture, seg: Segment, t: u64, n: u64) fails { Error } {
+    while s.tables.len() <= t {
+        let next: u64 = s.tables.len()
+        s.tables.push(TableData.new(c.index.tables[next]))
+    }
+    seg.read(c.map.view_of(), BLOCK_TABLE, t, mut s.raw)?
+    decode_table(s.raw, n, seg.entry.offset, mut s.tables[t])?
+}
+
+fn decode_table(raw: [u8], frames: u64, at: u64, mut t: TableData) fails { Error } {
+    t.row_at.clear()
+    t.cpu.clear()
+    t.clock.clear()
+    t.numbers.clear()
+    t.lengths.clear()
+    t.data_at.clear()
+    t.data.clear()
+    if raw.len() < 4u64 + frames * 4u64 { fail short(at) }
+    let rows: u64 = std.bytes.load_u32_le(raw, 0u64).to_u64()
+    let total: u64 = 0u64
+    for k in 0..frames {
+        t.row_at.push(total)
+        total += std.bytes.load_u32_le(raw, 4u64 + k * 4u64).to_u64()
+    }
+    t.row_at.push(total)
+    let pos: u64 = 4u64 + frames * 4u64
+    let nn: u64 = t.numbers_per_row
+    let ns: u64 = t.strings_per_row
+    if total != rows || (raw.len() - pos) / (9u64 + 8u64 * nn + 4u64 * ns) < rows { fail short(at) }
+    t.cpu.push_bytes(raw[pos..pos + rows])
+    pos += rows
+    let clock: u64 = 0u64
+    for k in 0..rows {
+        clock = clock.wrapping_add(std.bytes.load_u64_le(raw, pos + k * 8u64))
+        t.clock.push(clock)
+    }
+    pos += rows * 8u64
+    for _ in 0..rows * nn { t.numbers.push(0u64) }
+    for c in 0..nn {
+        let v: u64 = 0u64
+        for k in 0..rows {
+            v = v ^ std.bytes.load_u64_le(raw, pos + k * 8u64)
+            t.numbers[k * nn + c] = v
+        }
+        pos += rows * 8u64
+    }
+    for _ in 0..rows * ns { t.lengths.push(0u32) }
+    for c in 0..ns {
+        for k in 0..rows { t.lengths[k * ns + c] = std.bytes.load_u32_le(raw, pos + k * 4u64) }
+        pos += rows * 4u64
+    }
+    let bytes: u64 = 0u64
+    for k in 0..rows {
+        t.data_at.push(bytes)
+        for c in 0..ns { bytes += t.lengths[k * ns + c].to_u64() }
+    }
+    t.data_at.push(bytes)
+    if raw.len() - pos != bytes { fail short(at) }
+    t.data.push_bytes(raw[pos..raw.len()])
+}
+
+/// Replaces `f` with frame `k` of the segment, which was loaded with `WANT_ALL`.
+pub fn SegmentData.frame_into(s: SegmentData, k: u64, mut f: Frame) {
+    f.clear()
+    f.number = s.number[k]
+    f.start_clock = s.start_clock[k]
+    f.end_clock = s.end_clock[k]
+    f.input = unpack_input(s.input[k])
+    for j in s.sample_at[k]..s.sample_at[k + 1u64] {
+        f.sample_clock.push(s.sample_clock[j])
+        f.sample_period.push(s.sample_period[j])
+        f.sample_pcm.push(s.sample_pcm[j])
+    }
+    let nw: u64 = s.watch_lengths.len()
+    let stride: u64 = s.watch.len() / s.frames
+    for w in 0..nw { f.length.push(s.watch_lengths[w]) }
+    f.watch.push_bytes(s.watch.view_of()[k * stride..(k + 1u64) * stride])
+    f.present.push_bytes(s.present.view_of()[k * nw..(k + 1u64) * nw])
+    for w in 0..nw {
+        f.address.push(s.address[k * nw + w])
+        f.hops.push(s.hops[k * nw + w].to_u32())
+    }
+    for j in s.path_at[k]..s.path_at[k + 1u64] { f.path.push(s.path[j]) }
+    while f.tables.len() < s.tables.len() { f.tables.push(RowBuf.new()) }
+    for t in 0..s.tables.len() {
+        let nn: u64 = s.tables[t].numbers_per_row
+        let ns: u64 = s.tables[t].strings_per_row
+        let a: u64 = s.tables[t].row_at[k]
+        let b: u64 = s.tables[t].row_at[k + 1u64]
+        f.tables[t].cpu.push_bytes(s.tables[t].cpu.view_of()[a..b])
+        for j in a..b { f.tables[t].clock.push(s.tables[t].clock[j]) }
+        for j in a * nn..b * nn { f.tables[t].numbers.push(s.tables[t].numbers[j]) }
+        for j in a * ns..b * ns { f.tables[t].lengths.push(s.tables[t].lengths[j]) }
+        f.tables[t].data.push_bytes(s.tables[t].data.view_of()[s.tables[t].data_at[a]..s.tables[t].data_at[b]])
+    }
+}
