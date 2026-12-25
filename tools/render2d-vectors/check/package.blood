@@ -1,0 +1,5 @@
+Package {
+    name: "r2dcheck"
+    entry: "r2dcheck.main"
+    deps: [Dep { name: "render2d", source: .Path { path: "../render2d" } }]
+}

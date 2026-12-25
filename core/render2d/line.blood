@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU2D_Soft.cpp: DrawScanline, DrawScanline_BGOBJ;
+// GPU2D.cpp: CalculateWindowMask). Copyright 2016-2026 melonDS team.
+
+/// Composes one line of one engine from its layers.
+namespace render2d;
+
+/// The two topmost pixels of each column. Effects blend the first with the second.
+struct Stack {
+    top: [u32; 256],
+    below: [u32; 256],
+}
+
+/// Which layers and effects each column allows: bits 0-3 the backgrounds, 4 sprites,
+/// 5 colour effects. Window 0 beats window 1, which beats the OBJ window.
+fn window_mask(mut e: Engine, objects: SpriteLine, mut mask: [u32; 256]) {
+    if (e.disp_cnt & 0xE000) == 0 {
+        for i in 0u64..256 { mask[i] = 0xFF }
+        return
+    }
+    let outside: u32 = e.win_cnt[2].to_u32()
+    for i in 0u64..256 { mask[i] = outside }
+    if (e.disp_cnt & 0x8000) != 0 {
+        let inside: u32 = e.win_cnt[3].to_u32()
+        for i in 0u64..256 {
+            if objects.window[i] != 0 { mask[i] = inside }
+        }
+    }
+    if (e.disp_cnt & 0x4000) != 0 {
+        e.win1_active = window_range(e.win1_coords, e.win1_active, e.win_cnt[1], mut mask)
+    }
+    if (e.disp_cnt & 0x2000) != 0 {
+        e.win0_active = window_range(e.win0_coords, e.win0_active, e.win_cnt[0], mut mask)
+    }
+}
+
+/// One rectangular window. Its horizontal state carries over to the next line, so
+/// the window wraps around when x2 is left of x1.
+fn window_range(coords: [u8; 4], state: u8, inside: u8, mut mask: [u32; 256]) -> u8 {
+    let x1: u64 = coords[0].to_u64()
+    let x2: u64 = coords[1].to_u64()
+    let active: u8 = state
+    for i in 0u64..256 {
+        if i == x2 {
+            active = active & 0xFD
+        } else if i == x1 {
+            active = active | 2
+        }
+        if active == 3 { mask[i] = inside.to_u32() }
+    }
+    active
+}
+
+/// Repeats the first sprite pixel of each mosaic block over the block.
+fn sprite_mosaic(e: Engine, mut objects: SpriteLine) {
+    let size: u32 = e.obj_mosaic_size[0].to_u32()
+    if size == 0 { return }
+    let run: u32 = 0
+    let held: u32 = 0
+    for i in 0u64..256 {
+        let pixel: u32 = objects.pixels[i]
+        // a block ends early where either pixel is not mosaic, or a higher priority
+        // one begins
+        if run == 0 || (pixel & PIXEL_MOSAIC) == 0 || (held & PIXEL_MOSAIC) == 0
+            || (pixel & PIXEL_PRIORITY) < (held & PIXEL_PRIORITY) {
+            held = pixel
+        }
+        objects.pixels[i] = held
+        run = if run == size { 0 } else { run + 1 }
+    }
+}
+
+/// Repeats the first column of each block of `size + 1` screen columns over the
+/// block, moving the row to start at column 0.
+fn mosaic(mut row: [u32; 264], start: u32, size: u32) {
+    let first: u64 = start.to_u64() & 7
+    let held: u32 = 0
+    let next: u64 = 0
+    for i in 0u64..256 {
+        // the source column is never left of the one being written
+        if i == next {
+            held = row[i + first]
+            next = i + size.to_u64() + 1
+        }
+        row[i] = held
+    }
+}
+
+/// Puts a layer on top where it is opaque and the window allows `layer_bit`. The
+/// screen starts at column `start` of the row.
+fn push(row: [u32; 264], start: u32, mask: [u32; 256], layer_bit: u32, mut stack: Stack) {
+    let first: u64 = start.to_u64() & 7
+    let none: simd<u32, 8> = std.simd.u32x8.splat(0)
+    let wanted: simd<u32, 8> = std.simd.u32x8.splat(layer_bit)
+    for block in 0u64..32 {
+        let at: u64 = block * 8
+        let color: simd<u32, 8> = std.simd.u32x8.load_slice(row, at + first)
+        let allowed: simd<u32, 8> = std.simd.u32x8.load_slice(mask, at)
+        let shown: simd<bool, 8> = (color != none) & ((allowed & wanted) != none)
+        let top: simd<u32, 8> = std.simd.u32x8.load_slice(stack.top, at)
+        let below: simd<u32, 8> = std.simd.u32x8.load_slice(stack.below, at)
+        std.simd.u32x8.select(shown, top, below).store_slice(mut stack.below, at)
+        std.simd.u32x8.select(shown, color, top).store_slice(mut stack.top, at)
+    }
+}
+
+/// How a background is read in the current screen mode.
+@derive(Copy)
+enum Layer { Off, Text, Affine, Extended, Large, ThreeD }
+
+fn Layer.of(e: Engine, bg: u32) -> Layer {
+    let mode: u32 = e.disp_cnt & 7
+    if bg == 0 {
+        if e.num == 0 && (e.disp_cnt & 0x8) != 0 {
+            .ThreeD
+        } else if mode == 6 {
+            .Off
+        } else {
+            .Text
+        }
+    } else if bg == 1 {
+        if mode == 6 { .Off } else { .Text }
+    } else if bg == 2 {
+        if mode == 6 {
+            .Large
+        } else if mode == 7 {
+            .Off
+        } else if mode == 5 {
+            .Extended
+        } else if mode == 2 || mode == 4 {
+            .Affine
+        } else {
+            .Text
+        }
+    } else if mode >= 6 {
+        .Off
+    } else if mode >= 3 {
+        .Extended
+    } else if mode >= 1 {
+        .Affine
+    } else {
+        .Text
+    }
+}
+
+/// The 3D engine's line as a layer: its pixels with any alpha, marked as 3D.
+fn row_3d(line_3d: [u32; 256], mut row: [u32; 264]) {
+    let none: simd<u32, 8> = std.simd.u32x8.splat(0)
+    let alpha: simd<u32, 8> = std.simd.u32x8.splat(0xFF00_0000)
+    let mark: simd<u32, 8> = std.simd.u32x8.splat(0x4000_0000)
+    for block in 0u64..32 {
+        let at: u64 = block * 8
+        let color: simd<u32, 8> = std.simd.u32x8.load_slice(line_3d, at)
+        std.simd.u32x8.select((color & alpha) != none, color | mark, none).store_slice(mut row, at)
+    }
+}
+
+fn background<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, line: u32,
+                       line_3d: [u32; 256], mask: [u32; 256], mut row: [u32; 264],
+                       mut stack: Stack) {
+    let start: u32 = 0
+    match Layer.of(e, bg) {
+        .Off => { return },
+        .Text => { start = text_row(e, vram, palette, bg, line, mut row) },
+        .Affine => { affine_row(e, vram, palette, bg, mut row) },
+        .Extended => { start = extended_row(e, vram, palette, bg, mut row) },
+        .Large => { large_row(e, vram, palette, mut row) },
+        .ThreeD => {
+            // the 3D layer has no mosaic
+            row_3d(line_3d, mut row)
+            push(row, 0, mask, 1, mut stack)
+            return
+        },
+    }
+    if (e.bg_cnt[(bg & 3).to_u64()] & 0x40) != 0 && e.bg_mosaic_size[0] != 0 {
+        mosaic(mut row, start, e.bg_mosaic_size[0].to_u32())
+        start = 0
+    }
+    push(row, start, mask, 1u32 << bg, mut stack)
+}
+
+/// The sprites of one priority.
+fn sprite_layer<V: Vram>(e: Engine, objects: SpriteLine, vram: V, palette: [u8; 2048],
+                         priority: u32, mask: [u32; 256], mut stack: Stack) {
+    let tested: simd<u32, 8> = std.simd.u32x8.splat(PIXEL_PRIORITY | PIXEL_OPAQUE)
+    let wanted: simd<u32, 8> = std.simd.u32x8.splat((priority << 16) | PIXEL_OPAQUE)
+    let palette_base: u32 = e.num * 0x400 + 0x200
+    for block in 0u64..32 {
+        let pixels: simd<u32, 8> = std.simd.u32x8.load_slice(objects.pixels, block * 8)
+        // one bit for each column of this priority
+        let hits: u32 = ((pixels & tested) == wanted).bitmask()
+        while hits != 0 {
+            let i: u64 = block * 8 + (hits.trailing_zeros().to_u64() & 7)
+            hits = hits & hits.wrapping_sub(1)
+            if (mask[i] & 0x10) == 0 { continue }
+            let pixel: u32 = objects.pixels[i]
+            let color: u32 = if (pixel & PIXEL_DIRECT_COLOR) != 0 {
+                pixel & 0x7FFF
+            } else if (pixel & PIXEL_STANDARD_PALETTE) != 0 {
+                palette_color(palette, palette_base + (pixel & 0xFF) * 2)
+            } else {
+                V.obj_ext_color(vram, pixel & 0xFFF)
+            }
+            stack.below[i] = stack.top[i]
+            stack.top[i] = color18(color) | (pixel & 0xFF00_0000)
+        }
+    }
+}
+
+/// The colour effect of one column, from BLDCNT and the two topmost pixels.
+@overflow(wrap)
+@inline
+fn effect(e: Engine, top: u32, below: u32, window: u32) -> u32 {
+    let control: u32 = e.blend_cnt.to_u32()
+    let flags: u32 = top >> 24
+    let under: u32 = below >> 24
+    // the second target bit of the pixel underneath: sprites and 3D have their own
+    let target: u32 = if (under & 0x80) != 0 {
+        0x1000
+    } else if (under & 0x40) != 0 {
+        0x100
+    } else {
+        under << 8
+    }
+    if (flags & 0x80) != 0 && (control & target) != 0 {
+        // a semi-transparent or bitmap sprite; a bitmap sprite carries its own alpha
+        if (flags & 0x40) != 0 {
+            let eva: u32 = flags & 0x1F
+            return blend16(top, below, eva, 16 - eva)
+        }
+        return blend16(top, below, e.eva.to_u32(), e.evb.to_u32())
+    }
+    if (flags & 0x40) != 0 && (control & target) != 0 {
+        return blend32(top, below)
+    }
+    let source: u32 = if (flags & 0x80) != 0 {
+        0x10
+    } else if (flags & 0x40) != 0 {
+        0x01
+    } else {
+        flags
+    }
+    if (control & source) == 0 || (window & 0x20) == 0 { return top }
+    let kind: u32 = (control >> 6) & 3
+    if kind == 1 {
+        if (control & target) != 0 {
+            blend16(top, below, e.eva.to_u32(), e.evb.to_u32())
+        } else {
+            top
+        }
+    } else if kind == 2 {
+        brighten(top, e.evy.to_u32(), 8)
+    } else if kind == 3 {
+        darken(top, e.evy.to_u32(), 7)
+    } else {
+        top
+    }
+}
+
+fn composite(e: Engine, stack: Stack, mask: [u32; 256], mut out: [u32; 256]) {
+    let none: simd<u32, 8> = std.simd.u32x8.splat(0)
+    // the flags an effect can start from: sprite blending, 3D, and BLDCNT's first targets
+    let first_targets: simd<u32, 8> = std.simd.u32x8.splat(
+        (0xC0 | (e.blend_cnt.to_u32() & 0x3F)) << 24)
+    for block in 0u64..32 {
+        let at: u64 = block * 8
+        let top: simd<u32, 8> = std.simd.u32x8.load_slice(stack.top, at)
+        if ((top & first_targets) != none).any() {
+            for i in at..at + 8 {
+                out[i & 0xFF] = effect(e, stack.top[i & 0xFF], stack.below[i & 0xFF],
+                    mask[i & 0xFF])
+            }
+        } else {
+            top.store_slice(mut out, at)
+        }
+    }
+}
+
+/// One line of one engine, as 18-bit colour words whose top byte holds layer flags.
+/// `objects` is what `draw_sprites` made for this line; `line_3d` is the 3D engine's
+/// line, which engine B does not read. Advances the windows and sprite mosaic.
+pub fn draw_line<V: Vram>(mut e: Engine, mut objects: SpriteLine, vram: V,
+                          palette: [u8; 2048], vcount: u32, line_3d: [u32; 256],
+                          mut out: [u32; 256]) {
+    if !e.enabled {
+        let blank: u32 = if e.num == 0 { 0xFF00_0000 } else { 0xFF3F_3F3F }
+        for i in 0u64..256 { out[i] = blank }
+        return
+    }
+    if e.forced_blank != 0 {
+        for i in 0u64..256 { out[i] = 0xFF3F_3F3F }
+        return
+    }
+
+    let backdrop: u32 = color18(palette_color(palette, bg_palette(e))) | 0x2000_0000
+    let stack: Stack = Stack { top: [backdrop; 256], below: [0u32; 256] }
+    let mask: [u32; 256] = [0u32; 256]
+    window_mask(mut e, objects, mut mask)
+    sprite_mosaic(e, mut objects)
+    let sprites: bool = (e.layer_enable & 0x10) != 0 && objects.count != 0
+
+    let row: [u32; 264] = [0u32; 264]
+    for step in 0u32..4 {
+        let priority: u32 = 3 - step
+        for n in 0u32..4 {
+            let bg: u32 = 3 - n
+            if (e.layer_enable & (1u8 << bg.to_u8())) != 0
+                && (e.bg_cnt[(bg & 3).to_u64()].to_u32() & 3) == priority {
+                background(e, vram, palette, bg, vcount, line_3d, mask, mut row, mut stack)
+            }
+        }
+        if sprites {
+            sprite_layer(e, objects, vram, palette, priority, mask, mut stack)
+        }
+    }
+
+    composite(e, stack, mask, mut out)
+}

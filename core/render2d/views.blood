@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU.h, GPU2D.cpp). Copyright 2016-2026 melonDS team.
+
+/// What one engine reads of VRAM: the flat copies the console keeps of the banks
+/// mapped to it (melonDS `VRAMFlat_*`). The renderer only borrows them.
+namespace render2d;
+
+pub struct VramA {
+    pub bg: [u8; 524288] = [0u8; 524288],
+    pub obj: [u8; 262144] = [0u8; 262144],
+    pub bg_ext_pal: [u8; 32768] = [0u8; 32768],
+    pub obj_ext_pal: [u8; 8192] = [0u8; 8192],
+}
+
+pub struct VramB {
+    pub bg: [u8; 131072] = [0u8; 131072],
+    pub obj: [u8; 131072] = [0u8; 131072],
+    pub bg_ext_pal: [u8; 32768] = [0u8; 32768],
+    pub obj_ext_pal: [u8; 8192] = [0u8; 8192],
+}
+
+/// Loads from one engine's VRAM. Addresses wrap at the size of the area, and
+/// wider loads are aligned to their size.
+pub trait Vram {
+    fn bg8(v: Self, address: u32) -> u32;
+    fn bg16(v: Self, address: u32) -> u32;
+    fn bg32(v: Self, address: u32) -> u32;
+    fn bg64(v: Self, address: u32) -> u64;
+    fn obj8(v: Self, address: u32) -> u32;
+    fn obj16(v: Self, address: u32) -> u32;
+    /// Colour `index` of the BG extended palettes, 4 slots of 16 x 256.
+    fn bg_ext_color(v: Self, index: u32) -> u32;
+    /// Colour `index` of the OBJ extended palette, 16 x 256.
+    fn obj_ext_color(v: Self, index: u32) -> u32;
+}
+
+impl Vram for VramA {
+    @inline
+    fn bg8(v: VramA, address: u32) -> u32 { v.bg[address.to_u64() & 0x7_FFFF].to_u32() }
+    @inline
+    fn bg16(v: VramA, address: u32) -> u32 { std.bytes.load_u16_le(v.bg, address.to_u64() & 0x7_FFFE).to_u32() }
+    @inline
+    fn bg32(v: VramA, address: u32) -> u32 { std.bytes.load_u32_le(v.bg, address.to_u64() & 0x7_FFFC) }
+    @inline
+    fn bg64(v: VramA, address: u32) -> u64 { std.bytes.load_u64_le(v.bg, address.to_u64() & 0x7_FFF8) }
+    @inline
+    fn obj8(v: VramA, address: u32) -> u32 { v.obj[address.to_u64() & 0x3_FFFF].to_u32() }
+    @inline
+    fn obj16(v: VramA, address: u32) -> u32 { std.bytes.load_u16_le(v.obj, address.to_u64() & 0x3_FFFE).to_u32() }
+    @inline
+    fn bg_ext_color(v: VramA, index: u32) -> u32 {
+        std.bytes.load_u16_le(v.bg_ext_pal, (index.to_u64() << 1) & 0x7FFE).to_u32()
+    }
+    @inline
+    fn obj_ext_color(v: VramA, index: u32) -> u32 {
+        std.bytes.load_u16_le(v.obj_ext_pal, (index.to_u64() << 1) & 0x1FFE).to_u32()
+    }
+}
+
+impl Vram for VramB {
+    @inline
+    fn bg8(v: VramB, address: u32) -> u32 { v.bg[address.to_u64() & 0x1_FFFF].to_u32() }
+    @inline
+    fn bg16(v: VramB, address: u32) -> u32 { std.bytes.load_u16_le(v.bg, address.to_u64() & 0x1_FFFE).to_u32() }
+    @inline
+    fn bg32(v: VramB, address: u32) -> u32 { std.bytes.load_u32_le(v.bg, address.to_u64() & 0x1_FFFC) }
+    @inline
+    fn bg64(v: VramB, address: u32) -> u64 { std.bytes.load_u64_le(v.bg, address.to_u64() & 0x1_FFF8) }
+    @inline
+    fn obj8(v: VramB, address: u32) -> u32 { v.obj[address.to_u64() & 0x1_FFFF].to_u32() }
+    @inline
+    fn obj16(v: VramB, address: u32) -> u32 { std.bytes.load_u16_le(v.obj, address.to_u64() & 0x1_FFFE).to_u32() }
+    @inline
+    fn bg_ext_color(v: VramB, index: u32) -> u32 {
+        std.bytes.load_u16_le(v.bg_ext_pal, (index.to_u64() << 1) & 0x7FFE).to_u32()
+    }
+    @inline
+    fn obj_ext_color(v: VramB, index: u32) -> u32 {
+        std.bytes.load_u16_le(v.obj_ext_pal, (index.to_u64() << 1) & 0x1FFE).to_u32()
+    }
+}
+
+/// One line of sprites, rendered a scanline ahead of the line that shows it.
+/// Not part of a savestate. It persists while the engine is off.
+pub struct SpriteLine {
+    /// melonDS `OBJLine`: a colour or palette index and the pixel's flags.
+    pub pixels: [u32; 256] = [0u32; 256],
+    /// Nonzero where the OBJ window covers the line.
+    pub window: [u8; 256] = [0u8; 256],
+    /// Sprites drawn into this line.
+    pub count: u32 = 0,
+}

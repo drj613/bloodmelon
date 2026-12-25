@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// One engine's registers as a vector file stores them: the fields in melonDS
+/// declaration order, each as its raw bytes.
+namespace r2dcheck;
+
+const STATE_SIZE: u64 = 150
+
+struct Cursor {
+    bytes: [u8; 150],
+    at: u64 = 0,
+}
+
+/// Reading a state and writing one visit the same fields.
+trait Codec {
+    fn byte(mut c: Self, mut value: u8);
+    fn half(mut c: Self, mut value: u16);
+    fn word(mut c: Self, mut value: u32);
+}
+
+struct Load { cursor: Cursor }
+struct Store { cursor: Cursor }
+
+impl Codec for Load {
+    @overflow(wrap)
+    fn byte(mut c: Load, mut value: u8) {
+        value = c.cursor.bytes[c.cursor.at]
+        c.cursor.at += 1
+    }
+    @overflow(wrap)
+    fn half(mut c: Load, mut value: u16) {
+        value = std.bytes.load_u16_le(c.cursor.bytes, c.cursor.at)
+        c.cursor.at += 2
+    }
+    @overflow(wrap)
+    fn word(mut c: Load, mut value: u32) {
+        value = std.bytes.load_u32_le(c.cursor.bytes, c.cursor.at)
+        c.cursor.at += 4
+    }
+}
+
+impl Codec for Store {
+    @overflow(wrap)
+    fn byte(mut c: Store, mut value: u8) {
+        c.cursor.bytes[c.cursor.at] = value
+        c.cursor.at += 1
+    }
+    @overflow(wrap)
+    fn half(mut c: Store, mut value: u16) {
+        byte2(mut c.cursor.bytes, c.cursor.at, value)
+        c.cursor.at += 2
+    }
+    @overflow(wrap)
+    fn word(mut c: Store, mut value: u32) {
+        byte2(mut c.cursor.bytes, c.cursor.at, value.to_u16())
+        byte2(mut c.cursor.bytes, c.cursor.at + 2, (value >> 16).to_u16())
+        c.cursor.at += 4
+    }
+}
+
+@overflow(wrap)
+fn byte2(mut bytes: [u8; 150], at: u64, value: u16) {
+    bytes[at] = value.to_u8()
+    bytes[at + 1] = (value >> 8).to_u8()
+}
+
+fn flag<C: Codec>(mut c: C, mut value: bool) {
+    let raw: u8 = if value { 1 } else { 0 }
+    C.byte(mut c, mut raw)
+    value = raw != 0
+}
+
+fn signed16<C: Codec>(mut c: C, mut value: i16) {
+    let raw: u16 = value.to_u16()
+    C.half(mut c, mut raw)
+    value = raw.to_i16()
+}
+
+fn signed32<C: Codec>(mut c: C, mut value: i32) {
+    let raw: u32 = value.to_u32()
+    C.word(mut c, mut raw)
+    value = raw.to_i32()
+}
+
+fn each_field<C: Codec>(mut c: C, mut e: render2d.Engine) {
+    C.word(mut c, mut e.num)
+    flag(mut c, mut e.enabled)
+    C.word(mut c, mut e.disp_cnt)
+    for i in 0u64..3 { C.word(mut c, mut e.disp_cnt_latch[i]) }
+    C.byte(mut c, mut e.layer_enable)
+    C.byte(mut c, mut e.obj_enable)
+    C.byte(mut c, mut e.forced_blank)
+    for i in 0u64..4 { C.half(mut c, mut e.bg_cnt[i]) }
+    for i in 0u64..4 { C.half(mut c, mut e.bg_xpos[i]) }
+    for i in 0u64..4 { C.half(mut c, mut e.bg_ypos[i]) }
+    for i in 0u64..2 { signed32(mut c, mut e.bg_xref[i]) }
+    for i in 0u64..2 { signed32(mut c, mut e.bg_yref[i]) }
+    for i in 0u64..2 { signed32(mut c, mut e.bg_xref_internal[i]) }
+    for i in 0u64..2 { signed32(mut c, mut e.bg_yref_internal[i]) }
+    for i in 0u64..2 { signed32(mut c, mut e.bg_xref_reload[i]) }
+    for i in 0u64..2 { signed32(mut c, mut e.bg_yref_reload[i]) }
+    for i in 0u64..2 { signed16(mut c, mut e.bg_rot_a[i]) }
+    for i in 0u64..2 { signed16(mut c, mut e.bg_rot_b[i]) }
+    for i in 0u64..2 { signed16(mut c, mut e.bg_rot_c[i]) }
+    for i in 0u64..2 { signed16(mut c, mut e.bg_rot_d[i]) }
+    for i in 0u64..4 { C.byte(mut c, mut e.win0_coords[i]) }
+    for i in 0u64..4 { C.byte(mut c, mut e.win1_coords[i]) }
+    for i in 0u64..4 { C.byte(mut c, mut e.win_cnt[i]) }
+    C.byte(mut c, mut e.win0_active)
+    C.byte(mut c, mut e.win1_active)
+    for i in 0u64..2 { C.byte(mut c, mut e.bg_mosaic_size[i]) }
+    for i in 0u64..2 { C.byte(mut c, mut e.obj_mosaic_size[i]) }
+    C.byte(mut c, mut e.bg_mosaic_y)
+    C.byte(mut c, mut e.bg_mosaic_ymax)
+    C.byte(mut c, mut e.obj_mosaic_y)
+    flag(mut c, mut e.bg_mosaic_latch)
+    flag(mut c, mut e.obj_mosaic_latch)
+    C.word(mut c, mut e.bg_mosaic_line)
+    C.word(mut c, mut e.obj_mosaic_line)
+    C.half(mut c, mut e.blend_cnt)
+    C.half(mut c, mut e.blend_alpha)
+    C.byte(mut c, mut e.eva)
+    C.byte(mut c, mut e.evb)
+    C.byte(mut c, mut e.evy)
+}
+
+/// The engine stored at `at` in `file`.
+fn load_state(file: Vec<u8>, at: u64) -> render2d.Engine {
+    let load: Load = Load { cursor: Cursor { bytes: [0u8; 150] } }
+    for i in 0u64..STATE_SIZE { load.cursor.bytes[i] = file[at + i] }
+    let e: render2d.Engine = render2d.Engine.new(0)
+    each_field(mut load, mut e)
+    e
+}
+
+/// The first byte of the stored state that differs from `e`.
+fn state_differs(mut e: render2d.Engine, file: Vec<u8>, at: u64) -> Option<(u64, u8)> {
+    let store: Store = Store { cursor: Cursor { bytes: [0u8; 150] } }
+    each_field(mut store, mut e)
+    for i in 0u64..STATE_SIZE {
+        if store.cursor.bytes[i] != file[at + i] { return .Some((i, store.cursor.bytes[i])) }
+    }
+    .None
+}

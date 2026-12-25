@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU2D.cpp). Copyright 2016-2026 melonDS team.
+
+/// The engine's registers as the bus sees them, at offsets 0x000 to 0x06F of
+/// either engine's IO block.
+///
+/// Engine A's BG0HOFS also scrolls the 3D layer. The console forwards that write to
+/// the 3D engine itself, whether this engine is enabled or not.
+namespace render2d;
+
+const ENGINE_B_DISPCNT: u32 = 0xC0B1_FFF7     // bits that exist on engine B
+
+fn Engine.set_disp_cnt(mut e: Engine, value: u32) {
+    e.disp_cnt = if e.num != 0 { value & ENGINE_B_DISPCNT } else { value }
+}
+
+/// Write-only and unmapped registers read 0.
+pub fn read8(e: Engine, address: u32) -> u8 {
+    let offset: u32 = address & 0xFFF
+    let shift: u32 = (offset & 1) * 8
+    let value: u32 = if offset < 4 {
+        e.disp_cnt >> (offset * 8)
+    } else if offset >= 0x08 && offset < 0x10 {
+        e.bg_cnt[((offset - 0x08) >> 1).to_u64()].to_u32() >> shift
+    } else if offset >= 0x48 && offset < 0x4C {
+        e.win_cnt[(offset - 0x48).to_u64()].to_u32()
+    } else if offset == 0x50 || offset == 0x51 {
+        e.blend_cnt.to_u32() >> shift
+    } else if offset == 0x52 || offset == 0x53 {
+        e.blend_alpha.to_u32() >> shift
+    } else {
+        0
+    }
+    value.to_u8()
+}
+
+pub fn read16(e: Engine, address: u32) -> u16 {
+    let offset: u32 = address & 0xFFF
+    if (offset & 1) != 0 { return 0 }
+    if offset == 0x00 || offset == 0x02 || (offset >= 0x08 && offset < 0x10) || offset == 0x48
+        || offset == 0x4A || offset == 0x50 || offset == 0x52 {
+        read8(e, offset).to_u16() | (read8(e, offset + 1).to_u16() << 8)
+    } else {
+        0
+    }
+}
+
+pub fn read32(e: Engine, address: u32) -> u32 {
+    if (address & 0xFFF) == 0 { return e.disp_cnt }
+    read16(e, address).to_u32() | (read16(e, address.wrapping_add(2)).to_u32() << 16)
+}
+
+pub fn write8(mut e: Engine, address: u32, value: u8) {
+    let offset: u32 = address & 0xFFF
+    if offset < 4 {
+        let shift: u32 = offset * 8
+        e.set_disp_cnt((e.disp_cnt & ~(0xFFu32 << shift)) | (value.to_u32() << shift))
+    } else if e.enabled {
+        e.write_byte(offset, value)
+    }
+}
+
+pub fn write16(mut e: Engine, address: u32, value: u16) {
+    let offset: u32 = address & 0xFFF
+    if offset == 0x00 {
+        e.set_disp_cnt((e.disp_cnt & 0xFFFF_0000) | value.to_u32())
+        return
+    }
+    if offset == 0x02 {
+        e.set_disp_cnt((e.disp_cnt & 0xFFFF) | (value.to_u32() << 16))
+        return
+    }
+    if !e.enabled || (offset & 1) != 0 { return }
+
+    if offset >= 0x20 && offset < 0x40 {
+        e.write_affine(offset, value)
+    } else if offset == 0x50 {
+        e.blend_cnt = value & 0x3FFF
+    } else if offset == 0x54 {
+        e.write_byte(offset, value.to_u8())
+    } else if (offset >= 0x08 && offset < 0x20) || (offset >= 0x40 && offset <= 0x4C)
+        || offset == 0x52 {
+        e.write_byte(offset, value.to_u8())
+        e.write_byte(offset + 1, (value >> 8).to_u8())
+    }
+}
+
+pub fn write32(mut e: Engine, address: u32, value: u32) {
+    let offset: u32 = address & 0xFFF
+    if offset == 0x00 {
+        e.set_disp_cnt(value)
+        return
+    }
+    // The reference points take 28 bits, sign extended. A disabled engine drops
+    // them like any other halfword.
+    if e.enabled && (offset == 0x28 || offset == 0x2C || offset == 0x38 || offset == 0x3C) {
+        let extended: u32 = if (value & 0x0800_0000) != 0 { value | 0xF000_0000 } else { value }
+        let i: u64 = ((offset >> 4) & 1).to_u64()
+        if (offset & 4) == 0 {
+            e.bg_xref[i] = extended.to_i32()
+            e.bg_xref_reload[i] = e.bg_xref[i]
+        } else {
+            e.bg_yref[i] = extended.to_i32()
+            e.bg_yref_reload[i] = e.bg_yref[i]
+        }
+        return
+    }
+    write16(mut e, address, value.to_u16())
+    write16(mut e, address.wrapping_add(2), (value >> 16).to_u16())
+}
+
+fn with_byte(old: u16, offset: u32, value: u8) -> u16 {
+    if (offset & 1) == 0 {
+        (old & 0xFF00) | value.to_u16()
+    } else {
+        (old & 0x00FF) | (value.to_u16() << 8)
+    }
+}
+
+fn blend_factor(value: u8) -> u8 {
+    let factor: u8 = value & 0x1F
+    if factor > 16 { 16 } else { factor }
+}
+
+/// The registers from BG0CNT up that take single bytes. The engine is enabled.
+fn Engine.write_byte(mut e: Engine, offset: u32, value: u8) {
+    if offset >= 0x08 && offset < 0x10 {
+        let bg: u64 = ((offset - 0x08) >> 1).to_u64()
+        e.bg_cnt[bg] = with_byte(e.bg_cnt[bg], offset, value)
+    } else if offset >= 0x10 && offset < 0x20 {
+        let bg: u64 = ((offset - 0x10) >> 2).to_u64()
+        if (offset & 2) == 0 {
+            e.bg_xpos[bg] = with_byte(e.bg_xpos[bg], offset, value)
+        } else {
+            e.bg_ypos[bg] = with_byte(e.bg_ypos[bg], offset, value)
+        }
+    } else if offset >= 0x40 && offset < 0x48 {
+        // the low byte of a pair is the end of the range, the high byte its start
+        let i: u64 = (((offset & 4) >> 1) | ((offset & 1) ^ 1)).to_u64()
+        if (offset & 2) == 0 { e.win0_coords[i] = value } else { e.win1_coords[i] = value }
+    } else if offset >= 0x48 && offset < 0x4C {
+        e.win_cnt[(offset - 0x48).to_u64()] = value
+    } else if offset == 0x4C {
+        e.bg_mosaic_size[0] = value & 0xF
+        e.bg_mosaic_size[1] = value >> 4
+    } else if offset == 0x4D {
+        e.obj_mosaic_size[0] = value & 0xF
+        e.obj_mosaic_size[1] = value >> 4
+    } else if offset == 0x50 || offset == 0x51 {
+        // byte writes keep the two top bits, halfword writes clear them
+        let kept: u16 = if offset == 0x50 { e.blend_cnt & 0x3F00 } else { e.blend_cnt & 0x00FF }
+        e.blend_cnt = kept | (value.to_u16() << ((offset & 1) * 8).to_u16())
+    } else if offset == 0x52 {
+        e.blend_alpha = (e.blend_alpha & 0x1F00) | (value & 0x1F).to_u16()
+        e.eva = blend_factor(value)
+    } else if offset == 0x53 {
+        e.blend_alpha = (e.blend_alpha & 0x001F) | ((value & 0x1F).to_u16() << 8)
+        e.evb = blend_factor(value)
+    } else if offset == 0x54 {
+        e.evy = blend_factor(value)
+    }
+}
+
+/// 0x20-0x3F: the matrix and reference point of BG2 and BG3.
+fn Engine.write_affine(mut e: Engine, offset: u32, value: u16) {
+    let i: u64 = ((offset >> 4) & 1).to_u64()
+    let register: u32 = offset & 0xF
+    if register == 0x0 {
+        e.bg_rot_a[i] = value.to_i16()
+    } else if register == 0x2 {
+        e.bg_rot_b[i] = value.to_i16()
+    } else if register == 0x4 {
+        e.bg_rot_c[i] = value.to_i16()
+    } else if register == 0x6 {
+        e.bg_rot_d[i] = value.to_i16()
+    } else if register < 0xC {
+        e.bg_xref[i] = with_half(e.bg_xref[i], register, value)
+        e.bg_xref_reload[i] = e.bg_xref[i]
+    } else {
+        e.bg_yref[i] = with_half(e.bg_yref[i], register, value)
+        e.bg_yref_reload[i] = e.bg_yref[i]
+    }
+}
+
+/// One half of a reference point. Bit 11 of the high half is extended upwards.
+fn with_half(old: i32, offset: u32, value: u16) -> i32 {
+    let half: u32 = value.to_u32()
+    let merged: u32 = if (offset & 2) == 0 {
+        (old.to_u32() & 0xFFFF_0000) | half
+    } else {
+        let high: u32 = if (half & 0x0800) != 0 { half | 0xF000 } else { half }
+        (old.to_u32() & 0xFFFF) | (high << 16)
+    }
+    merged.to_i32()
+}

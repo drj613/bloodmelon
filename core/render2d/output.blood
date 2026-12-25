@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU_Soft.cpp: DrawScanline, DrawScanlineA, DrawScanlineB,
+// DoCapture, ApplyMasterBrightness, ExpandColor). Copyright 2016-2026 melonDS team.
+
+/// From the two engine lines to the two screens, and display capture into VRAM.
+namespace render2d;
+
+/// The registers of the output stage.
+@derive(Copy)
+pub struct OutputControl {
+    pub master_brightness_a: u16,
+    pub master_brightness_b: u16,
+    /// DISPCAPCNT.
+    pub capture_cnt: u32,
+    /// A capture runs in this frame.
+    pub capture_enable: bool,
+    /// POWCNT1 bit 0.
+    pub screens_enabled: bool,
+    /// The banks A to D that are mapped to LCDC, one bit each.
+    pub lcdc_map: u32,
+}
+
+fn master_brightness(register: u16, mut line: [u32; 256]) {
+    let mode: u16 = register >> 14
+    let value: u32 = (register & 0x1F).to_u32()
+    let factor: u32 = if value > 16 { 16 } else { value }
+    if mode == 1 {
+        for i in 0u64..256 { line[i] = brighten(line[i], factor, 0) }
+    } else if mode == 2 {
+        for i in 0u64..256 { line[i] = darken(line[i], factor, 0xF) }
+    }
+}
+
+/// 18-bit colour to the framebuffer's 32-bit BGRA.
+fn expand(mut line: [u32; 256]) {
+    for i in 0u64..256 {
+        let color: u32 = line[i]
+        let wide: u32 = (((color & 0x3F) << 18) | ((color & 0x3F00) << 2))
+            | ((color >> 14) & 0xFC)
+        line[i] = wide | ((wide & 0x00C0_C0C0) >> 6) | 0xFF00_0000
+    }
+}
+
+/// The 15-bit colour of halfword `index` of LCDC bank `bank`.
+@inline
+fn lcdc16(lcdc: [u8; 524288], bank: u32, index: u32) -> u16 {
+    std.bytes.load_u16_le(lcdc, ((bank.to_u64() << 17) + (index.to_u64() << 1)) & 0x7_FFFE)
+}
+
+fn screen_a(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
+            fifo: [u16; 256], lcdc: [u8; 524288], mut out: [u32; 256]) {
+    let mode: u32 = (disp_cnt >> 16) & 3
+    if mode == 0 {
+        // screen off; master brightness does not apply
+        for i in 0u64..256 { out[i] = 0x3F_3F3F }
+        return
+    }
+    if mode == 1 {
+        for i in 0u64..256 { out[i] = line[i] }
+    } else if mode == 2 {
+        let bank: u32 = (disp_cnt >> 18) & 3
+        if (control.lcdc_map & (1u32 << bank)) != 0 {
+            for i in 0u64..256 {
+                let color: u16 = lcdc16(lcdc, bank, vcount * 256 + i.to_u32())
+                out[i] = color18(color.to_u32() & 0x7FFF)
+            }
+        } else {
+            for i in 0u64..256 { out[i] = 0 }
+        }
+    } else {
+        for i in 0u64..256 { out[i] = color18(fifo[i].to_u32() & 0x7FFF) }
+    }
+    master_brightness(control.master_brightness_a, mut out)
+}
+
+fn screen_b(disp_cnt: u32, control: OutputControl, line: [u32; 256], mut out: [u32; 256]) {
+    if ((disp_cnt >> 16) & 1) == 0 {
+        for i in 0u64..256 { out[i] = 0xFF3F_3F3F }
+        return
+    }
+    for i in 0u64..256 { out[i] = line[i] }
+    master_brightness(control.master_brightness_b, mut out)
+}
+
+/// Writes one line of display capture. Returns the 512-byte block of VRAM it marks
+/// written, counted over banks A to D.
+///
+/// The block comes from the address before it wraps within the bank, so it can lie
+/// past the bank that was written.
+fn capture(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
+           line_3d: [u32; 256], fifo: [u16; 256], mut lcdc: [u8; 524288]) -> Option<u32> {
+    let cnt: u32 = control.capture_cnt
+    let size: u32 = (cnt >> 20) & 3
+    let width: u32 = if size == 0 { 128 } else { 256 }
+    let height: u32 = if size == 0 { 128 } else { 64 * size }
+    if vcount >= height { return .None }
+    let bank: u32 = (cnt >> 16) & 3
+    if (control.lcdc_map & (1u32 << bank)) == 0 { return .None }
+    let address: u32 = (((cnt >> 18) & 3) << 14) + vcount * width
+    let destination: u64 = (bank.to_u64() << 17) + ((address & 0xFFFF).to_u64() << 1)
+
+    // Source B, all zeros where there is none. It can be read before the destination is
+    // written: the `width` pixels used of it are the destination's own or none of them.
+    let b_line: [u16; 256] = [0u16; 256]
+    if (cnt & 0x0200_0000) != 0 {
+        for i in 0u64..256 { b_line[i] = fifo[i] }
+    } else {
+        let source: u32 = (disp_cnt >> 18) & 3
+        if (control.lcdc_map & (1u32 << source)) != 0 {
+            let skip: u32 = if ((disp_cnt >> 16) & 3) != 2 { ((cnt >> 26) & 3) << 14 } else { 0 }
+            let start: u32 = (vcount * 256 + skip) & 0xFFFF
+            for i in 0u64..256 { b_line[i] = lcdc16(lcdc, source, start + i.to_u32()) }
+        }
+    }
+
+    let from_3d: bool = (cnt & 0x0100_0000) != 0
+    let mode: u32 = (cnt >> 29) & 3
+    let raw_eva: u32 = cnt & 0x1F
+    let raw_evb: u32 = (cnt >> 8) & 0x1F
+    let eva: u32 = if raw_eva > 16 { 16 } else { raw_eva }
+    let evb: u32 = if raw_evb > 16 { 16 } else { raw_evb }
+
+    for i in 0u64..width.to_u64() {
+        let at: u64 = i & 0xFF
+        let value: u32 = if from_3d { line_3d[at] } else { line[at] }
+        let ra: u32 = (value >> 1) & 0x1F
+        let ga: u32 = (value >> 9) & 0x1F
+        let ba: u32 = (value >> 17) & 0x1F
+        let aa: u32 = if (value >> 24) != 0 { 1 } else { 0 }
+        let b: u32 = b_line[at].to_u32()
+        let color: u32 = if mode == 0 {
+            ra | (ga << 5) | (ba << 10) | (aa << 15)
+        } else if mode == 1 {
+            b
+        } else {
+            let ab: u32 = b >> 15
+            let weight_a: u32 = aa * eva
+            let weight_b: u32 = ab * evb
+            let r: u32 = (ra * weight_a + (b & 0x1F) * weight_b + 8) >> 4
+            let g: u32 = (ga * weight_a + ((b >> 5) & 0x1F) * weight_b + 8) >> 4
+            let blue: u32 = (ba * weight_a + ((b >> 10) & 0x1F) * weight_b + 8) >> 4
+            let alpha: u32 = (if eva > 0 { aa } else { 0 }) | (if evb > 0 { ab } else { 0 })
+            (if r > 0x1F { 0x1F } else { r }) | ((if g > 0x1F { 0x1F } else { g }) << 5)
+                | ((if blue > 0x1F { 0x1F } else { blue }) << 10) | (alpha << 15)
+        }
+        std.bytes.store_u16_le_slice(mut lcdc, (destination + i * 2) & 0x7_FFFE, color.to_u16())
+    }
+    .Some(bank * 256 + (address >> 8))
+}
+
+/// One scanline of both screens. `line_a` and `line_b` are what `draw_line` made;
+/// `lcdc` holds VRAM banks A to D. Capture runs after the screens are read and
+/// returns the block it wrote, as `capture` describes. Which screen is on top is
+/// the caller's business.
+///
+/// A `vcount` of 192 or more, which software can force during the visible lines,
+/// gives white screens and no capture.
+pub fn output_line(a: Engine, b: Engine, control: OutputControl, vcount: u32,
+                   line_a: [u32; 256], line_b: [u32; 256], line_3d: [u32; 256],
+                   fifo: [u16; 256], mut lcdc: [u8; 524288], mut out_a: [u32; 256],
+                   mut out_b: [u32; 256]) -> Option<u32> {
+    let written: Option<u32> = .None
+    if vcount < 192 {
+        screen_a(a.disp_cnt, control, vcount, line_a, fifo, lcdc, mut out_a)
+        screen_b(b.disp_cnt, control, line_b, mut out_b)
+        if control.capture_enable {
+            written = capture(a.disp_cnt, control, vcount, line_a, line_3d, fifo, mut lcdc)
+        }
+    } else {
+        for i in 0u64..256 {
+            out_a[i] = 0x3F_3F3F
+            out_b[i] = 0x3F_3F3F
+        }
+    }
+    if control.screens_enabled {
+        expand(mut out_a)
+        expand(mut out_b)
+    } else {
+        for i in 0u64..256 {
+            out_a[i] = 0xFF00_0000
+            out_b[i] = 0xFF00_0000
+        }
+    }
+    written
+}

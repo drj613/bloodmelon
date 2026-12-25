@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU2D_Soft.cpp: DrawSprites, DrawSpritePixel,
+// DrawSprite_Rotscale, DrawSprite_Normal). Copyright 2016-2026 melonDS team.
+
+/// The sprites of one line. There is no limit on sprites or sprite pixels per line.
+namespace render2d;
+
+// Flags of a sprite pixel. The low 16 bits are the colour or its palette index, and
+// the top byte is the flag byte the pixel has when it reaches the compositor.
+const PIXEL_STANDARD_PALETTE: u32 = 0x1000     // else the extended palette
+const PIXEL_DIRECT_COLOR: u32 = 0x8000         // the colour's own opacity bit
+const PIXEL_PRIORITY: u32 = 0x3_0000
+const PIXEL_OPAQUE: u32 = 0x4_0000
+const PIXEL_SPRITE: u32 = 0x8_0000
+const PIXEL_MOSAIC: u32 = 0x10_0000
+
+// by shape (ATTR0 bits 14-15) and size (ATTR1 bits 14-15) as shape | size << 2
+const SPRITE_WIDTH: [u8; 16] = [8, 16, 8, 8, 16, 32, 8, 8, 32, 32, 16, 8, 64, 64, 32, 8]
+const SPRITE_HEIGHT: [u8; 16] = [8, 8, 16, 8, 16, 8, 32, 8, 32, 16, 32, 8, 64, 32, 64, 8]
+
+@inline
+fn oam16(oam: [u8; 2048], offset: u32) -> u32 {
+    std.bytes.load_u16_le(oam, offset.to_u64() & 0x7FE).to_u32()
+}
+
+/// Puts one sprite pixel on the line. The first sprite of the lowest priority number
+/// wins; a transparent pixel still marks what has no opaque pixel yet.
+@inline
+fn put(mut objects: SpriteLine, x: u64, window: bool, opaque: bool, color: u32, attr: u32) {
+    let at: u64 = x & 0xFF
+    if window {
+        if opaque { objects.window[at] = 1 }
+        return
+    }
+    let old: u32 = objects.pixels[at]
+    if opaque {
+        if (old & PIXEL_OPAQUE) == 0 || (attr & PIXEL_PRIORITY) < (old & PIXEL_PRIORITY) {
+            objects.pixels[at] = color | attr
+        }
+    } else if (old & PIXEL_OPAQUE) == 0 {
+        objects.pixels[at] = (old & ~(PIXEL_MOSAIC | PIXEL_PRIORITY))
+            | (attr & (PIXEL_SPRITE | PIXEL_MOSAIC | PIXEL_PRIORITY))
+    }
+}
+
+/// What one OAM entry says, past the tests of whether it is on the line.
+@derive(Copy)
+struct Sprite {
+    attr0: u32,
+    attr1: u32,
+    attr2: u32,
+    window: bool,
+    width: u32,
+    height: u32,
+    /// -256 to 255.
+    x: i32,
+    /// The line within the sprite's bounds.
+    y: u32,
+}
+
+/// The columns of a sprite that are on screen: the first one, how many, and the
+/// screen column of the first.
+@inline
+fn clip(x: i32, width: u32) -> (u32, u32, u32) {
+    if x >= 0 {
+        let left: u32 = x.to_u32()
+        let count: u32 = if left + width > 256 { 256 - left } else { width }
+        (0, count, left)
+    } else {
+        let skipped: u32 = (0 - x).to_u32()
+        (skipped, width - skipped, 0)
+    }
+}
+
+/// The attributes common to all pixels of the sprite, or `None` for an invisible
+/// bitmap sprite.
+fn pixel_attributes(e: Engine, s: Sprite) -> Option<u32> {
+    let priority: u32 = (s.attr2 & 0x0C00) << 6
+    let attr: u32 = priority | PIXEL_SPRITE | PIXEL_OPAQUE
+    let mosaic: u32 = if (s.attr0 & 0x1000) != 0 && !s.window { PIXEL_MOSAIC } else { 0 }
+    let mode: u32 = if s.window { 0 } else { (s.attr0 >> 10) & 3 }
+    if mode == 3 {
+        let alpha: u32 = s.attr2 >> 12
+        if alpha == 0 { return .None }
+        return .Some(attr | mosaic | 0xC000_0000 | ((alpha + 1) << 24))
+    }
+    let flags: u32 = if mode == 1 { 0x8000_0000 } else { 0x1000_0000 }
+    let palette: u32 = if s.window {
+        0
+    } else if (s.attr0 & 0x2000) == 0 {
+        PIXEL_STANDARD_PALETTE | ((s.attr2 & 0xF000) >> 8)
+    } else if (e.disp_cnt & 0x8000_0000) == 0 {
+        PIXEL_STANDARD_PALETTE
+    } else {
+        (s.attr2 & 0xF000) >> 4
+    }
+    .Some(attr | mosaic | flags | palette)
+}
+
+/// A sprite of 15-bit colours. Returns the address of its first row and the bytes
+/// per row, or `None` in the reserved mapping, which draws nothing.
+fn bitmap_layout(e: Engine, s: Sprite) -> Option<(u32, u32)> {
+    let tile: u32 = s.attr2 & 0x3FF
+    if (e.disp_cnt & 0x40) != 0 {
+        if (e.disp_cnt & 0x20) != 0 { return .None }
+        .Some((tile << (7 + ((e.disp_cnt >> 22) & 1)), s.width * 2))
+    } else if (e.disp_cnt & 0x20) != 0 {
+        .Some((((tile & 0x1F) << 4) + ((tile & 0x3E0) << 7), 256 * 2))
+    } else {
+        .Some((((tile & 0xF) << 4) + ((tile & 0x3F0) << 7), 128 * 2))
+    }
+}
+
+/// A sprite of tiles. Returns the address of its first tile and the bytes per row
+/// of tiles.
+fn tile_layout(e: Engine, s: Sprite) -> (u32, u32) {
+    let tile: u32 = s.attr2 & 0x3FF
+    if (e.disp_cnt & 0x10) != 0 {
+        let colors_8bpp: u32 = (s.attr0 >> 13) & 1
+        (tile << ((e.disp_cnt >> 20) & 3) << 5, ((s.width >> 3) << colors_8bpp) << 5)
+    } else {
+        (tile << 5, 0x20 << 5)
+    }
+}
+
+fn draw_flat<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, s: Sprite) {
+    let attr: u32 = match pixel_attributes(e, s) {
+        .Some(attr) => attr,
+        .None => { return },
+    }
+    let y: u32 = if (s.attr1 & 0x2000) != 0 { s.height - 1 - s.y } else { s.y }
+    let (first, count, left) = clip(s.x, s.width)
+    // flipping counts the columns down from the right edge
+    let flipped: bool = (s.attr1 & 0x1000) != 0
+
+    if !s.window && ((s.attr0 >> 10) & 3) == 3 {
+        let (base, stride) = match bitmap_layout(e, s) {
+            .Some(layout) => layout,
+            .None => { return },
+        }
+        let row: u32 = base.wrapping_add(y.wrapping_mul(stride))
+        for k in 0u32..count {
+            let column: u32 = if flipped { s.width - 1 - (first + k) } else { first + k }
+            let color: u32 = V.obj16(vram, row.wrapping_add(column * 2))
+            put(mut objects, (left + k).to_u64(), false, (color & PIXEL_DIRECT_COLOR) != 0, color,
+                attr)
+        }
+        return
+    }
+
+    let (base, stride) = tile_layout(e, s)
+    let row: u32 = base.wrapping_add((y >> 3).wrapping_mul(stride))
+    if (s.attr0 & 0x2000) != 0 {
+        let line_start: u32 = row.wrapping_add((y & 7) << 3)
+        for k in 0u32..count {
+            let column: u32 = if flipped { s.width - 1 - (first + k) } else { first + k }
+            let index: u32 = V.obj8(vram, line_start.wrapping_add(((column & ~7u32) << 3)
+                + (column & 7)))
+            put(mut objects, (left + k).to_u64(), s.window, index != 0, index, attr)
+        }
+    } else {
+        let line_start: u32 = row.wrapping_add((y & 7) << 2)
+        for k in 0u32..count {
+            let column: u32 = if flipped { s.width - 1 - (first + k) } else { first + k }
+            let pair: u32 = V.obj8(vram, line_start.wrapping_add(((column & ~7u32) << 2)
+                + ((column & 7) >> 1)))
+            let index: u32 = if (column & 1) != 0 { pair >> 4 } else { pair & 0xF }
+            put(mut objects, (left + k).to_u64(), s.window, index != 0, index, attr)
+        }
+    }
+}
+
+/// A rotated or scaled sprite, in bounds that are twice its size if ATTR0 bit 9 is
+/// set.
+fn draw_rotated<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 2048],
+                         s: Sprite, bound_width: u32, bound_height: u32) {
+    let attr: u32 = match pixel_attributes(e, s) {
+        .Some(attr) => attr,
+        .None => { return },
+    }
+    // the matrix is spread over the fourth halfword of four entries
+    let group: u32 = e.num * 0x400 + ((s.attr1 >> 9) & 0x1F) * 32 + 6
+    let a: u32 = oam16(oam, group).to_u16().to_i16().to_i32().to_u32()
+    let b: u32 = oam16(oam, group + 8).to_u16().to_i16().to_i32().to_u32()
+    let c: u32 = oam16(oam, group + 16).to_u16().to_i16().to_i32().to_u32()
+    let d: u32 = oam16(oam, group + 24).to_u16().to_i16().to_i32().to_u32()
+
+    let (first, count, left) = clip(s.x, bound_width)
+    let dx: u32 = first.wrapping_sub(bound_width >> 1)
+    let dy: u32 = s.y.wrapping_sub(bound_height >> 1)
+    let u: u32 = dx.wrapping_mul(a).wrapping_add(dy.wrapping_mul(b)).wrapping_add(s.width << 7)
+    let v: u32 = dx.wrapping_mul(c).wrapping_add(dy.wrapping_mul(d)).wrapping_add(s.height << 7)
+    let u_end: u32 = s.width << 8
+    let v_end: u32 = s.height << 8
+
+    if !s.window && ((s.attr0 >> 10) & 3) == 3 {
+        let (base, stride) = match bitmap_layout(e, s) {
+            .Some(layout) => layout,
+            .None => { return },
+        }
+        for k in 0u32..count {
+            if u < u_end && v < v_end {
+                let color: u32 = V.obj16(vram, base.wrapping_add((v >> 8).wrapping_mul(stride))
+                    .wrapping_add((u >> 8) << 1))
+                put(mut objects, (left + k).to_u64(), false, (color & PIXEL_DIRECT_COLOR) != 0,
+                    color, attr)
+            }
+            u = u.wrapping_add(a)
+            v = v.wrapping_add(c)
+        }
+        return
+    }
+
+    let (base, stride) = tile_layout(e, s)
+    let colors_8bpp: bool = (s.attr0 & 0x2000) != 0
+    for k in 0u32..count {
+        if u < u_end && v < v_end {
+            let row: u32 = base.wrapping_add((v >> 11).wrapping_mul(stride))
+            let index: u32 = if colors_8bpp {
+                V.obj8(vram, row.wrapping_add(((v & 0x700) >> 5) + (u >> 11) * 64
+                    + ((u & 0x700) >> 8)))
+            } else {
+                let pair: u32 = V.obj8(vram, row.wrapping_add(((v & 0x700) >> 6) + (u >> 11) * 32
+                    + ((u & 0x700) >> 9)))
+                if (u & 0x100) != 0 { pair >> 4 } else { pair & 0xF }
+            }
+            put(mut objects, (left + k).to_u64(), s.window, index != 0, index, attr)
+        }
+        u = u.wrapping_add(a)
+        v = v.wrapping_add(c)
+    }
+}
+
+/// Renders the sprites that `line` will show, one scanline before it is drawn. A
+/// disabled engine leaves the last line's sprites in place.
+pub fn draw_sprites<V: Vram>(e: Engine, mut objects: SpriteLine, vram: V, oam: [u8; 2048],
+                             line: u32) {
+    if !e.enabled { return }
+    objects.pixels = [0u32; 256]
+    objects.window = [0u8; 256]
+    objects.count = 0
+    if e.obj_enable == 0 { return }
+
+    let table: u32 = e.num * 0x400
+    for i in 0u32..128 {
+        let attr0: u32 = oam16(oam, table + i * 8)
+        // bit 9 alone hides a sprite that is not rotated
+        let kind: u32 = (attr0 >> 8) & 3
+        if kind == 2 { continue }
+        let attr1: u32 = oam16(oam, table + i * 8 + 2)
+        let shape: u64 = ((attr0 >> 14) | ((attr1 & 0xC000) >> 12)).to_u64() & 0xF
+        let width: u32 = SPRITE_WIDTH[shape].to_u32()
+        let height: u32 = SPRITE_HEIGHT[shape].to_u32()
+        let bound_width: u32 = if kind == 3 { width * 2 } else { width }
+        let bound_height: u32 = if kind == 3 { height * 2 } else { height }
+
+        let offset: u32 = line.wrapping_sub(attr0) & 0xFF
+        if offset >= bound_height { continue }
+        let x: i32 = (attr1 << 23).to_i32() >> 23
+        if x <= 0 - bound_width.to_i32() { continue }
+
+        let window: bool = ((attr0 >> 10) & 3) == 2
+        let y: u32 = if (attr0 & 0x1000) != 0 && !window {
+            let held: u32 = e.obj_mosaic_line.wrapping_sub(attr0) & 0xFF
+            if held >= bound_height { 0 } else { held }
+        } else {
+            offset
+        }
+        let sprite: Sprite = Sprite {
+            attr0: attr0,
+            attr1: attr1,
+            attr2: oam16(oam, table + i * 8 + 4),
+            window: window,
+            width: width,
+            height: height,
+            x: x,
+            y: y,
+        }
+        if (kind & 1) != 0 {
+            draw_rotated(e, mut objects, vram, oam, sprite, bound_width, bound_height)
+        } else {
+            draw_flat(e, mut objects, vram, sprite)
+        }
+        objects.count += 1
+    }
+}

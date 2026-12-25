@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `r2dcheck FILE...` compares core/render2d with every record of vector files.
+/// `r2dcheck --bench N FILE...` counts instructions and cycles a frame, over N rounds.
+namespace r2dcheck;
+
+/// What the renderer borrows. The large parts are one-element vectors, which keeps
+/// them off the stack.
+struct Console {
+    vram_a: Vec<render2d.VramA>,
+    vram_b: Vec<render2d.VramB>,
+    lcdc: Vec<Banks>,
+    palette: [u8; 2048] = [0u8; 2048],
+    oam: [u8; 2048] = [0u8; 2048],
+    line_3d: [u8; 1024] = [0u8; 1024],
+    fifo: [u8; 512] = [0u8; 512],
+}
+
+struct Banks { bytes: [u8; 524288] = [0u8; 524288] }
+
+fn Console.new() -> Console {
+    Console {
+        vram_a: [render2d.VramA {}],
+        vram_b: [render2d.VramB {}],
+        lcdc: [Banks {}],
+    }
+}
+
+/// Differences found so far. Only the first few are printed.
+struct Report {
+    path: str,
+    scene: Vec<u8> = Vec.new(),
+    record: u64 = 0,
+    failures: u64 = 0,
+    printed: u32 = 0,
+}
+
+fn Report.differs(mut r: Report, what: str, at: u64, ours: u32, reference: u32)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    r.failures += 1
+    if r.printed < 8 {
+        r.printed += 1
+        let scene: str = std.text.from_utf8_lossy(r.scene.view_of())
+        std.sys.Stdio.write_out(
+            "${r.path} scene $scene record ${r.record}: $what at $at is $ours, reference $reference\n")?
+    }
+}
+
+fn u16_at(file: Vec<u8>, at: u64) -> u32 {
+    std.bytes.load_u16_le(file, at).to_u32()
+}
+
+fn u32_at(file: Vec<u8>, at: u64) -> u32 {
+    std.bytes.load_u32_le(file, at)
+}
+
+fn words(file: Vec<u8>, at: u64, mut out: [u32; 256]) {
+    for i in 0u64..256 { out[i] = u32_at(file, at + i * 4) }
+}
+
+fn patch(mut to: [u8], offset: u64, file: Vec<u8>, at: u64, length: u64) {
+    let _ = std.slice.copy_bytes(mut to[offset..offset + length], file[at..at + length])
+}
+
+/// Memory as the reference holds it for the calls that follow.
+fn memory(mut c: Console, area: u8, offset: u64, file: Vec<u8>, at: u64, length: u64) {
+    match area {
+        0 => patch(mut c.vram_a[0].bg, offset, file, at, length),
+        1 => patch(mut c.vram_a[0].obj, offset, file, at, length),
+        2 => patch(mut c.vram_a[0].bg_ext_pal, offset, file, at, length),
+        3 => patch(mut c.vram_a[0].obj_ext_pal, offset, file, at, length),
+        4 => patch(mut c.vram_b[0].bg, offset, file, at, length),
+        5 => patch(mut c.vram_b[0].obj, offset, file, at, length),
+        6 => patch(mut c.vram_b[0].bg_ext_pal, offset, file, at, length),
+        7 => patch(mut c.vram_b[0].obj_ext_pal, offset, file, at, length),
+        8 => patch(mut c.palette, offset, file, at, length),
+        9 => patch(mut c.oam, offset, file, at, length),
+        10 => patch(mut c.line_3d, offset, file, at, length),
+        11 => patch(mut c.fifo, offset, file, at, length),
+        _ => patch(mut c.lcdc[0].bytes, offset, file, at, length),
+    }
+}
+
+/// The sprite line stored at `at`; returns where it ends.
+fn load_sprites(file: Vec<u8>, at: u64, mut objects: render2d.SpriteLine) -> u64 {
+    let pos: u64 = at + 1
+    if file[at] != 0 {
+        for i in 0u64..256 { objects.pixels[i] = u32_at(file, pos + i * 4) }
+        for i in 0u64..256 { objects.window[i] = file[pos + 1024 + i] }
+        pos += 1280
+    } else {
+        objects.pixels = [0u32; 256]
+        objects.window = [0u8; 256]
+    }
+    objects.count = u32_at(file, pos)
+    pos + 4
+}
+
+fn compare_sprites(mut r: Report, objects: render2d.SpriteLine, file: Vec<u8>, at: u64) -> u64
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let want: render2d.SpriteLine = render2d.SpriteLine {}
+    let end: u64 = load_sprites(file, at, mut want)
+    for i in 0u64..256 {
+        if objects.pixels[i] != want.pixels[i] {
+            r.differs("sprite pixel", i, objects.pixels[i], want.pixels[i])?
+            return end
+        }
+        if objects.window[i] != want.window[i] {
+            r.differs("sprite window", i, objects.window[i].to_u32(), want.window[i].to_u32())?
+            return end
+        }
+    }
+    if objects.count != want.count {
+        r.differs("sprite count", 0, objects.count, want.count)?
+    }
+    end
+}
+
+fn compare_state(mut r: Report, mut e: render2d.Engine, file: Vec<u8>, at: u64)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if state_differs(mut e, file, at) is .Some((byte, ours)) {
+        r.differs("engine state byte", byte, ours.to_u32(), file[at + byte].to_u32())?
+    }
+}
+
+fn compare_line(mut r: Report, what: str, line: [u32; 256], file: Vec<u8>, at: u64)
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for x in 0u64..256 {
+        let want: u32 = u32_at(file, at + x * 4)
+        if line[x] != want {
+            r.differs(what, x, line[x], want)?
+            return
+        }
+    }
+}
+
+/// Instructions and cycles of the three calls, less the cost of reading counters.
+struct Cost {
+    counting: bool = false,
+    calls: [u64; 3] = [0u64; 3],
+    instructions: [u64; 3] = [0u64; 3],
+    cycles: [u64; 3] = [0u64; 3],
+}
+
+const SPRITES: u64 = 0
+const LINES: u64 = 1
+const OUTPUT: u64 = 2
+
+@overflow(wrap)
+fn Cost.add(mut cost: Cost, kind: u64, before: std.perf.HwSample, after: std.perf.HwSample) {
+    let spent: std.perf.HwSample = std.perf.HwSample.diff(after, before)
+    match (spent.instructions, spent.cycles) {
+        (.Some(n), .Some(m)) => {
+            cost.calls[kind] += 1
+            cost.instructions[kind] += n
+            cost.cycles[kind] += m
+        }
+        _ => {}
+    }
+}
+
+/// One `W` or `R` record: a register step, or a register read.
+fn register_record(mut r: Report, file: Vec<u8>, tag: u8, at: u64) -> u64
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let kind: u8 = file[at]
+    let address: u32 = u16_at(file, at + 1)
+    let value: u32 = u32_at(file, at + 3)
+    let state: u64 = at + 7
+    let e: render2d.Engine = load_state(file, state)
+    if tag == 'R' {
+        let got: u32 = if kind == 1 {
+            render2d.read8(e, address).to_u32()
+        } else if kind == 2 {
+            render2d.read16(e, address).to_u32()
+        } else {
+            render2d.read32(e, address)
+        }
+        if got != value { r.differs("register read", address.to_u64(), got, value)? }
+        return state + STATE_SIZE
+    }
+    match kind {
+        0 => render2d.write8(mut e, address, value.to_u8()),
+        1 => render2d.write16(mut e, address, value.to_u16()),
+        2 => render2d.write32(mut e, address, value),
+        3 => render2d.update_windows(mut e, value),
+        4 => render2d.update_registers_pre_draw(mut e, value),
+        _ => render2d.update_registers_post_draw(mut e, value),
+    }
+    compare_state(mut r, mut e, file, state + STATE_SIZE)?
+    state + 2 * STATE_SIZE
+}
+
+/// One `S` record.
+fn sprites_record(mut c: Console, mut r: Report, mut cost: Cost,
+                  counters: std.perf.HwCounters, file: Vec<u8>, at: u64) -> u64
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line: u32 = u16_at(file, at)
+    let e: render2d.Engine = load_state(file, at + 2)
+    let objects: render2d.SpriteLine = render2d.SpriteLine {}
+    let pos: u64 = load_sprites(file, at + 2 + STATE_SIZE, mut objects)
+    let before: std.perf.HwSample = if cost.counting { counters.read() } else { std.perf.HwSample.empty() }
+    if e.num == 0 {
+        render2d.draw_sprites(e, mut objects, c.vram_a[0], c.oam, line)
+    } else {
+        render2d.draw_sprites(e, mut objects, c.vram_b[0], c.oam, line)
+    }
+    if cost.counting { cost.add(SPRITES, before, counters.read()) }
+    compare_sprites(mut r, objects, file, pos)?
+}
+
+/// One `L` record.
+fn line_record(mut c: Console, mut r: Report, mut cost: Cost,
+               counters: std.perf.HwCounters, file: Vec<u8>, at: u64) -> u64
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let vcount: u32 = u16_at(file, at)
+    let e: render2d.Engine = load_state(file, at + 2)
+    let objects: render2d.SpriteLine = render2d.SpriteLine {}
+    let after: u64 = load_sprites(file, at + 2 + STATE_SIZE, mut objects)
+    let line_3d: [u32; 256] = [0u32; 256]
+    for i in 0u64..256 { line_3d[i] = std.bytes.load_u32_le(c.line_3d, i * 4) }
+    let out: [u32; 256] = [0u32; 256]
+
+    let before: std.perf.HwSample = if cost.counting { counters.read() } else { std.perf.HwSample.empty() }
+    if e.num == 0 {
+        render2d.draw_line(mut e, mut objects, c.vram_a[0], c.palette, vcount, line_3d, mut out)
+    } else {
+        render2d.draw_line(mut e, mut objects, c.vram_b[0], c.palette, vcount, line_3d, mut out)
+    }
+    if cost.counting { cost.add(LINES, before, counters.read()) }
+
+    compare_state(mut r, mut e, file, after)?
+    compare_line(mut r, "engine line", out, file, after + STATE_SIZE)?
+    compare_sprites(mut r, objects, file, after + STATE_SIZE + 1024)?
+}
+
+/// One `O` record.
+fn output_record(mut c: Console, mut r: Report, mut cost: Cost,
+                 counters: std.perf.HwCounters, file: Vec<u8>, at: u64) -> u64
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let vcount: u32 = u16_at(file, at)
+    let control: render2d.OutputControl = render2d.OutputControl {
+        master_brightness_a: u16_at(file, at + 2).to_u16(),
+        master_brightness_b: u16_at(file, at + 4).to_u16(),
+        capture_cnt: u32_at(file, at + 6),
+        capture_enable: file[at + 10] != 0,
+        screens_enabled: file[at + 11] != 0,
+        lcdc_map: u16_at(file, at + 12),
+    }
+    let a: render2d.Engine = render2d.Engine.new(0)
+    let b: render2d.Engine = render2d.Engine.new(1)
+    a.disp_cnt = u32_at(file, at + 14)
+    b.disp_cnt = u32_at(file, at + 18)
+    let line_a: [u32; 256] = [0u32; 256]
+    let line_b: [u32; 256] = [0u32; 256]
+    words(file, at + 22, mut line_a)
+    words(file, at + 1046, mut line_b)
+    let line_3d: [u32; 256] = [0u32; 256]
+    for i in 0u64..256 { line_3d[i] = std.bytes.load_u32_le(c.line_3d, i * 4) }
+    let fifo: [u16; 256] = [0u16; 256]
+    for i in 0u64..256 { fifo[i] = std.bytes.load_u16_le(c.fifo, i * 2) }
+    let out_a: [u32; 256] = [0u32; 256]
+    let out_b: [u32; 256] = [0u32; 256]
+
+    let before: std.perf.HwSample = if cost.counting { counters.read() } else { std.perf.HwSample.empty() }
+    let written: Option<u32> = render2d.output_line(a, b, control, vcount, line_a, line_b,
+        line_3d, fifo, mut c.lcdc[0].bytes, mut out_a, mut out_b)
+    if cost.counting { cost.add(OUTPUT, before, counters.read()) }
+
+    compare_line(mut r, "screen A", out_a, file, at + 2070)?
+    compare_line(mut r, "screen B", out_b, file, at + 3094)?
+    let block: u32 = match written { .Some(n) => n, .None => 0xFFFF_FFFFu32 }
+    let want: u32 = u32_at(file, at + 4118)
+    if block != want { r.differs("captured block", 0, block, want)? }
+    at + 4122
+}
+
+/// Runs every record of a file. Returns the frames in it.
+fn run_file(mut r: Report, mut cost: Cost, counters: std.perf.HwCounters, file: Vec<u8>) -> u64
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let c: Console = Console.new()
+    let frames: u64 = 0
+    let lines: u64 = 0
+    let at: u64 = 8
+    r.record = 0
+    while at < file.len() {
+        let tag: u8 = file[at]
+        at += 1
+        r.record += 1
+        if tag == 'N' {
+            let length: u64 = file[at].to_u64()
+            r.scene.clear()
+            for i in 0u64..length { r.scene.push(file[at + 1 + i]) }
+            c = Console.new()
+            at += 1 + length
+        } else if tag == 'F' {
+            frames += 1
+        } else if tag == 'M' || tag == 'E' {
+            let area: u8 = file[at]
+            let offset: u64 = u32_at(file, at + 1).to_u64()
+            let length: u64 = u32_at(file, at + 5).to_u64()
+            let data: u64 = at + 9
+            if tag == 'M' {
+                memory(mut c, area, offset, file, data, length)
+            } else {
+                // only capture writes memory
+                for i in 0u64..length {
+                    let got: u8 = c.lcdc[0].bytes[offset + i]
+                    if got != file[data + i] {
+                        r.differs("captured memory", offset + i, got.to_u32(), file[data + i].to_u32())?
+                        break
+                    }
+                }
+            }
+            at = data + length
+        } else if tag == 'W' || tag == 'R' {
+            at = register_record(mut r, file, tag, at)?
+        } else if tag == 'S' {
+            at = sprites_record(mut c, mut r, mut cost, counters, file, at)?
+        } else if tag == 'L' {
+            lines += 1
+            at = line_record(mut c, mut r, mut cost, counters, file, at)?
+        } else if tag == 'O' {
+            at = output_record(mut c, mut r, mut cost, counters, file, at)?
+        } else if tag == 'H' {
+            let want: u64 = std.bytes.load_u64_le(file, at)
+            if std.hash.fnv1a(c.lcdc[0].bytes) != want { r.differs("LCDC hash", 0, 0, 1)? }
+            at += 8
+        } else {
+            r.differs("record tag", at - 1, tag.to_u32(), 0)?
+            break
+        }
+    }
+    // a file without frame marks counts as one frame per 2 x 192 engine lines
+    if frames != 0 { frames } else if lines >= 384 { lines / 384 } else { 1 }
+}
+
+/// What one pair of counter reads costs, to take off every measured call.
+@overflow(wrap)
+fn overhead(counters: std.perf.HwCounters) -> (u64, u64) {
+    let cost: Cost = Cost {}
+    for i in 0u32..1000 {
+        let before: std.perf.HwSample = counters.read()
+        cost.add(0, before, counters.read())
+    }
+    let calls: u64 = if cost.calls[0] == 0 { 1 } else { cost.calls[0] }
+    (cost.instructions[0] / calls, cost.cycles[0] / calls)
+}
+
+fn report_cost(cost: Cost, frames: u64, empty: (u64, u64))
+        needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let names: [str; 3] = ["sprites", "lines", "output"]
+    for k in 0u64..3 {
+        let calls: u64 = cost.calls[k]
+        let name: str = names[k].clone()
+        if calls == 0 {
+            std.sys.Stdio.write_out("$name not counted: no such record, or no hardware counters\n")?
+            continue
+        }
+        let instructions: u64 = (cost.instructions[k] - calls * empty.0) / frames
+        let cycles: u64 = (cost.cycles[k] - calls * empty.1) / frames
+        std.sys.Stdio.write_out(
+            "$name ${instructions} instructions/frame ${cycles} cycles/frame\n")?
+    }
+}
+
+fn run(paths: Vec<str>, first: u64, rounds: u64, counting: bool) -> u8
+        needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let failures: u64 = 0
+    let frames: u64 = 0
+    let cost: Cost = Cost { counting: counting }
+    let counters: std.perf.HwCounters = std.perf.HwCounters.open()
+    defer counters.close()
+    let empty: (u64, u64) = overhead(counters)
+    for i in first..paths.len() {
+        let file: Vec<u8> = std.sys.Fs.read(paths[i])?
+        if file.len() < 8 || u32_at(file, 0) != 0x5644_3252 || u32_at(file, 4) != 1 {
+            std.sys.Stdio.write_out("${paths[i]}: not a version 1 vector file\n")?
+            return 2
+        }
+        for round in 0u64..rounds {
+            let r: Report = Report { path: paths[i].clone() }
+            let in_file: u64 = run_file(mut r, mut cost, counters, file)?
+            frames += in_file
+            failures += r.failures
+            std.sys.Stdio.write_out(
+                "${paths[i]}: $in_file frames, ${r.record} records, ${r.failures} differ\n")?
+        }
+    }
+    if counting { report_cost(cost, frames, empty)? }
+    if failures == 0 { 0 } else { 1 }
+}
+
+fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() >= 3 && args[0] == "--bench" {
+        return run(args, 2, args[1].parse_u64() ?? 1u64, true)?
+    }
+    if args.len() >= 1 && args[0] != "--bench" {
+        return run(args, 0, 1, false)?
+    }
+    std.sys.Stdio.write_out("usage: r2dcheck [--bench ROUNDS] FILE...\n")?
+    2u8
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try start() {
+        .Ok { value } => value,
+        .Err { error: _ } => 2u8,
+    }
+}

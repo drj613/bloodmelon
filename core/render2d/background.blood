@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU2D_Soft.cpp: DrawBG_Text, DrawBG_Affine, DrawBG_Extended,
+// DrawBG_Large). Copyright 2016-2026 melonDS team.
+
+/// One background layer of one line, as a row of colour words that are 0 where the
+/// layer is transparent. A row covers 33 tiles; the screen starts at the column the
+/// function returns, or at 0.
+namespace render2d;
+
+/// Byte offset of colour 0 of this engine's background palette.
+@inline
+fn bg_palette(e: Engine) -> u32 {
+    e.num * 0x400
+}
+
+@inline
+fn palette_color(palette: [u8; 2048], offset: u32) -> u32 {
+    std.bytes.load_u16_le(palette, offset.to_u64() & 0x7FE).to_u32()
+}
+
+/// Where this layer's tiles start in BG VRAM. DISPCNT adds 64K steps on engine A.
+@inline
+fn char_base(e: Engine, control: u32) -> u32 {
+    let engine_base: u32 = if e.num == 0 { (e.disp_cnt & 0x0700_0000) >> 8 } else { 0 }
+    engine_base + ((control & 0x003C) << 12)
+}
+
+/// Where this layer's tile map starts in BG VRAM.
+@inline
+fn screen_base(e: Engine, control: u32) -> u32 {
+    let engine_base: u32 = if e.num == 0 { (e.disp_cnt & 0x3800_0000) >> 11 } else { 0 }
+    engine_base + ((control & 0x1F00) << 3)
+}
+
+/// Marks an opaque pixel of a tiled row that still holds its 15-bit colour.
+const OPAQUE: u32 = 0x1_0000;
+
+/// The eight pixels of one row of a 256-colour tile. `flip` is 7 to mirror it.
+/// Colours come from the standard palette, or from the extended one at `ext_base`.
+@inline
+fn tile_8bpp<V: Vram>(vram: V, palette: [u8; 2048], pixels: u64, flip: u64, extended: bool,
+                      ext_base: u32, palette_base: u32, column: u64,
+                      mut row: [u32; 264]) {
+    if pixels == 0 {
+        for c in 0u64..8 { row[column + c] = 0 }
+        return
+    }
+    for c in 0u64..8 {
+        let index: u32 = ((pixels >> (((c ^ flip) & 7) * 8)) & 0xFF).to_u32()
+        row[column + c] = if index == 0 {
+            0
+        } else if extended {
+            V.bg_ext_color(vram, ext_base + index) | OPAQUE
+        } else {
+            palette_color(palette, palette_base + index * 2) | OPAQUE
+        }
+    }
+}
+
+/// Turns the 15-bit colours of a tiled row into colour words of the layer. The
+/// tile loops leave this to one pass over the row, eight pixels at a time.
+@overflow(wrap)
+fn finish_tiles(flag: u32, mut row: [u32; 264]) {
+    let none: simd<u32, 8> = std.simd.u32x8.splat(0)
+    let flags: simd<u32, 8> = std.simd.u32x8.splat(flag)
+    for block in 0u64..33 {
+        let at: u64 = block * 8
+        let pixels: simd<u32, 8> = std.simd.u32x8.load_slice(row, at)
+        std.simd.u32x8.select(pixels != none, color18x8(pixels) | flags, none)
+            .store_slice(mut row, at)
+    }
+}
+
+fn text_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, line: u32,
+                     mut row: [u32; 264]) -> u32 {
+    let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
+    let mosaic_line: u32 = if (control & 0x40) != 0 { e.bg_mosaic_line } else { line }
+    let x_scroll: u32 = e.bg_xpos[(bg & 3).to_u64()].to_u32()
+    let y: u32 = e.bg_ypos[(bg & 3).to_u64()].to_u32().wrapping_add(mosaic_line) & 0xFFFF
+    let flag: u32 = 0x0100_0000u32 << bg
+
+    let map: u32 = screen_base(e, control) + if (control & 0x8000) != 0 {
+        ((y & 0x1F8) << 3) + if (control & 0x4000) != 0 { (y & 0x100) << 3 } else { 0 }
+    } else {
+        (y & 0xF8) << 3
+    }
+    let wide_mask: u32 = if (control & 0x4000) != 0 { 0x100 } else { 0 }
+    let tiles: u32 = char_base(e, control)
+    let palette_base: u32 = bg_palette(e)
+    let extended: bool = (e.disp_cnt & 0x4000_0000) != 0
+    let slot: u32 = if bg < 2 && (control & 0x2000) != 0 { bg + 2 } else { bg }
+    let colors_8bpp: bool = (control & 0x80) != 0
+
+    let x: u32 = x_scroll & 0xFFF8
+    for tile in 0u64..33 {
+        let tile_x: u32 = x + tile.to_u32() * 8
+        let entry: u32 = V.bg16(vram, map + ((tile_x & 0xF8) >> 2) + ((tile_x & wide_mask) << 3))
+        let tile_y: u32 = if (entry & 0x800) != 0 { 7 - (y & 7) } else { y & 7 }
+        // XOR with the column gives the column in the tile
+        let flip: u64 = if (entry & 0x400) != 0 { 7 } else { 0 }
+        if colors_8bpp {
+            let pixels: u64 = V.bg64(vram, tiles + ((entry & 0x3FF) << 6) + (tile_y << 3))
+            tile_8bpp(vram, palette, pixels, flip, extended, (slot << 12) + ((entry >> 12) << 8),
+                palette_base, tile * 8, mut row)
+        } else {
+            let pixels: u32 = V.bg32(vram, tiles + ((entry & 0x3FF) << 5) + (tile_y << 2))
+            if pixels == 0 {
+                for c in 0u64..8 { row[tile * 8 + c] = 0 }
+                continue
+            }
+            let bank: u32 = palette_base + ((entry & 0xF000) >> 7)
+            for c in 0u64..8 {
+                let index: u32 = (pixels >> ((((c ^ flip) & 7) * 4).to_u32())) & 0xF
+                row[tile * 8 + c] = if index == 0 {
+                    0
+                } else {
+                    palette_color(palette, bank + index * 2) | OPAQUE
+                }
+            }
+        }
+    }
+    finish_tiles(flag, mut row)
+    x_scroll & 7
+}
+
+/// The texture position of each column of an affine or bitmap layer.
+@derive(Copy)
+struct Affine {
+    x: u32,
+    y: u32,
+    dx: u32,
+    dy: u32,
+}
+
+/// `bg` is 2 or 3.
+@inline
+fn Affine.of(e: Engine, bg: u32) -> Affine {
+    let i: u64 = (bg & 1).to_u64()
+    Affine {
+        x: e.bg_xref_internal[i].to_u32(),
+        y: e.bg_yref_internal[i].to_u32(),
+        dx: e.bg_rot_a[i].to_i32().to_u32(),
+        dy: e.bg_rot_c[i].to_i32().to_u32(),
+    }
+}
+
+@inline
+fn Affine.step(mut a: Affine) {
+    a.x = a.x.wrapping_add(a.dx)
+    a.y = a.y.wrapping_add(a.dy)
+}
+
+/// Bits outside these are off the layer. Bit 13 of BGCNT wraps instead.
+@inline
+fn overflow_mask(control: u32, mask: u32) -> u32 {
+    if (control & 0x2000) != 0 { 0 } else { ~mask }
+}
+
+/// Size of a tiled affine layer: its coordinate mask and the shift of its map rows.
+@inline
+fn affine_size(control: u32) -> (u32, u32) {
+    let size: u32 = (control >> 14) & 3
+    let mask: u32 = if size == 0 {
+        0x7800
+    } else if size == 1 {
+        0xF800
+    } else if size == 2 {
+        0x1F800
+    } else {
+        0x3F800
+    }
+    (mask, size + 4)
+}
+
+fn affine_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, mut row: [u32; 264]) {
+    let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
+    let (mask, map_shift) = affine_size(control)
+    let outside: u32 = overflow_mask(control, mask | 0x7FF)
+    let map: u32 = screen_base(e, control)
+    let tiles: u32 = char_base(e, control)
+    let palette_base: u32 = bg_palette(e)
+    let flag: u32 = 0x0100_0000u32 << bg
+    let at: Affine = Affine.of(e, bg)
+
+    for i in 0u64..256 {
+        row[i] = 0
+        if ((at.x | at.y) & outside) == 0 {
+            let tile: u32 = V.bg8(vram, map.wrapping_add((((at.y & mask) >> 11) << (map_shift & 31))
+                + ((at.x & mask) >> 11)))
+            let index: u32 = V.bg8(vram, tiles + (tile << 6) + (((at.y >> 8) & 7) << 3)
+                + ((at.x >> 8) & 7))
+            if index != 0 {
+                row[i] = color18(palette_color(palette, palette_base + index * 2)) | flag
+            }
+        }
+        at.step()
+    }
+}
+
+/// A bitmap of 8-bit palette indices or 15-bit colours whose bit 15 is opacity.
+/// `row_shift` is the log of the width; the masks are in 1/256 pixels.
+fn bitmap_row<V: Vram>(vram: V, palette: [u8; 2048], palette_base: u32, at_start: Affine,
+                       base: u32, x_mask: u32, y_mask: u32, row_shift: u32, outside_x: u32,
+                       outside_y: u32, direct: bool, flag: u32, mut row: [u32; 264]) {
+    let at: Affine = at_start
+    for i in 0u64..256 {
+        row[i] = 0
+        if (at.x & outside_x) == 0 && (at.y & outside_y) == 0 {
+            let offset: u32 = (((at.y & y_mask) >> 8) << (row_shift & 31)) + ((at.x & x_mask) >> 8)
+            if direct {
+                let color: u32 = V.bg16(vram, base.wrapping_add(offset << 1))
+                if (color & 0x8000) != 0 {
+                    row[i] = color18(color & 0x7FFF) | flag
+                }
+            } else {
+                let index: u32 = V.bg8(vram, base.wrapping_add(offset))
+                if index != 0 {
+                    row[i] = color18(palette_color(palette, palette_base + index * 2)) | flag
+                }
+            }
+        }
+        at.step()
+    }
+}
+
+/// An extended map drawn one texel to a pixel along one row of it, which is how
+/// games show a scrolled tile layer. It reads a tile at a time; the eight pixels of
+/// a tile are all on the layer or all off it.
+fn straight_map_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32, at: Affine,
+                             mut row: [u32; 264]) -> u32 {
+    let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
+    let (mask, map_shift) = affine_size(control)
+    let outside: u32 = overflow_mask(control, mask | 0x7FF)
+    let map_row: u32 = screen_base(e, control)
+        + ((((at.y & mask) >> 11) << (map_shift & 31)) << 1)
+    let tiles: u32 = char_base(e, control)
+    let extended: bool = (e.disp_cnt & 0x4000_0000) != 0
+    let flag: u32 = 0x0100_0000u32 << bg
+    let first: u32 = (at.x >> 8) & ~7u32
+    let y: u32 = (at.y >> 8) & 7
+
+    for tile in 0u64..33 {
+        let x: u32 = first.wrapping_add(tile.to_u32() * 8) << 8
+        let entry: u32 = V.bg16(vram, map_row + (((x & mask) >> 11) << 1))
+        let tile_y: u32 = if (entry & 0x800) != 0 { 7 - y } else { y }
+        let flip: u64 = if (entry & 0x400) != 0 { 7 } else { 0 }
+        let pixels: u64 = if ((x | at.y) & outside) == 0 {
+            V.bg64(vram, tiles + ((entry & 0x3FF) << 6) + (tile_y << 3))
+        } else {
+            0
+        }
+        tile_8bpp(vram, palette, pixels, flip, extended, (bg << 12) + ((entry >> 12) << 8),
+            bg_palette(e), tile * 8, mut row)
+    }
+    finish_tiles(flag, mut row)
+    (at.x >> 8) & 7
+}
+
+/// An extended layer: a bitmap, or an affine map with 16-bit entries. Returns the
+/// column of the row the screen starts at.
+fn extended_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], bg: u32,
+                         mut row: [u32; 264]) -> u32 {
+    let control: u32 = e.bg_cnt[(bg & 3).to_u64()].to_u32()
+    let flag: u32 = 0x0100_0000u32 << bg
+    let at: Affine = Affine.of(e, bg)
+
+    if (control & 0x80) != 0 {
+        let size: u32 = (control >> 14) & 3
+        let (x_mask, y_mask, row_shift): (u32, u32, u32) = if size == 0 {
+            (0x7FFF, 0x7FFF, 7)
+        } else if size == 1 {
+            (0xFFFF, 0xFFFF, 8)
+        } else if size == 2 {
+            (0x1FFFF, 0xFFFF, 9)
+        } else {
+            (0x1FFFF, 0x1FFFF, 9)
+        }
+        bitmap_row(vram, palette, bg_palette(e), at, (control & 0x1F00) << 6, x_mask, y_mask,
+            row_shift, overflow_mask(control, x_mask), overflow_mask(control, y_mask),
+            (control & 0x4) != 0, flag, mut row)
+        return 0
+    }
+    if at.dx == 0x100 && at.dy == 0 {
+        return straight_map_row(e, vram, palette, bg, at, mut row)
+    }
+
+    let (mask, map_shift) = affine_size(control)
+    let outside: u32 = overflow_mask(control, mask | 0x7FF)
+    let map: u32 = screen_base(e, control)
+    let tiles: u32 = char_base(e, control)
+    let palette_base: u32 = bg_palette(e)
+    let extended: bool = (e.disp_cnt & 0x4000_0000) != 0
+
+    for i in 0u64..256 {
+        row[i] = 0
+        if ((at.x | at.y) & outside) == 0 {
+            let entry_at: u32 = (((at.y & mask) >> 11) << (map_shift & 31)) + ((at.x & mask) >> 11)
+            let entry: u32 = V.bg16(vram, map.wrapping_add(entry_at << 1))
+            let x: u32 = (at.x >> 8) & 7
+            let y: u32 = (at.y >> 8) & 7
+            let tile_x: u32 = if (entry & 0x400) != 0 { 7 - x } else { x }
+            let tile_y: u32 = if (entry & 0x800) != 0 { 7 - y } else { y }
+            let index: u32 = V.bg8(vram, tiles + ((entry & 0x3FF) << 6) + (tile_y << 3) + tile_x)
+            if index != 0 {
+                row[i] = if extended {
+                    color18(V.bg_ext_color(vram, (bg << 12) + ((entry >> 12) << 8) + index)) | flag
+                } else {
+                    color18(palette_color(palette, palette_base + index * 2)) | flag
+                }
+            }
+        }
+        at.step()
+    }
+    0
+}
+
+/// Mode 6: BG2 is one 512x1024 or 1024x512 bitmap, or a smaller one.
+fn large_row<V: Vram>(e: Engine, vram: V, palette: [u8; 2048], mut row: [u32; 264]) {
+    let control: u32 = e.bg_cnt[2].to_u32()
+    let size: u32 = (control >> 14) & 3
+    let (x_mask, y_mask, row_shift): (u32, u32, u32) = if size == 0 {
+        (0x1FFFF, 0x3FFFF, 9)
+    } else if size == 1 {
+        (0x3FFFF, 0x1FFFF, 10)
+    } else if size == 2 {
+        (0x1FFFF, 0xFFFF, 9)
+    } else {
+        (0x1FFFF, 0x1FFFF, 9)
+    }
+    bitmap_row(vram, palette, bg_palette(e), Affine.of(e, 2), 0, x_mask, y_mask, row_shift,
+        overflow_mask(control, x_mask), overflow_mask(control, y_mask), false, 0x0400_0000,
+        mut row)
+}

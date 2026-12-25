@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU2D.cpp, GPU2D.h). Copyright 2016-2026 melonDS team.
+
+/// One 2D engine: its registers and the internal state that savestates hold.
+/// Field names are those of melonDS `GPU2D`.
+namespace render2d;
+
+pub struct Engine {
+    /// 0 is engine A, 1 is engine B.
+    pub num: u32,
+    /// POWCNT1 enable of this engine.
+    pub enabled: bool = false,
+    pub disp_cnt: u32 = 0,
+    /// DISPCNT as of the three last lines.
+    pub disp_cnt_latch: [u32; 3] = [0u32; 3],
+    /// Layer bits 8-12 of DISPCNT, two lines late when turning on.
+    pub layer_enable: u8 = 0,
+    pub obj_enable: u8 = 0,
+    pub forced_blank: u8 = 0,
+    pub bg_cnt: [u16; 4] = [0u16; 4],
+    pub bg_xpos: [u16; 4] = [0u16; 4],
+    pub bg_ypos: [u16; 4] = [0u16; 4],
+    pub bg_xref: [i32; 2] = [0i32; 2],
+    pub bg_yref: [i32; 2] = [0i32; 2],
+    pub bg_xref_internal: [i32; 2] = [0i32; 2],
+    pub bg_yref_internal: [i32; 2] = [0i32; 2],
+    pub bg_xref_reload: [i32; 2] = [0i32; 2],
+    pub bg_yref_reload: [i32; 2] = [0i32; 2],
+    pub bg_rot_a: [i16; 2] = [0i16; 2],
+    pub bg_rot_b: [i16; 2] = [0i16; 2],
+    pub bg_rot_c: [i16; 2] = [0i16; 2],
+    pub bg_rot_d: [i16; 2] = [0i16; 2],
+    /// x1, x2, y1, y2.
+    pub win0_coords: [u8; 4] = [0u8; 4],
+    pub win1_coords: [u8; 4] = [0u8; 4],
+    /// Inside window 0, inside window 1, outside, inside the OBJ window.
+    pub win_cnt: [u8; 4] = [0u8; 4],
+    /// Bit 0: the line is inside the window. Bit 1: the dot is.
+    pub win0_active: u8 = 0,
+    pub win1_active: u8 = 0,
+    pub bg_mosaic_size: [u8; 2] = [0u8; 2],
+    pub obj_mosaic_size: [u8; 2] = [0u8; 2],
+    pub bg_mosaic_y: u8 = 0,
+    pub bg_mosaic_ymax: u8 = 0,
+    pub obj_mosaic_y: u8 = 0,
+    pub bg_mosaic_latch: bool = true,
+    pub obj_mosaic_latch: bool = true,
+    pub bg_mosaic_line: u32 = 0,
+    pub obj_mosaic_line: u32 = 0,
+    pub blend_cnt: u16 = 0,
+    pub blend_alpha: u16 = 0,
+    pub eva: u8 = 16,
+    pub evb: u8 = 0,
+    pub evy: u8 = 0,
+}
+
+/// The engine as a console reset leaves it.
+pub fn Engine.new(num: u32) -> Engine {
+    Engine { num: num }
+}
+
+/// Start of a scanline: the window Y ranges open and close, enabled or not.
+pub fn update_windows(mut e: Engine, vcount: u32) {
+    if !e.enabled { return }
+    let line: u32 = vcount & 0xFF
+    if line == e.win0_coords[3].to_u32() {
+        e.win0_active = e.win0_active & 0xFE
+    } else if line == e.win0_coords[2].to_u32() {
+        e.win0_active = e.win0_active | 1
+    }
+    if line == e.win1_coords[3].to_u32() {
+        e.win1_active = e.win1_active & 0xFE
+    } else if line == e.win1_coords[2].to_u32() {
+        e.win1_active = e.win1_active | 1
+    }
+}
+
+/// Before the line's pixels: DISPCNT delays, mosaic lines and affine counters.
+pub fn update_registers_pre_draw(mut e: Engine, vcount: u32) {
+    if !e.enabled { return }
+    let reset: bool = vcount == 262
+
+    e.disp_cnt_latch[2] = e.disp_cnt_latch[1]
+    e.disp_cnt_latch[1] = e.disp_cnt_latch[0]
+    e.disp_cnt_latch[0] = e.disp_cnt
+    e.layer_enable = (((e.disp_cnt_latch[2] & e.disp_cnt) >> 8) & 0x1F).to_u8()
+    e.obj_enable = (((e.disp_cnt_latch[1] & e.disp_cnt) >> 12) & 1).to_u8()
+    e.forced_blank = (((e.disp_cnt_latch[2] | e.disp_cnt) >> 7) & 1).to_u8()
+
+    if e.bg_mosaic_latch { e.bg_mosaic_line = vcount }
+
+    for i in 0u64..2 {
+        if (e.bg_cnt[2 + i] & 0x40) == 0 || e.bg_mosaic_latch {
+            e.bg_xref_internal[i] = e.bg_xref[i]
+            e.bg_yref_internal[i] = e.bg_yref[i]
+        }
+    }
+
+    if (e.disp_cnt & 0x1000) != 0 {
+        if reset || e.obj_mosaic_y == e.obj_mosaic_size[1] {
+            e.obj_mosaic_y = 0
+            e.obj_mosaic_latch = true
+        } else {
+            e.obj_mosaic_y = e.obj_mosaic_y.wrapping_add(1) & 0xF
+            e.obj_mosaic_latch = false
+        }
+    }
+
+    if e.obj_mosaic_latch {
+        e.obj_mosaic_line = if reset { 0 } else { vcount.wrapping_add(1) }
+    }
+}
+
+/// After the line's pixels: the BG mosaic counter and the affine reference points.
+@overflow(wrap)
+pub fn update_registers_post_draw(mut e: Engine, vcount: u32) {
+    if !e.enabled { return }
+    let reset: bool = vcount == 262
+
+    if reset || e.bg_mosaic_y == e.bg_mosaic_ymax {
+        e.bg_mosaic_ymax = e.bg_mosaic_size[1]
+        e.bg_mosaic_y = 0
+        e.bg_mosaic_latch = true
+    } else {
+        e.bg_mosaic_y = (e.bg_mosaic_y + 1) & 0xF
+        e.bg_mosaic_latch = false
+    }
+
+    for i in 0u64..2 {
+        if (e.layer_enable & (4u8 << i.to_u8())) == 0 { continue }
+        if reset {
+            e.bg_xref[i] = e.bg_xref_reload[i]
+            e.bg_yref[i] = e.bg_yref_reload[i]
+        } else {
+            e.bg_xref[i] = e.bg_xref[i] + e.bg_rot_b[i].to_i32()
+            e.bg_yref[i] = e.bg_yref[i] + e.bg_rot_d[i].to_i32()
+        }
+    }
+}

@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU_ColorOp.h, GPU2D_Soft.cpp: ColorComposite).
+// Copyright 2016-2026 melonDS team.
+
+/// Colour arithmetic. A colour word is 6 bits each of red, green and blue in bytes
+/// 0 to 2, with the flags of the layer it came from in byte 3.
+namespace render2d;
+
+/// 15-bit colour to 18-bit. Bit 15 becomes the low bit of green.
+@overflow(wrap)
+@inline
+fn color18(color: u32) -> u32 {
+    let r: u32 = (color & 0x001F) << 1
+    let g: u32 = ((color & 0x03E0) >> 4) | ((color & 0x8000) >> 15)
+    let b: u32 = (color & 0x7C00) >> 9
+    r | (g << 8) | (b << 16)
+}
+
+/// `color18` of eight colours at once.
+@inline
+fn color18x8(color: simd<u32, 8>) -> simd<u32, 8> {
+    let r: simd<u32, 8> = (color & std.simd.u32x8.splat(0x001F)) << std.simd.u32x8.splat(1)
+    let g: simd<u32, 8> = ((color & std.simd.u32x8.splat(0x03E0)) << std.simd.u32x8.splat(4))
+        | ((color & std.simd.u32x8.splat(0x8000)) >> std.simd.u32x8.splat(7))
+    let b: simd<u32, 8> = (color & std.simd.u32x8.splat(0x7C00)) << std.simd.u32x8.splat(7)
+    r | g | b
+}
+
+/// Clamps the three channels of a sum held in place and marks the word opaque.
+@inline
+fn clamped(r: u32, g: u32, b: u32) -> u32 {
+    let red: u32 = if r > 0x3F { 0x3F } else { r }
+    let green: u32 = if g > 0x3F00 { 0x3F00 } else { g }
+    let blue: u32 = if b > 0x3F_0000 { 0x3F_0000 } else { b }
+    red | green | blue | 0xFF00_0000
+}
+
+/// `a * eva + b * evb` in sixteenths.
+@overflow(wrap)
+@inline
+fn blend16(a: u32, b: u32, eva: u32, evb: u32) -> u32 {
+    let r: u32 = ((a & 0x3F) * eva + (b & 0x3F) * evb + 0x8) >> 4
+    let g: u32 = (((a & 0x3F00) * eva + (b & 0x3F00) * evb + 0x800) >> 4) & 0x7F00
+    let blue: u32 = (((a & 0x3F_0000) * eva + (b & 0x3F_0000) * evb + 0x8_0000) >> 4) & 0x7F_0000
+    clamped(r, g, blue)
+}
+
+/// The 3D layer's blend, in 32nds by the alpha in the top pixel's flags.
+@overflow(wrap)
+@inline
+fn blend32(a: u32, b: u32) -> u32 {
+    let eva: u32 = ((a >> 24) & 0x1F) + 1
+    if eva == 32 { return a }
+    let evb: u32 = 32 - eva
+    let r: u32 = ((a & 0x3F) * eva + (b & 0x3F) * evb + 0x10) >> 5
+    let g: u32 = (((a & 0x3F00) * eva + (b & 0x3F00) * evb + 0x1000) >> 5) & 0x7F00
+    let blue: u32 = (((a & 0x3F_0000) * eva + (b & 0x3F_0000) * evb + 0x10_0000) >> 5) & 0x7F_0000
+    clamped(r, g, blue)
+}
+
+/// Towards white by `factor` sixteenths. `bias` rounds.
+@overflow(wrap)
+@inline
+fn brighten(color: u32, factor: u32, bias: u32) -> u32 {
+    let rb: u32 = color & 0x3F_003F
+    let g: u32 = color & 0x3F00
+    let new_rb: u32 = rb + ((((0x3F_003F - rb) * factor + bias * 0x01_0001) >> 4) & 0x3F_003F)
+    let new_g: u32 = g + ((((0x3F00 - g) * factor + bias * 0x100) >> 4) & 0x3F00)
+    new_rb | new_g | 0xFF00_0000
+}
+
+/// Towards black by `factor` sixteenths. `bias` rounds.
+@overflow(wrap)
+@inline
+fn darken(color: u32, factor: u32, bias: u32) -> u32 {
+    let rb: u32 = color & 0x3F_003F
+    let g: u32 = color & 0x3F00
+    let new_rb: u32 = rb - (((rb * factor + bias * 0x01_0001) >> 4) & 0x3F_003F)
+    let new_g: u32 = g - (((g * factor + bias * 0x100) >> 4) & 0x3F00)
+    new_rb | new_g | 0xFF00_0000
+}
