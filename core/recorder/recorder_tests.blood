@@ -64,7 +64,7 @@ fn idle_frames(q: observe.Request, mut sys: nds.Sys, mut ar: nds.Arena, mut out:
     observe.prepare(q, mut sys, mut ar, mut out)?
     r.start(q)?
     for frame in 0u32..q.frames {
-        r.begin(q, frame, mut sys, mut out)
+        r.begin(q, frame, mut sys, mut out)?
         put(mut ar, COUNT_AT, frame)
         if !ended(q, frame, mut sys, ar, mut out, mut r)? { break }
     }
@@ -193,12 +193,14 @@ fn everything(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { obs
     let r: Recorder = Recorder.new(q, made_by())?
     observe.prepare(q, mut sys, mut ar, mut out)?
     r.start(q)?
-    r.begin(q, 0u32, mut sys, mut out)
+    r.begin(q, 0u32, mut sys, mut out)?
     assert !sys.host.log_mixes
     assert ended(q, 0u32, mut sys, ar, mut out, mut r)?
 
-    r.begin(q, 1u32, mut sys, mut out)
+    sys.guest.sound.output_last_samples = [-1234i16, 301i16]
+    r.begin(q, 1u32, mut sys, mut out)?
     assert sys.host.log_mixes
+    sys.guest.sound.output_last_samples = [-2i16, 3i16]
     // the results have the rows of each break and watch apart; the file has them in this order
     write(mut out, 1u32, nds.WriteHit { watch: 0u32, writer: nds.WRITER_DMA + 3u32, pc: 0u32, addr: 0x0200_0200u32, size: 4u32, value: 5u32, old: Option.Some(4u32), ts9: 1_120_401u64, ts7: 560_180u64 })
     reach(mut out, 1u32, 1u64, 560_300u64, false, 100u32)
@@ -210,7 +212,7 @@ fn everything(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { obs
     sys.host.mix_log.push(nds.MixSample { clock: 560_900u64, period: 1024u32, left: -2i16, right: 3i16 })
     assert ended(q, 1u32, mut sys, ar, mut out, mut r)?
 
-    r.begin(q, 2u32, mut sys, mut out)
+    r.begin(q, 2u32, mut sys, mut out)?
     reach(mut out, 2u32, 0u64, 1_120_500u64, true, 0u32)
     captured(mut out, 0u64, 3i64, "0a0b")
     write(mut out, 2u32, nds.WriteHit { watch: 0u32, writer: nds.WRITER_ARM9, pc: 0x0200_0010u32, addr: 0x0200_0200u32, size: 1u32, value: 9u32, old: Option.Some(5u32), ts9: 2_241_000u64, ts7: 1_120_490u64 })
@@ -228,6 +230,8 @@ fn everything(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { obs
     let c: capture.Capture = read_back()?
     defer { c.close() }
     assert c.index.frames == 2u64 && c.index.complete && c.index.error == "" && !c.index.pictures
+    let initial: Vec<u8> = c.attachment("audio:held")?
+    assert initial.len() == 4u64 && std.bytes.load_u32_le(initial, 0u64) == 0x012D_FB2Eu32
     assert c.index.script.len() == 0u64
     let regs: str = "19 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115"
     let low_regs: str = "19 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
@@ -259,6 +263,7 @@ fn expressions(mut ar: nds.Arena) needs { std.sys.Stdio } fails { observe.Fail, 
             is_text(idle_run(q, mut ar)?.why, "")
             let c: capture.Capture = read_back()?
             defer { c.close() }
+            assert c.index.attachments.len() == 0u64
             let got: str = observe.hex8(c.index.watches[0u64].address)
             for k in 0..c.index.watches[0u64].offsets.len() { got = "$got+${observe.hex8(c.index.watches[0u64].offsets[k])}" }
             let lines: Vec<str> = std.text.split(frame_text(c, 0u64)?, "\n")
@@ -345,6 +350,21 @@ fn failed_writes(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { 
 
 /// A run that fails in its second frame, which the file has up to there.
 fn unfinished(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, capture.Error, std.sys.IoError } {
+    // The client stops before the start of the recording. There is no first sample.
+    provide { std.sys.MemFs } {
+        let q: observe.Request = asked(",\"frames\":3,\"from\":2,\"record\":{\"file\":\"run.cap\",\"sound\":true}")?
+        let sys: nds.Sys = nds.Sys.new()
+        let out: observe.Results = observe.Results.new(q)
+        let r: Recorder = Recorder.new(q, made_by())?
+        r.start(q)?
+        out.stopped = observe.STOP_ASKED
+        let end: Ended = finished(q, false, mut sys, ar, mut out, mut r)
+        is_text(end.why, "")
+        let c: capture.Capture = read_back()?
+        defer { c.close() }
+        assert c.index.complete && c.index.frames == 0u64 && c.index.attachments.len() == 0u64
+        is_text(c.index.error, "stopped by the client")
+    }
     let q: observe.Request = asked(",\"frames\":9,\"record\":{\"file\":\"run.cap\"},\"trace\":{\"n\":\"0x02000300@u8\"},\"walks\":{\"l\":{\"list\":\"0x02000400\",\"next\":0,\"fields\":{\"v\":\"4@u8\"}}},\"breaks\":[{\"name\":\"a\",\"pc\":0}]")?
     for full in 0u32..2u32 {
         provide { std.sys.MemFs } {
@@ -353,10 +373,10 @@ fn unfinished(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { obs
             let r: Recorder = Recorder.new(q, made_by())?
             observe.prepare(q, mut sys, mut ar, mut out)?
             r.start(q)?
-            r.begin(q, 0u32, mut sys, mut out)
+            r.begin(q, 0u32, mut sys, mut out)?
             put(mut ar, COUNT_AT, 1u32)
             assert ended(q, 0u32, mut sys, ar, mut out, mut r)?
-            r.begin(q, 1u32, mut sys, mut out)
+            r.begin(q, 1u32, mut sys, mut out)?
             put(mut ar, COUNT_AT, 2u32)
             reach(mut out, 1u32, 0u64, 560_200u64, true, 0u32)
             sys.guest.events.now += 1000u64
@@ -395,11 +415,11 @@ fn frames_that_do_not_fit(mut ar: nds.Arena) needs { std.sys.Stdio } fails { obs
             let r: Recorder = Recorder.new(q, made_by())?
             observe.prepare(q, mut sys, mut ar, mut out)?
             r.start(q)?
-            r.begin(q, 0u32, mut sys, mut out)
+            r.begin(q, 0u32, mut sys, mut out)?
             // full, with nothing lost, so the run goes on with room for another frame
             out.bytes = observe.MAX_BYTES
             assert ended(q, 0u32, mut sys, ar, mut out, mut r)?
-            r.begin(q, 1u32, mut sys, mut out)
+            r.begin(q, 1u32, mut sys, mut out)?
             // The last completed sample remains readable until the next one replaces it.
             assert out.bytes == 0u64 && out.clocks.len() == 1u64
             assert out.trace[0u64].frames.len() == 1u64 && out.trace[0u64].frames[0u64] == 0u32

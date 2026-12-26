@@ -187,7 +187,9 @@ together the uncut one.
 - One frame holds at most 64 MiB of sound, watches and rows before compression.
 - A block or attachment is at most 256 MiB. A sheet holds at most 64 frames. A WAV file
   holds less than 4 GiB and one sample rate.
-- The audio samples held before the first frame are not recorded.
+- Live recordings with sound store the stereo sample held just before the first recorded
+  frame in the optional `audio:held` attachment. Its four bytes are the signed left and
+  right samples, 16 bits each, little endian. Older files can lack this information.
 - The pictures keep red, green and blue. The fourth byte of each pixel is dropped.
 
 ## File format

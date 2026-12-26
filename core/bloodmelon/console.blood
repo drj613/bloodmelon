@@ -199,7 +199,7 @@ fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: n
             sys.host.audio.overflow = false
         }
         observe.begin_frame(q, frame, mut feed, mut sys, mut ar)?
-        rec.begin(q, frame, mut sys, mut out)
+        rec.begin(q, frame, mut sys, mut out)?
         mid_frame = true
         loop {
             let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)

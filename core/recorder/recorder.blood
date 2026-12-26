@@ -20,6 +20,8 @@ pub struct Recorder {
     file: str,
     pictures: bool,
     sound: bool,
+    /// Wait for the first recorded frame to know the sample held at its start.
+    pending: Option<capture.Setup>,
     /// One, or none for a run that is not recorded.
     writer: Vec<capture.Writer>,
     declared: Declared,
@@ -37,7 +39,7 @@ pub struct Recorder {
 
 /// Records nothing, and refuses a request that asks for it.
 pub fn Recorder.none() -> Recorder {
-    Recorder { file: "", pictures: false, sound: false, writer: [], declared: Declared.nothing(), fd: -1i32, broken: false,
+    Recorder { file: "", pictures: false, sound: false, pending: .None, writer: [], declared: Declared.nothing(), fd: -1i32, broken: false,
         bytes: 0u64, frames: 0u64, start_clock: 0u64, first: 0u64 }
 }
 
@@ -58,20 +60,37 @@ pub fn Recorder.new(q: observe.Request, id: observe.Identity) -> Recorder fails 
     // The options hold the input schedule. Each stored frame carries the actual input.
     // Expanding holds here would cost space even for frames never reached.
     r.declared = declare(q, mut setup)?
-    match try capture.Writer.new(move setup) {
-        Result.Ok { value } => r.writer.push(move value),
-        Result.Err { error } => fail observe.bad("record", "a capture file cannot hold the request: ${error.message()}", "ask for fewer walks or fields, or rename the value"),
-    }
+    let fault: str = capture.declaration_fault(setup.watches, setup.tables)
+    if fault != "" { fail observe.bad("record", "a capture file cannot hold the request: $fault", "ask for fewer walks or fields, or rename the value") }
+    r.pending = Option.Some(move setup)
     r.file = to.file.clone()
     r.pictures = to.pictures
     r.sound = to.sound
     r
 }
 
+/// A recording that ends before the requested range still gets a valid empty file.
+fn Recorder.header(mut r: Recorder, held: Option<u32>) fails { observe.Fail } {
+    let pending: Option<capture.Setup> = std.mem.replace(mut r.pending, Option.None)
+    let setup: capture.Setup = match move pending {
+        .None => return,
+        .Some(s) => move s,
+    }
+    if held is .Some(pcm) {
+        let data: Vec<u8> = []
+        capture.put_u32(mut data, pcm)
+        setup.attachments.push(capture.Attachment { name: "audio:held", data: move data })
+    }
+    match try capture.Writer.new(move setup) {
+        Result.Ok { value } => r.writer.push(move value),
+        Result.Err { error } => fail observe.failure("record_failed", error.message(), "check the recording declarations"),
+    }
+}
+
 /// Makes the file. A run that cannot start has failed before, and leaves none.
 pub fn Recorder.start(mut r: Recorder, q: observe.Request) needs { std.sys.Fs } fails { observe.Fail } {
     if q.record is .None { return }
-    if r.writer.len() == 0u64 {
+    if r.pending is .None {
         fail observe.bad("record", "only a run on a console of its own can be recorded", "use run with state, rom and bios, without session or batch")
     }
     r.fd = try { std.os.into_raw(std.sys.Fs.open(r.file.clone(), std.sys.OpenHow.CreateNew)?) } catch {
@@ -80,7 +99,10 @@ pub fn Recorder.start(mut r: Recorder, q: observe.Request) needs { std.sys.Fs } 
             fail observe.failure("io", "${r.file}: $kind", "check the path and its permissions")
         }
     }
-    r.write_out()?
+    if !r.sound {
+        r.header(.None)?
+        r.write_out()?
+    }
 }
 
 /// Writes what the capture has finished.
@@ -106,8 +128,13 @@ fn Recorder.lost(mut r: Recorder, kind: std.sys.IoKind) -> observe.Fail {
 }
 
 /// Frame `frame` is about to run. The previous rows are now with the writer.
-pub fn Recorder.begin(mut r: Recorder, q: observe.Request, frame: u32, mut sys: nds.Sys, mut out: observe.Results) {
+pub fn Recorder.begin(mut r: Recorder, q: observe.Request, frame: u32, mut sys: nds.Sys, mut out: observe.Results) needs { std.sys.Fs } fails { observe.Fail } {
     if r.fd < 0i32 || frame < q.from { return }
+    if frame == q.from && r.sound {
+        let pair: [i16; 2] = sys.guest.sound.output_last_samples
+        r.header(.Some(pair[0].to_u16().to_u32() | (pair[1].to_u16().to_u32() << 16u32)))?
+        r.write_out()?
+    }
     sys.host.log_mixes = r.sound
     sys.host.mix_log.clear()
     out.clear_rows()
@@ -210,9 +237,15 @@ pub fn Recorder.finish(mut r: Recorder, q: observe.Request, mid_frame: bool, mut
         }
     }
     if !r.broken {
-        r.writer[0u64].finish(why)
-        try { r.write_out()? } catch {
-            observe.Fail { code, message, next } => if out.failed is .None { out.fail_with(observe.Fail { code, message, next }) },
+        try {
+            if r.pending is .Some(_) { r.header(.None)? }
+            r.writer[0u64].finish(why)
+            r.write_out()?
+        } catch {
+            observe.Fail { code, message, next } => {
+                r.broken = true
+                if out.failed is .None { out.fail_with(observe.Fail { code, message, next }) }
+            },
         }
     }
     try { std.sys.Fs.close(std.os.from_raw(r.fd))? } catch {

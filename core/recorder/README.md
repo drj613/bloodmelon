@@ -19,7 +19,7 @@ r.start(q)?                                                // makes the file
 
 // Each frame:
 observe.begin_frame(q, frame, mut feed, mut sys, mut ar)?
-r.begin(q, frame, mut sys, mut out)
+r.begin(q, frame, mut sys, mut out)?
 ...                                                        // nds.run and observe.take_stop
 let goes_on: bool = observe.end_frame(q, frame, sys, ar, mut out)
 r.add(q, frame, hash, sys, ar, mut out)?                   // also when goes_on is false
@@ -46,7 +46,7 @@ for a console whose runs cannot be recorded, and its `start` refuses a request t
 | Frame number | The console's own counter after the frame: `console_frame` in the answer, plus the frame of the run, plus 1 |
 | Frame clocks | The system clock before and after the frame |
 | Screens | With `pictures`, both as the frame left them |
-| Sound | With `sound`, each sample of the mixer with its clock and its period, before any resampling |
+| Sound | With `sound`, the sample held at the start of the requested range in the `audio:held` attachment, then each mix with its clock and period before resampling |
 | Watch N | Trace N, counted from 0: its bytes, the address they are at, and the address and value of each pointer read on the way |
 
 A watch declares the address and offsets of its trace when that is a chain of pointers. For
