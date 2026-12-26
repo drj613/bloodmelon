@@ -6,6 +6,8 @@ before it runs, and hook lists to time them with.
     hookcheck.py spec TRACE SPEC                the 3 hottest and 100 random addresses a CPU ran
     hookcheck.py check TRACE SPEC ERR           the stops in ERR (`--print-hits`, `--churn`) are
                                                 the traced lines at the hooked addresses
+    hookcheck.py same REF OUT FRAMES            OUT has FRAMES rows and at least the CPU replay
+                                                columns. Every output column must match REF.
     hookcheck.py time TRACE SPEC N PERCENT      N hooks in the busiest 4 KiB page of ARM9 main
                                                 RAM, never hit (PERCENT 0), or with PERCENT of
                                                 the instructions hit (a hit address that page
@@ -136,12 +138,48 @@ def timing_spec(trace, out, n, percent):
           f"{sum(p >> 12 != page for p in chosen)} outside the page")
 
 
+# Both the CPU prototype and core/nds emit the full CPU replay table.
+CPU_COLUMNS = {
+    "frame", "arm9_r15", "arm9_cpsr", "arm9_regs", "arm9_bank",
+    "arm7_r15", "arm7_cpsr", "arm7_regs", "arm7_bank",
+    "mainram", "swram", "wram7", "itcm", "dtcm",
+    "arm9_insns_n", "arm9_insns", "arm7_insns_n", "arm7_insns",
+}
+
+
+def frames(path):
+    with open(path) as f:
+        lines = (line.rstrip("\n").split("\t") for line in f if not line.startswith(("#", "\n")))
+        head = next(lines, [])
+        columns = set(head)
+        if not head or not all(name.strip() for name in head) or len(columns) != len(head):
+            raise ValueError("missing, empty or duplicate replay column")
+        rows = []
+        for fields in lines:
+            if len(fields) != len(head):
+                raise ValueError("wrong number of replay fields")
+            rows.append(dict(zip(head, fields)))
+    return columns, rows
+
+
+def same(ref, out, n):
+    try:
+        ref_head, want = frames(ref)
+        head, got = frames(out)
+    except ValueError:
+        return False
+    return (CPU_COLUMNS <= head <= ref_head and len(got) == n <= len(want)
+            and all(g[column] == w[column] for g, w in zip(got, want) for column in head))
+
+
 def main():
     what, args = sys.argv[1], sys.argv[2:]
     if what == "spec":
         make_spec(args[0], args[1], os.devnull)
     elif what == "time":
         timing_spec(args[0], args[1], int(args[2]), float(args[3]))
+    elif what == "same":
+        return 0 if same(args[0], args[1], int(args[2])) else 1
     else:
         return 0 if check(*args) else 1
     return 0
