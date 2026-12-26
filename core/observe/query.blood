@@ -203,6 +203,18 @@ fn flag(v: std.json.Value, key: str) -> bool fails { Fail } {
     }
 }
 
+fn frame_range(v: std.json.Value) -> (u32, u32) fails { Fail } {
+    let first: u32 = 0u32
+    let last: u32 = std.u32.MAX
+    if member(v, "frames") is .Some(x) {
+        let items: Vec<std.json.Value> = list_items("frames", x)?
+        if items.len() != 2u64 { fail bad("frames", "a range is [first, last]", "give two frame numbers") }
+        first = u32_value("frames[0]", items[0u64], 0u32, MAX_FRAMES)?
+        last = u32_value("frames[1]", items[1u64], first, MAX_FRAMES)?
+    }
+    (first, last)
+}
+
 const QUERY_FIELDS: [str; 10] = ["run", "source", "fields", "where", "frames", "changes", "streaks", "group_by", "limit", "offset"]
 
 /// Checks a `query` request.
@@ -219,14 +231,7 @@ pub fn parse_query(v: std.json.Value) -> Query fails { Fail } {
         let items: Vec<std.json.Value> = list_items("where", x)?
         for i in 0..items.len() { where.push(condition_of("where[$i]", items[i])?) }
     }
-    let first: u32 = 0u32
-    let last: u32 = std.u32.MAX
-    if member(v, "frames") is .Some(x) {
-        let items: Vec<std.json.Value> = list_items("frames", x)?
-        if items.len() != 2u64 { fail bad("frames", "a range is [first, last]", "give two frame numbers") }
-        first = u32_value("frames[0]", items[0u64], 0u32, MAX_FRAMES)?
-        last = u32_value("frames[1]", items[1u64], first, MAX_FRAMES)?
-    }
+    let (first, last) = frame_range(v)?
     let changes: bool = flag(v, "changes")?
     let streaks: bool = flag(v, "streaks")?
     let group_by: Vec<Column> = match member(v, "group_by") {

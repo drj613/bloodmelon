@@ -264,6 +264,14 @@ fn query(args: std.json.Value) -> Reply needs { std.sys.Fs } fails { observe.Fai
     Reply { text: cut_to(w.finish(), REPLY_LIMIT, "ask for fewer rows or fields"), ok: true }
 }
 
+fn compare_arrays(args: std.json.Value) -> Reply needs { std.sys.Fs } fails { observe.Fail } {
+    let q: observe.ArrayRequest = observe.parse_arrays(args)?
+    let kept: std.json.Value = kept_run(q.run)?
+    let w: std.json.Writer = std.json.Writer.new()
+    observe.write_arrays(mut w, q, kept)?
+    Reply { text: cut_to(w.finish(), REPLY_LIMIT, "use a shorter path or fewer lags"), ok: true }
+}
+
 fn compare(args: std.json.Value) -> Reply needs { std.sys.Fs } fails { observe.Fail } {
     let c: observe.Comparison = observe.parse_comparison(args)?
     let first: std.json.Value = kept_run(c.a)?
@@ -321,6 +329,7 @@ fn dispatch(name: str, args: std.json.Value, mut ar: nds.Arena, mut spare: nds.A
     if name == "help" { return Reply { text: help(), ok: true } }
     if name == "inspect" { return inspect(args)? }
     if name == "query" { return query(args)? }
+    if name == "compare_arrays" { return compare_arrays(args)? }
     if name == "compare" { return compare(args)? }
     if name == "sessions" { return sessions(args)? }
     if name == "open" { return open(args)? }

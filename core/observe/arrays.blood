@@ -1,0 +1,214 @@
+/// Compare fixed-size records from two traces at different frame offsets. The same
+/// target frames and entry numbers count for every lag.
+namespace observe;
+
+pub struct ArrayRequest {
+    pub run: str,
+    field_a: str,
+    field_b: str,
+    stride: u32,
+    width: u32,
+    first: u32,
+    last: u32,
+    skip_lag: bool,
+    lags: Vec<u64>,
+    start: u64,
+}
+
+pub fn parse_arrays(v: std.json.Value) -> ArrayRequest fails { Fail } {
+    let allowed: [str; 8] = ["run", "field_a", "field_b", "stride", "bytes", "lags", "frames", "skip_lag_frames"]
+    members("", v, allowed[0u64..8u64])?
+    let run: str = run_path(v, "run")?
+    let a: str = string("field_a", required("", v, "field_a")?)?
+    let b: str = string("field_b", required("", v, "field_b")?)?
+    let stride: u32 = match member(v, "stride") {
+        Option.Some(x) => u32_value("stride", x, 1u32, MAX_HEX)?,
+        Option.None => 1u32,
+    }
+    let width: u32 = match member(v, "bytes") {
+        Option.Some(x) => u32_value("bytes", x, 1u32, stride)?,
+        Option.None => stride,
+    }
+    let (first, last) = frame_range(v)?
+    let skip: bool = flag(v, "skip_lag_frames")?
+    // One earlier sample is always needed to tell which entries changed.
+    let start: u64 = 1u64
+    let lags: Vec<u64> = []
+    if member(v, "lags") is .Some(x) {
+        let list: Vec<std.json.Value> = list_items("lags", x)?
+        if list.len() == 0u64 || list.len() > 32u64 {
+            fail bad("lags", "expected 1 to 32 frame offsets", "try [0, 1]")
+        }
+        for i in 0..list.len() {
+            let lag: u64 = u32_value("lags[$i]", list[i], 0u32, MAX_FRAMES - 1u32)?.to_u64()
+            for k in 0..lags.len() {
+                if lag == lags[k] { fail bad("lags[$i]", "lag $lag is repeated", "give each offset once") }
+            }
+            start = std.num.max(start, lag)
+            lags.push(lag)
+        }
+    } else {
+        lags.push(0u64)
+        lags.push(1u64)
+    }
+    ArrayRequest {
+        run: move run, field_a: move a, field_b: move b, stride, width, first, last,
+        skip_lag: skip, lags: move lags, start,
+    }
+}
+
+struct Arrays {
+    values: Vec<u8>,
+    // Byte offset in values at each selected frame. An unchanged array is stored once.
+    offsets: Vec<u64>,
+    entries: u64,
+}
+
+fn arrays_of(run: std.json.Value, q: ArrayRequest, key: str, name: str, from: u32, end: u32, frames: [u32]) -> Arrays fails { Fail } {
+    let series: std.json.Value = named(run, "trace", name, key, name)?
+    if member(series, "more") is .Some(_) { fail not_kept("trace $name is incomplete") }
+    let changes: Vec<std.json.Value> = items_of(series, "changes")?
+    let steps: Vec<Step> = []
+    let out: Arrays = Arrays { values: [], offsets: [], entries: 0u64 }
+    let size: u64 = 0u64
+    let step: u64 = 2u64 * q.stride.to_u64()
+    for i in 0..changes.len() {
+        let row: Vec<std.json.Value> = kept_list("a change", changes[i])?
+        if row.len() < 3u64 { fail not_kept("a change is missing its frame, clock or value") }
+        let f: u32 = frame_of(row[0u64])?
+        if f < from || f >= end { fail not_kept("trace $name changes outside the run") }
+        add_step(mut steps, f, out.values.len())?
+        if row[2u64] is .Null { fail not_kept("trace $name was unreadable on frame $f") }
+        let .Str { value } = row[2u64] else { fail bad(key, "$name is not a byte array", "trace a range with @hex:N") }
+        if i == 0u64 { size = value.len() }
+        if size == 0u64 || size > MAX_HEX.to_u64() * 2u64 || size % 2u64 != 0u64 || value.len() != size {
+            fail not_kept("trace $name has an invalid byte count on frame $f")
+        }
+        if size % step != 0u64 { fail bad("stride", "${q.stride} does not divide ${size / 2u64} bytes", "use the size of one entry") }
+        out.entries = size / step
+        for k in 0..out.entries {
+            for j in 0..q.stride.to_u64() {
+                let p: u64 = k * step + 2u64 * j
+                let high: u64 = digit_value(value.byte(p))
+                let low: u64 = digit_value(value.byte(p + 1u64))
+                if high > 15u64 || low > 15u64 {
+                    // ?? is the trace marker for a byte outside readable memory.
+                    if j >= q.width.to_u64() && value.byte(p) == 63u8 && value.byte(p + 1u64) == 63u8 { continue }
+                    fail not_kept("trace $name has an unreadable byte on frame $f at entry $k")
+                }
+                if j < q.width.to_u64() { out.values.push((high * 16u64 + low).to_u8()) }
+            }
+        }
+    }
+    if steps.len() == 0u64 || steps[0u64].frame != from { fail not_kept("trace $name lacks its initial value") }
+    let at: u64 = 0u64
+    for i in 0..frames.len() {
+        while at + 1u64 < steps.len() && steps[at + 1u64].frame <= frames[i] { at += 1u64 }
+        out.offsets.push(steps[at].at)
+    }
+    out
+}
+
+struct LagCount {
+    matched: u64,
+    changed: u64,
+    only: u64,
+}
+
+/// Consecutive frames can reuse the tally when all the selected arrays are unchanged.
+fn same_window(q: ArrayRequest, a: Arrays, b: Arrays, t: u64) -> bool {
+    if a.offsets[t] != a.offsets[t - 1u64] || a.offsets[t - 1u64] != a.offsets[t - 2u64] || b.offsets[t] != b.offsets[t - 1u64] {
+        return false
+    }
+    for i in 0..q.lags.len() {
+        let before: u64 = t - q.lags[i]
+        if a.offsets[before] != a.offsets[before - 1u64] { return false }
+    }
+    true
+}
+
+pub fn write_arrays(mut w: std.json.Writer, q: ArrayRequest, run: std.json.Value) fails { Fail } {
+    let (from, end) = observed_frames(run)?
+    if items_of(run, "clocks")?.len() != (end - from).to_u64() { fail not_kept("missing frame clocks") }
+    let lag: Vec<std.json.Value> = items_of(run, "lag_frames")?
+    if member(run, "lag_count") is .Some(_) { fail not_kept("lag frames are incomplete") }
+    let frames: Vec<u32> = []
+    let next: u64 = 0u64
+    let skipped: u64 = 0u64
+    for f in from..end {
+        let lagged: bool = next < lag.len() && frame_of(lag[next])? == f
+        if lagged { next += 1u64 }
+        if f < q.first || f > q.last { continue }
+        if lagged && q.skip_lag { skipped += 1u64; continue }
+        frames.push(f)
+    }
+    if next != lag.len() { fail not_kept("lag frames are out of order or outside the run") }
+    if frames.len() <= q.start {
+        fail failure("too_short", "need at least ${q.start + 1u64} selected frames", "run for longer or reduce the largest lag")
+    }
+    let a: Arrays = arrays_of(run, q, "field_a", q.field_a, from, end, frames.view_of())?
+    let b: Arrays = arrays_of(run, q, "field_b", q.field_b, from, end, frames.view_of())?
+    if a.entries != b.entries {
+        fail bad("field_b", "the traces have different sizes", "trace the same number of bytes on each side")
+    }
+    let counts: Vec<LagCount> = []
+    for i in 0..q.lags.len() { counts.push(LagCount { matched: 0u64, changed: 0u64, only: 0u64 }) }
+    let width: u64 = q.width.to_u64()
+    let total: u64 = (frames.len() - q.start) * a.entries
+    let changes: u64 = 0u64
+    let unmatched: u64 = 0u64
+    let t: u64 = q.start
+    while t < frames.len() {
+        let stop: u64 = t + 1u64
+        while stop < frames.len() && same_window(q, a, b, stop) { stop += 1u64 }
+        let weight: u64 = stop - t
+        for k in 0..a.entries {
+            let now: u64 = a.offsets[t] + k * width
+            let previous: u64 = a.offsets[t - 1u64] + k * width
+            let target: u64 = b.offsets[t] + k * width
+            let changed: bool = a.values[now..now + width] != a.values[previous..previous + width]
+            if changed { changes += weight }
+            let hits: u64 = 0u64
+            let last: u64 = 0u64
+            for i in 0..q.lags.len() {
+                let source: u64 = a.offsets[t - q.lags[i]] + k * width
+                if a.values[source..source + width] == b.values[target..target + width] {
+                    counts[i].matched += weight
+                    if changed { counts[i].changed += weight }
+                    hits += 1u64
+                    last = i
+                }
+            }
+            if changed && hits == 1u64 { counts[last].only += weight }
+            if changed && hits == 0u64 { unmatched += weight }
+        }
+        t = stop
+    }
+    w.begin_object()
+    w.field_bool("ok", true)
+    write_id(mut w, run)
+    w.field_str("run", q.run)
+    w.field_str("field_a", q.field_a)
+    w.field_str("field_b", q.field_b)
+    w.field_u64("first", frames[q.start].to_u64())
+    w.field_u64("last", frames[frames.len() - 1u64].to_u64())
+    w.field_u64("skipped_lag_frames", skipped)
+    w.field_u64("entries_per_frame", a.entries)
+    w.field_u64("compared", total)
+    w.field_u64("changed", changes)
+    w.field_u64("changed_unmatched", unmatched)
+    w.key("lags")
+    w.begin_array()
+    for i in 0..q.lags.len() {
+        let hundredths: u64 = (counts[i].matched * 10000u64 + total / 2u64) / total
+        w.begin_object()
+        w.field_u64("lag", q.lags[i])
+        w.field_u64("matched", counts[i].matched)
+        w.field_f64("percent", hundredths.to_f64() / 100.0)
+        w.field_u64("changed_matched", counts[i].changed)
+        w.field_u64("changed_only", counts[i].only)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+}

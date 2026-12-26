@@ -151,6 +151,33 @@ A query over the reply limit fails. Use a smaller range or ask for fewer rows.
 If `verify` finds damage it fails and still returns the number of intact frames
 and the fault. Exports need a new output path.
 
+### Comparing arrays across frames
+
+Use `compare_arrays` to measure how long it takes a copy to catch up to its source.
+Include both ranges as `@hex:N` traces in one kept run. They must have the same byte count.
+
+```sh
+bloodmelon run '{"state":"state.mln","rom":"game.nds","bios":"bios","frames":120,
+    "trace":{"src":"0x02000000@hex:64","dst":"0x02000100@hex:64"},"keep":"arrays.json"}'
+bloodmelon compare_arrays '{"run":"arrays.json","field_a":"src","field_b":"dst",
+    "stride":8,"bytes":6,"lags":[0,1,2]}'
+```
+
+This compares the first six bytes of each eight-byte entry. For each lag `d` it compares
+`dst[t]` with `src[t-d]` at the same entry number. The default stride is one byte. Omitting
+`bytes` compares whole entries. Choose up to 32 distinct lags. The default is `[0,1]`.
+
+`frames` selects an inclusive range. Set `skip_lag_frames` to true to first remove frames
+where the game read no keys. Offsets count the remaining frames. The comparison starts
+after the largest lag and always needs an earlier frame to detect changes. All lags share
+the same denominator, `compared`, which counts entries across target frames.
+
+Each lag reports `matched` and `percent` over all those entries. `changed` counts source
+entries that differ from the preceding selected frame. Within that subset,
+`changed_matched` counts matches for the lag and `changed_only` counts matches unique
+to that lag. `changed_unmatched` counts entries that match none of the requested lags.
+Use the unique counts when most entries stay still.
+
 ### Answers
 
 A request is checked whole before anything runs. An unknown argument is an error. A failure

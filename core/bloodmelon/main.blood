@@ -95,6 +95,9 @@ fn print(reply: Reply) -> u8 needs { std.sys.Stdio } {
 /// `OPERATION [REQUEST]`: the request is a JSON object, `@FILE`, or `-` for stdin.
 fn from_arguments(args: [str], mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
     if args.len() == 0u64 { fail usage("no operation") }
+    if args.len() == 1u64 && (args[0u64] == "--help" || args[0u64] == "-h") {
+        return Reply { text: help(), ok: true }
+    }
     let o: Operation = find_operation(args[0u64])?
     for i in 1u64..args.len() {
         if std.text.starts_with(args[i], "--") { fail usage("${o.name} has no option ${args[i]}") }

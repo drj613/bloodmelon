@@ -301,6 +301,14 @@ class Case(unittest.TestCase):
 
 
 class Help(Case):
+    def test_help_flags_are_exact_aliases_only_on_their_own(self):
+        help_text = self.call("help")
+        for flag in ("--help", "-h"):
+            self.assertEqual(self.call(flag), help_text)
+            self.refused("usage", flag, {})
+        self.refused("usage", "--hel")
+        self.refused("usage", "run", "--help")
+
     def test_every_example_runs_as_printed(self):
         shown = self.call("help")["operations"]
         bin_dir = os.path.join(self.dir, "path")
@@ -385,6 +393,86 @@ class Inputs(Case):
             e = self.refused("bad_request", "run", dict(self.CONSOLE, frames=3, inputs=inputs))
             self.assertIn("frame 3", e["message"])
             self.assertIn("frame 2", e["next"])
+
+
+class Arrays(Case):
+    COMPARE = {"run": "vectors", "field_a": "first", "field_b": "second", "stride": 2, "bytes": 1}
+
+    def record(self):
+        # Two entries. Only the low bytes count. The padding also changes.
+        pokes = []
+        for frame, (a, b) in enumerate([(0x0101, 0), (0x0102, 0x0101), (0x0302, 0x0302), (0x0405, 0x0602)]):
+            for name, word in [("0x02000500", a), ("0x02000600", b)]:
+                data = (word & 255) | ((word >> 8) << 16) | (frame << 8)
+                pokes.append({"at": frame, "addr": name + "@u32", "value": data})
+        self.call("run", dict(self.CONSOLE, frames=4, keep="vectors", pokes=pokes,
+                              trace={"first": "0x02000500@hex:4", "second": "0x02000600@hex:4",
+                                     "number": "0x02000600@u16", "small": "0x02000600@hex:2"}))
+        return pathlib.Path(self.dir, "vectors")
+
+    def test_lag_counts_keep_unchanged_entries_out_of_unique_matches(self):
+        path = self.record()
+        got = self.call("compare_arrays", self.COMPARE)
+        self.assertEqual(got["id"]["rom"], json.loads(path.read_text())["id"]["rom"])
+        self.assertEqual((got["first"], got["last"], got["compared"], got["changed"]), (1, 3, 6, 4))
+        self.assertEqual(got["changed_unmatched"], 1)
+        self.assertEqual(got["lags"], [
+            {"lag": 0, "matched": 3, "percent": 50, "changed_matched": 1, "changed_only": 1},
+            {"lag": 1, "matched": 4, "percent": 66.67, "changed_matched": 2, "changed_only": 2}])
+        # At frame 3 entry 0 equals both older versions.
+        older = self.call("compare_arrays", dict(self.COMPARE, lags=[2, 0, 1], frames=[1, 3]))
+        self.assertEqual((older["first"], older["compared"], older["changed"]), (3, 2, 2))
+        self.assertEqual([r["changed_matched"] for r in older["lags"]], [1, 0, 1])
+        self.assertEqual([r["changed_only"] for r in older["lags"]], [0, 0, 0])
+        self.assertEqual(older["changed_unmatched"], 1)
+
+    def test_skip_lag_frames_and_carry_value_through_unchanged_rows(self):
+        path = self.record()
+        run = json.loads(path.read_text())
+        run["lag_frames"] = [1]
+        run["trace"]["first"]["changes"].pop(2)
+        path.write_text(json.dumps(run))
+        counts = self.call("compare_arrays", dict(self.COMPARE, skip_lag_frames=True))
+        self.assertEqual((counts["first"], counts["last"], counts["compared"]), (2, 3, 4))
+        self.assertEqual((counts["changed"], counts["changed_unmatched"]), (3, 1))
+        self.assertEqual([v["changed_only"] for v in counts["lags"]], [1, 1])
+        self.assertEqual(counts["skipped_lag_frames"], 1)
+        whole = self.call("compare_arrays", self.COMPARE)
+        self.assertEqual((whole["compared"], whole["skipped_lag_frames"]), (6, 0))
+
+    def test_refuse_incompatible_arrays_or_a_missing_pair_of_frames(self):
+        self.record()
+        for change in ({"lags": []}, {"lags": [1, 1]}, {"lags": [-1]}, {"lags": [1.5]},
+                       {"stride": 0}, {"bytes": 3}, {"stride": 3}, {"frames": [3, 1]},
+                       {"field_a": "unknown"}, {"field_b": "number"}, {"field_a": "small"},
+                       {"lags": list(range(33))}, {"skip_lag_frames": 1}, {"stride_": 4}):
+            self.refused("bad_request", "compare_arrays", dict(self.COMPARE, **change))
+        for change in ({"frames": [1, 1]}, {"lags": [4]}):
+            self.refused("too_short", "compare_arrays", dict(self.COMPARE, **change))
+
+    def test_refuse_a_shortened_or_unreadable_trace(self):
+        path = self.record()
+        text = path.read_text()
+        padding = json.loads(text)
+        padding["trace"]["second"]["changes"][1][2] = "01??01??"
+        path.write_text(json.dumps(padding))
+        self.assertEqual(self.call("compare_arrays", self.COMPARE)["compared"], 6)
+        for value in ("001x0000", "??000000", "000", "0000", "", None):
+            broken = json.loads(text)
+            broken["trace"]["second"]["changes"][1][2] = value
+            path.write_text(json.dumps(broken))
+            self.refused("bad_run", "compare_arrays", self.COMPARE)
+        for change in ("gap", "more", "duplicate"):
+            broken = json.loads(text)
+            trace = broken["trace"]["first"]
+            if change == "gap":
+                trace["changes"].pop(0)
+            elif change == "more":
+                trace["more"] = 1
+            else:
+                trace["changes"][1][0] = 0
+            path.write_text(json.dumps(broken))
+            self.refused("bad_run", "compare_arrays", self.COMPARE)
 
 
 class LiveMedia(Case):
@@ -2107,6 +2195,18 @@ class Mcp(Case):
         if not dead:
             os.kill(child, signal.SIGKILL)
         self.assertTrue(dead)
+
+    def test_array_comparison_agrees_with_command_line(self):
+        args = dict(self.CONSOLE, frames=3, keep="arrays", trace={"a": "0x02000000@hex:4", "b": "0x02000004@hex:4"})
+        self.call("run", args)
+        request = {"run": "arrays", "field_a": "a", "field_b": "b", "lags": [0, 1], "stride": 4}
+        reply, failed = self.tool("compare_arrays", request)
+        self.assertFalse(failed, reply)
+        self.assertEqual(json.loads(reply), self.call("compare_arrays", request))
+        request["lags"] = [0, 0]
+        reply, failed = self.tool("compare_arrays", request)
+        self.assertTrue(failed)
+        self.assertEqual(json.loads(reply), json.loads(self.raw("compare_arrays", request).stdout))
 
     def test_every_argument_takes_the_type_its_schema_names(self):
         self.tool("run", dict(self.CONSOLE, frames=1, keep="k.json"))
