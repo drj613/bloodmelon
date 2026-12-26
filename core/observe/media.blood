@@ -32,8 +32,8 @@ fn read_media(v: std.json.Value, frames: u32, keep: str) -> Media fails { Fail }
     if !result.pictures && !result.sound {
         fail bad("media", "nothing requested", "set pictures or sound to true, or name a new file in png")
     }
-    if frames == 0u32 {
-        fail bad("media", "no frame to observe", "give one or more frames")
+    if frames == 0u32 && result.sound {
+        fail bad("media.sound", "no audio is produced in zero frames", "ask for pictures alone or run at least one frame")
     }
     result
 }

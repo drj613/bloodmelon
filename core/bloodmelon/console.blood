@@ -191,6 +191,7 @@ fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: n
     if q.frames == 0u32 {
         observe.sample_present(q, sys, ar, mut out)
         if q.hashes { ran.push(hex16(state_hash(c9, c7, sys, ar))) }
+        if q.media.pictures { media.add(q, 0u32, mut sys)? }
         return
     }
     for frame in 0u32..q.frames {

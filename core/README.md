@@ -94,6 +94,11 @@ Each row gives the request's zero-based frame and the console frame number.
 `audio` hashes the signed 16-bit little-endian stereo pairs at 48 kHz and
 `samples` counts those pairs. All three hashes use XXH64 with seed zero.
 
+In a session opened with `"pictures":true`, read the display without advancing
+the clock with `bloodmelon run '{"session":"a","frames":0,"media":{"png":"now.png"}}'`.
+The picture and its hashes occupy row 0. A state load clears both screens.
+The first new picture arrives when you run a frame. Sound also needs at least one frame.
+
 A short reply includes the first rows, the last row and the number omitted.
 Use `keep` for the full table, or query the file named by `kept_in` in a session.
 For runs with `"hashes":true`, query or compare with `"source":"hashes"`. Each

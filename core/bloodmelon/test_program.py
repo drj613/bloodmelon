@@ -476,6 +476,39 @@ class Arrays(Case):
 
 
 class LiveMedia(Case):
+    def test_current_picture_does_not_run_a_frame(self):
+        pathlib.Path(self.dir, "steps.nds").write_bytes(build_rom(COLOUR9, LEVEL7))
+        boot = {"rom": "steps.nds", "bios": "bios"}
+        self.call("open", dict(boot, session="now", pictures=True))
+        run = {"session": "now", "hashes": True}
+        past = self.call("run", dict(run, frames=3, keep="past", media={"png": "past.png"}))
+        current = dict(run, frames=0, media={"png": "now.png"})
+        self.refused("bad_request", "run", dict(current, media={"pictures": True, "sound": True}))
+        peek = self.call("run", dict(current, keep="here"))
+        self.assertEqual(peek["frames"], 0)
+        self.assertEqual(peek["hashes"], past["hashes"][-1:])
+        clocks = json.loads(pathlib.Path(self.dir, "here").read_text())["clocks"]
+        self.assertEqual(clocks, json.loads(pathlib.Path(self.dir, "past").read_text())["clocks"][-1:])
+        last = dict(past["media"]["last"], frame=0)
+        self.assertEqual(peek["media"]["rows"], [last])
+        self.assertEqual(peek["media"]["last"], last)
+        self.assertEqual(pathlib.Path(self.dir, "now.png").read_bytes(),
+                         pathlib.Path(self.dir, "past.png").read_bytes())
+        query = self.call("query", {"source": "media", "run": "here", "fields": ["top", "bottom"]})
+        self.assertEqual(query["rows"], [[0, last["top"], last["bottom"]]])
+        self.refused("file_exists", "run", current)
+        self.call("point", {"session": "now", "name": "third"})
+        after = self.call("run", dict(run, frames=1, media={"sound": True}))
+        control = self.call("run", dict(boot, frames=4, hashes=True, media={"pictures": True, "sound": True}))
+        self.assertNotEqual(last["top"], control["media"]["last"]["top"])
+        self.assertEqual(after["hashes"], control["hashes"][-1:])
+        self.assertEqual(after["media"]["last"]["audio"], control["media"]["last"]["audio"])
+        self.call("back", {"session": "now", "point": "third"})
+        restored = self.call("run", dict(current, media={"pictures": True}))
+        self.assertEqual(restored["media"]["last"], last)
+        self.assertEqual(restored["hashes"], peek["hashes"])
+        self.call("close", {"session": "now"})
+
     def test_last_picture_and_stereo_match_across_calls_and_rewind(self):
         both = {"pictures": True, "sound": True}
         whole = self.call("run", dict(self.CONSOLE, frames=5, media=both, hashes=True))
