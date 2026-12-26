@@ -35,6 +35,45 @@ and the [comparison with melonDS](core/README.md#judged). There is no window yet
 
 Each tool's README says how to build and run it.
 
+## Check a clean checkout
+
+On Linux x86-64, use Blood 0.0.23, Python 3, bash, Git, CMake, GNU make, GCC with C++17
+and zlib development headers. Give [refcore](tools/refcore/README.md) a separate clean Git checkout
+of upstream melonDS at `94f9bf534cdd1e8f89232607241aef6ca9f23882`. The build applies its
+instrumentation to a copy.
+
+```sh
+tools/check.sh --melonds /path/to/melonDS --test-roms /path/to/test-roms \
+    --rom game.nds --save game.sav --states states --input keys.txt --frames 600
+```
+
+This builds both sides, checks for lost writes, runs the core, client and judge tests,
+then checks the [hardware ROMs](tools/testroms/README.md). It runs the reference twice
+on the first state and compares both emulators on every frame of every state. The second
+comparison leaves out the per-frame save to check the ordinary rendering path too.
+
+Use `--state FILE` for a single state or `--states DIR` for all `.mln` files in one
+directory, including those with an extra `.gz` extension. Both options can repeat.
+The save and [input file](tools/refcore/README.md) are optional. Without input, all
+buttons stay released. For just the built-in tests, pass
+`--melonds DIR` alone. Omitted suites are reported as skipped. A missing test ROM in a
+requested suite, an unmatched frame or a failed check gives a nonzero exit status.
+
+The command prints a new results directory under `TMPDIR`, defaulting to
+`~/.cache/scratch/bloodmelon`. It holds the binaries, version and SHA-256 files,
+`hardware.tsv` and the reference check `repeat.json` for the requested checks.
+For each state in order, `with-state/1.json`, `with-state/2.json` and so on hold
+the [judge](tools/judge/README.md) reports for all 17 groups. The matching files
+under `without-state/` omit per-frame saves. Each report names its state. The ROM, save,
+states and input script are listed with their hashes in `inputs.sha256`. The files
+`melonds`, `source` and `source.sha256` identify the reference, the local revision and
+changes, and the contents of `core` and `tools` before the build. A source archive
+without a local Git revision is identified by its files.
+
+An interrupted report keeps its `.part` suffix. A hardware or adapter failure still
+lets the game comparisons run and gives the command a nonzero exit status. See
+`status` for skipped suites and the final result. Keep these local paths private.
+
 ## Goals, in order
 
 1. Match melonDS exactly: registers, memory, cycle counts, video and audio.
