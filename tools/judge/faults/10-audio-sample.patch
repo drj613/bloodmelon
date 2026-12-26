@@ -2,7 +2,7 @@ One mixer output sample is wrong.
 
 --- a/src/SPU.cpp
 +++ b/src/SPU.cpp
-@@ -1001,6 +1001,12 @@
+@@ -1002,6 +1002,12 @@
          output[1] &= 0xFFC0;
      }
  
@@ -14,4 +14,4 @@ One mixer output sample is wrong.
 +    }
      BlipTimer += spucycles;
      REFCORE_AUDIO(output[0], output[1]);
- 
+     REFCORE_NOTE(Sample, Host, (u16)output[0], (u16)output[1]);

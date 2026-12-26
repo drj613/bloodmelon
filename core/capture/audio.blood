@@ -1,4 +1,5 @@
-/// The audio of a range of positions as a WAV file, produced a segment at a time.
+/// The audio of a range of positions: listed by frame or by sample, or as a WAV file that
+/// is produced a segment at a time.
 namespace capture;
 
 /// The system clock in Hz, which sample periods count.
@@ -90,5 +91,176 @@ pub fn put_wav_answer(c: Capture, w: Wav, mut out: Json) needs { std.sys.Stdio }
     out.field_uint("samples", w.samples)
     out.field_uint("rate", w.rate)
     out.end_object()
+    out.finish()?
+}
+
+pub struct AudioQuery {
+    pub from: u64,
+    pub to: Option<u64>,
+    /// One row a sample. Otherwise one a frame.
+    pub samples: bool,
+    /// Only rows where it holds for the largest distance from 0 of either channel.
+    pub condition: Option<Condition>,
+    /// Rows to leave out at the front: where a cut answer stopped.
+    pub skip: u64,
+    /// Most rows in one answer.
+    pub limit: u64,
+}
+
+pub fn AudioQuery.new() -> AudioQuery {
+    AudioQuery { from: 0u64, to: Option.None, samples: false, condition: Option.None, skip: 0u64, limit: MEDIA_LIMIT }
+}
+
+fn left(pcm: u32) -> i64 { (pcm & 0xFFFFu32).to_u16().to_i16().to_i64() }
+
+fn right(pcm: u32) -> i64 { (pcm >> 16u32).to_u16().to_i16().to_i64() }
+
+fn put_sample_members(mut out: Json, s: SegmentData, at: u64) {
+    out.field_uint("clock", s.sample_clock[at])
+    out.field_uint("period", s.sample_period[at].to_u64())
+    out.key("left")
+    out.int(left(s.sample_pcm[at]))
+    out.key("right")
+    out.int(right(s.sample_pcm[at]))
+}
+
+/// The lowest and highest value of each channel.
+@derive(Copy)
+struct Level {
+    left: (i64, i64),
+    right: (i64, i64),
+}
+
+/// The level of samples `a..b` of a segment, or `None` if there are none.
+fn level(s: SegmentData, a: u64, b: u64) -> Option<Level> {
+    if a == b { return Option.None }
+    let l: (i64, i64) = (left(s.sample_pcm[a]), left(s.sample_pcm[a]))
+    let r: (i64, i64) = (right(s.sample_pcm[a]), right(s.sample_pcm[a]))
+    for i in a + 1u64..b {
+        let x: i64 = left(s.sample_pcm[i])
+        let y: i64 = right(s.sample_pcm[i])
+        l = (std.num.min(l.0, x), std.num.max(l.1, x))
+        r = (std.num.min(r.0, y), std.num.max(r.1, y))
+    }
+    Option.Some(Level { left: l, right: r })
+}
+
+/// The largest distance from 0.
+fn Level.peak(v: Level) -> u64 {
+    std.num.max(std.num.max(0i64 - v.left.0, v.left.1), std.num.max(0i64 - v.right.0, v.right.1)).to_u64()
+}
+
+fn put_range(mut out: Json, name: str, v: (i64, i64)) {
+    out.key(name)
+    out.begin_array()
+    out.int(v.0)
+    out.int(v.1)
+    out.end_array()
+}
+
+/// The sound of frame `k`, whose first sample is number `offset` of the capture.
+fn put_sound_row(mut out: Json, s: SegmentData, k: u64, offset: u64, v: Option<Level>) {
+    let a: u64 = s.sample_at[k]
+    let b: u64 = s.sample_at[k + 1u64]
+    out.begin_object()
+    out.field_uint("seq", s.first + k)
+    out.field_uint("frame", s.number[k])
+    out.field_uint("offset", offset)
+    out.field_uint("samples", b - a)
+    match v {
+        Option.Some(l) => {
+            out.field_uint("first_clock", s.sample_clock[a])
+            out.field_uint("last_clock", s.sample_clock[b - 1u64])
+            let one: bool = true
+            for i in a..b { if s.sample_period[i] != s.sample_period[a] { one = false } }
+            out.key("period")
+            if one { out.uint(s.sample_period[a].to_u64()) } else { out.null() }
+            put_range(mut out, "left", l.left)
+            put_range(mut out, "right", l.right)
+            out.field_uint("peak", l.peak())
+        }
+        Option.None => {
+            let names: [str; 6] = ["first_clock", "last_clock", "period", "left", "right", "peak"]
+            for i in 0..6u64 {
+                out.key(names[i])
+                out.null()
+            }
+        }
+    }
+    out.end_object()
+}
+
+/// The samples recorded before position `seq`.
+fn samples_before(c: Capture, seq: u64) -> u64 fails { Error } {
+    let s: SegmentData = SegmentData.new()
+    let n: u64 = 0u64
+    let at: u64 = 0u64
+    while at < seq {
+        s.load(c, c.segment_of(at), 0u32)?
+        at = std.num.min(seq, s.first + s.frames)
+        n += s.sample_at[at - s.first]
+    }
+    n
+}
+
+pub fn audio_query(c: Capture, q: AudioQuery, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    let want: Option<(Op, u64)> = match q.condition {
+        Option.Some(w) => Option.Some((w.op, w.unsigned()?)),
+        Option.None => Option.None,
+    }
+    let (from, to) = frame_range(c, q.from, q.to)?
+    let offset: u64 = if q.samples { 0u64 } else { samples_before(c, from)? }
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.key("rows")
+    out.begin_array()
+    let s: SegmentData = SegmentData.new()
+    let rows: u64 = 0u64
+    let skip: u64 = q.skip
+    let next: str = ""
+    let seq: u64 = from
+    while seq < to && next == "" {
+        if !s.holds(seq) { s.load(c, c.segment_of(seq), WANT_AUDIO)? }
+        let k: u64 = seq - s.first
+        let a: u64 = s.sample_at[k]
+        let n: u64 = s.sample_at[k + 1u64] - a
+        let units: u64 = if q.samples { n } else { 1u64 }
+        // Rows of this frame so far that the condition allows.
+        let passed: u64 = 0u64
+        for i in 0..units {
+            let v: Option<Level> = if q.samples { level(s, a + i, a + i + 1u64) } else { level(s, a, a + n) }
+            if want is .Some(w) {
+                let holds: bool = match v {
+                    Option.Some(l) => w.0.holds_unsigned(l.peak(), w.1),
+                    Option.None => false,
+                }
+                if !holds { continue }
+            }
+            passed += 1u64
+            if skip != 0u64 {
+                skip -= 1u64
+                continue
+            }
+            if rows == q.limit {
+                next = resume(seq, passed - 1u64)
+                break
+            }
+            if q.samples {
+                out.begin_object()
+                out.field_uint("seq", seq)
+                out.field_uint("frame", s.number[k])
+                out.field_uint("index", i)
+                put_sample_members(mut out, s, a + i)
+                out.end_object()
+            } else {
+                put_sound_row(mut out, s, k, offset, v)
+            }
+            rows += 1u64
+            out.drain()?
+        }
+        offset += n
+        seq += 1u64
+    }
+    end_rows(mut out, next)
     out.finish()?
 }

@@ -29,6 +29,7 @@ pub fn set_irq(mut sys: Sys, mut ar: Arena, num: u32, irq: u32) {
     let n: u64 = num.to_u64()
     let bit: u32 = 1u32 << irq
     if recording(sys) { record_set_irq(mut sys, num, irq) }
+    if sys.host.log_events { trace_event(mut sys, TRACE_IRQ_SET, num, irq, 0u32, 0u32) }
     sys.guest.irq.flags[n] |= bit
     update_irq(mut sys, num)
     // an enabled ARM7 interrupt ends sleep mode, whatever IME says

@@ -28,7 +28,7 @@ The exit status is 0 when every program agrees with the reference.
 | `stacks` | both kinds of matrix stack past their ends, and `GXSTAT` bit 15 written to clear the error |
 | `swap` | `SWAP_BUFFERS` twice in a frame, with no polygons, in each sorting and depth mode |
 | `ram` | more polygons than polygon RAM holds and more vertices than vertex RAM holds, and the overflow flag of `DISP3DCNT` |
-| `power` | `POWCNT1` turns each half of the engine off and on, in a command list, across VBlank and around writes to every register at every width |
+| `power` | `POWCNT1` turns each half of the engine off and on, in a command list, across VBlank and around writes to every register at every width and to the empty words from 0x040003C0 |
 | `vcount` | `VCOUNT` writes that move VBlank while the engine has work and a swap waiting |
 
 `cases/geometry.h` has the macros and routines the programs share, on top of

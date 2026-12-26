@@ -1,0 +1,405 @@
+/// A console from its files, a run on it and the run's answer. A run of its own, a session
+/// and each variant of a batch go through here, so they answer alike.
+namespace bloodmelon;
+
+/// What an operation answers: the text the command line prints and MCP returns.
+struct Reply {
+    text: str,
+    ok: bool,
+}
+
+fn error_text(f: observe.Fail) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", false)
+    observe.write_error(mut w, f)
+    w.end_object()
+    w.finish()
+}
+
+fn failed(f: observe.Fail) -> Reply {
+    Reply { text: error_text(f), ok: false }
+}
+
+fn io_failure(path: str, kind: std.sys.IoKind) -> observe.Fail {
+    observe.failure("io", "$path: $kind", "check the path and its permissions")
+}
+
+/// The object `a` with the members of the object `b` after its own.
+fn joined_objects(a: str, b: str) -> str {
+    if b == "{}" { return a.clone() }
+    let head: str = std.text.strip_suffix(a, "}") ?? a.clone()
+    let tail: str = std.text.strip_prefix(b, "{") ?? b.clone()
+    "$head,$tail"
+}
+
+const HEX: str = "0123456789abcdef"
+
+fn hex16(v: u64) -> str {
+    let out: str = ""
+    for i in 0u64..16u64 { out.push_byte(HEX.byte((v >> (60u64 - i * 4u64)) & 0xFu64)) }
+    out
+}
+
+fn digest(data: [u8]) -> str { hex16(nds.xxh64(data)) }
+
+fn read_file(what: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { observe.Fail } {
+    try { std.sys.Fs.read(path.clone())? } catch {
+        std.sys.IoError { path: _, kind } => fail observe.failure("no_file", "$what: cannot read $path: $kind", "check the path"),
+    }
+}
+
+fn map_file(what: str, path: str) -> std.ReadMap needs { std.sys.Fs } fails { observe.Fail } {
+    if path == "" { return std.ReadMap.empty() }
+    try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { path: _, kind } => fail observe.failure("no_file", "$what: cannot read $path: $kind", "check the path"),
+    }
+}
+
+fn unmap(move m: std.ReadMap) {
+    try { std.ReadMap.close(move m)? } catch {
+        _ => {},
+    }
+}
+
+/// Reject colliding names before a failed run can itself produce a kept result.
+fn check_outputs(q: observe.Request) needs { std.sys.Fs } fails { observe.Fail, std.sys.IoError } {
+    if q.media.png != "" && (q.keep != "" || q.record is .Some(_)) {
+        let used: Vec<str> = []
+        reserve_outputs(q, mut used)?
+    }
+    check_keep(q.keep)?
+    if q.keep != "" {
+        let probe: std.sys.AtomicFile = std.sys.AtomicFile.create(q.keep.clone(), 384u32)?
+        std.sys.AtomicFile.abort(move probe)
+    }
+}
+
+/// `keep` may name a new file or an earlier kept run, so that a slip cannot replace a
+/// savestate or a ROM.
+fn check_keep(path: str) needs { std.sys.Fs } fails { observe.Fail, std.sys.IoError } {
+    if path == "" || !std.sys.Fs.exists(path)? { return }
+    let there: std.ReadMap = map_file("keep", path)?
+    let ours: bool = observe.is_kept_run(there.view_of())
+    unmap(move there)
+    if !ours { fail observe.failure("bad_request", "keep: $path exists and is not a kept run", "name a new file") }
+}
+
+const STATE_LIMIT: u64 = 0x1000_0000
+
+/// A savestate's bytes, gzipped or not.
+fn unpack(path: str, move raw: Vec<u8>) -> Vec<u8> fails { observe.Fail } {
+    if raw.len() < 2u64 || raw[0u64] != 0x1Fu8 || raw[1u64] != 0x8Bu8 { return raw }
+    try { std.compress.gzip.decompress(raw, STATE_LIMIT)? } catch {
+        e => fail observe.failure("bad_state", "state: cannot decompress $path: $e", "name a savestate, gzipped or not"),
+    }
+}
+
+/// The hash of this program, which every answer carries.
+fn program_digest() -> str needs { std.sys.Fs } fails { observe.Fail } {
+    let program: Vec<u8> = read_file("this program", "/proc/self/exe")?
+    digest(program.view_of())
+}
+
+/// Loads the console `q` names into a new `sys`. `rom` is the mapped file of `q.rom`, which
+/// must stay mapped as long as the console runs. Returns what tells it apart from another.
+fn load(q: observe.Request, rom: [u8], mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut feed: nds.Feed) -> observe.Identity needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError } {
+    let bios9: Vec<u8> = read_file("bios", "${q.bios}/bios9.bin")?
+    let bios7: Vec<u8> = read_file("bios", "${q.bios}/bios7.bin")?
+    let save: Vec<u8> = if q.save == "" { Vec.new() } else { read_file("save", q.save)? }
+    let packed: Vec<u8> = if q.state == "" { Vec.new() } else { read_file("state", q.state)? }
+    let id: observe.Identity = observe.Identity {
+        build: program_digest()?,
+        bios: "${digest(bios9.view_of())}-${digest(bios7.view_of())}",
+        rom: if q.rom == "" { "" } else { digest(rom) },
+        save: if q.save == "" { "" } else { digest(save.view_of()) },
+        state: if q.state == "" { "" } else { digest(packed.view_of()) },
+        stream: q.stream.clone(),
+    }
+    if q.media.pictures { nds.draw_pictures(mut sys) } else { recorder.switch_on(q, mut sys) }
+    if q.state == "" {
+        observe.boot_console(bios9.view_of(), bios7.view_of(), rom, save.view_of(), mut c9, mut c7, mut sys, mut ar)?
+    } else {
+        let state: Vec<u8> = unpack(q.state, move packed)?
+        observe.load_console(bios9.view_of(), bios7.view_of(), rom, save.view_of(), move state, mut c9, mut c7, mut sys, mut ar)?
+    }
+    if q.stream != "" {
+        let Option.Some(opened) = nds.open_stream(q.stream, mut sys)? else {
+            fail observe.failure("bad_stream", "${q.stream} is not a recording of tools/refcore", "name one, or leave stream out")
+        }
+        feed = opened
+    }
+    id
+}
+
+fn push_u32(mut out: Vec<u8>, v: u32) {
+    for i in 0u32..4u32 { out.push((v >> (i * 8u32)).to_u8()) }
+}
+
+fn push_u64(mut out: Vec<u8>, v: u64) {
+    push_u32(mut out, v.to_u32())
+    push_u32(mut out, (v >> 32u64).to_u32())
+}
+
+fn push_cpu_state(mut out: Vec<u8>, c: nds.Cpu) {
+    for i in 0u64..16u64 { push_u32(mut out, c.r[i]) }
+    push_u32(mut out, c.cpsr)
+    for i in 0u64..8u64 { push_u32(mut out, c.r_fiq[i]) }
+    for i in 0u64..3u64 {
+        push_u32(mut out, c.r_svc[i])
+        push_u32(mut out, c.r_abt[i])
+        push_u32(mut out, c.r_irq[i])
+        push_u32(mut out, c.r_und[i])
+    }
+}
+
+/// A hash of the registers, the clocks, the RAMs, VRAM, the palettes and OAM.
+fn state_hash(c9: nds.Cpu, c7: nds.Cpu, sys: nds.Sys, ar: nds.Arena) -> u64 {
+    let out: Vec<u8> = []
+    push_cpu_state(mut out, c9)
+    push_cpu_state(mut out, c7)
+    push_u64(mut out, sys.guest.lines[0u64].ts)
+    push_u64(mut out, sys.guest.lines[1u64].ts)
+    push_u64(mut out, sys.guest.events.now)
+    push_u64(mut out, nds.xxh64(ar.b[nds.MAIN_RAM..nds.MAIN_RAM + nds.MAIN_RAM_LEN]))
+    push_u64(mut out, nds.xxh64(ar.b[nds.SWRAM..nds.SWRAM + nds.SWRAM_LEN]))
+    push_u64(mut out, nds.xxh64(ar.b[nds.WRAM7..nds.WRAM7 + nds.WRAM7_LEN]))
+    push_u64(mut out, nds.xxh64(ar.b[nds.ITCM..nds.ITCM + nds.ITCM_LEN]))
+    push_u64(mut out, nds.xxh64(ar.b[nds.DTCM..nds.DTCM + nds.DTCM_LEN]))
+    push_u64(mut out, nds.xxh64(ar.b[nds.VRAM..nds.VRAM + nds.VRAM_LEN]))
+    push_u64(mut out, nds.xxh64(ar.b[nds.PALETTE..nds.PALETTE + nds.PALETTE_LEN]))
+    push_u64(mut out, nds.xxh64(ar.b[nds.OAM..nds.OAM + nds.OAM_LEN]))
+    nds.xxh64(out.view_of())
+}
+
+/// What one run gave.
+struct Ran {
+    results: observe.Results,
+    /// One an observed frame. A recorded run has only the last one here.
+    hashes: Vec<str>,
+    media: MediaLog,
+    /// The run stopped inside a frame, so the console is not at a frame's end.
+    mid_frame: bool,
+    /// What the recorder adds to the answer, as an object.
+    recorded: str,
+}
+
+fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut server: Server, mut rec: recorder.Recorder, mut out: observe.Results, mut ran: Vec<str>, mut media: MediaLog, mut mid_frame: bool) needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    observe.prepare(q, mut sys, mut ar, mut out)?
+    check_media(q, sys)?
+    rec.start(q)?
+    if q.frames == 0u32 {
+        observe.sample_present(q, sys, ar, mut out)
+        if q.hashes { ran.push(hex16(state_hash(c9, c7, sys, ar))) }
+        return
+    }
+    for frame in 0u32..q.frames {
+        if q.media.sound && frame >= q.from {
+            sys.host.audio.read = sys.host.audio.write
+            sys.host.audio.overflow = false
+        }
+        observe.begin_frame(q, frame, mut feed, mut sys, mut ar)?
+        rec.begin(q, frame, mut sys, mut out)
+        mid_frame = true
+        loop {
+            let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
+            if observe.take_stop(q, frame, stop, mut feed, mut c9, mut c7, mut sys, mut ar, mut out)? { break }
+        }
+        mid_frame = false
+        let hash: u64 = 0u64
+        if q.hashes && frame >= q.from {
+            hash = state_hash(c9, c7, sys, ar)
+            if q.record is .Some(_) { ran.clear() }
+            ran.push(hex16(hash))
+        }
+        let goes_on: bool = observe.end_frame(q, frame, sys, ar, mut out)
+        rec.add(q, frame, hash, sys, ar, mut out)?
+        if (q.media.pictures || q.media.sound) && frame >= q.from { media.add(q, frame, mut sys)? }
+        if !goes_on { break }
+        if frame + 1u32 < q.frames && server.asked_to_stop() {
+            out.stopped = observe.STOP_ASKED
+            break
+        }
+    }
+}
+
+/// Runs `q` on the console and takes its breaks and watches off again. `server` is asked
+/// after every frame whether a client wants the run to stop.
+fn drive(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut server: Server, mut rec: recorder.Recorder) -> Ran needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } {
+    let out: observe.Results = observe.Results.new(q)
+    let hashes: Vec<str> = []
+    let mid_frame: bool = false
+    let media: MediaLog = MediaLog { retain: q.keep != "" || (server.listen >= 0i32 && q.record is .None) }
+    try {
+        run_frames(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut server, mut rec, mut out, mut hashes, mut media, mut mid_frame)?
+    } catch {
+        observe.Fail { code, message, next } => out.fail_with(observe.Fail { code, message, next }),
+        std.sys.IoError { path, kind } => out.fail_with(io_failure(path, kind)),
+    }
+    let recorded: str = rec.finish(q, mid_frame, mut sys, ar, mut out)
+    if out.failed is .None && q.media.png != "" && media.total != 0u64 {
+        try {
+            export_picture(q.media.png, sys)?
+            media.exported = true
+        } catch {
+            observe.Fail { code, message, next } => out.fail_with(observe.Fail { code, message, next }),
+            std.sys.IoError { path, kind } => out.fail_with(io_failure(path, kind)),
+        }
+    }
+    for i in 0..q.breaks.len() {
+        let n: u64 = q.breaks[i].num.to_u64()
+        nds.remove_hook(mut sys.host.hooks[n], q.breaks[i].pc)
+    }
+    sys.host.watches.ranges.clear()
+    sys.host.watches.hits.clear()
+    // the save memory's written ranges are for a host that writes a save file
+    sys.host.cart.saved.clear()
+    Ran { results: move out, hashes: move hashes, media: move media, mid_frame, recorded: move recorded }
+}
+
+/// The answer as `limits` cut it, with the hashes and the members of the object `extra`.
+fn render(id: observe.Identity, q: observe.Request, ran: Ran, limits: observe.Limits, kept: bool, extra: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    observe.write_answer(mut w, id, q, ran.results, limits, kept)
+    let text: str = w.finish()
+    if q.hashes {
+        let h: std.json.Writer = std.json.Writer.new()
+        h.begin_object()
+        h.key("hashes")
+        h.begin_array()
+        let held: u64 = ran.hashes.len()
+        let shown: u64 = if held < limits.changes { held } else { limits.changes }
+        for i in 0..shown { h.str(ran.hashes[i]) }
+        h.end_array()
+        if q.record is .Some(to) {
+            let completed: u64 = ran.results.observed_frames(q)
+            let frames: u64 = if completed < ran.results.in_file { completed } else { ran.results.in_file }
+            let both: u64 = if completed <= frames { shown } else { 0u64 }
+            if frames > both { h.field_str("more_hashes", "${frames - both} more; inspect reads them from ${to.file}") }
+        } else if held > shown && kept {
+            h.field_str("more_hashes", "${held - shown} more. Use query with \"source\":\"hashes\" and \"offset\":$shown")
+        } else if held > shown {
+            h.field_str("more_hashes", "${held - shown} more; run again with \"from\": ${q.from.to_u64() + shown}, or with \"keep\"")
+        }
+        h.end_object()
+        text = joined_objects(text, h.finish())
+    }
+    text = with_media(move text, q.media, ran.media, limits.changes)
+    joined_objects(text, extra)
+}
+
+/// Most bytes of a reply.
+pub const REPLY_LIMIT: u64 = 48_000
+
+/// The answer of a run within `budget` bytes, with fewer rows of each list until it fits.
+fn answer_within(id: observe.Identity, q: observe.Request, ran: Ran, budget: u64, kept: bool, extra: str) -> str {
+    let steps: [observe.Limits; 4] = [
+        observe.Limits { changes: 50u64, walks: 5u64, entries: 32u64, rows: 10u64 },
+        observe.Limits { changes: 20u64, walks: 3u64, entries: 16u64, rows: 5u64 },
+        observe.Limits { changes: 5u64, walks: 1u64, entries: 4u64, rows: 2u64 },
+        observe.Limits { changes: 1u64, walks: 1u64, entries: 1u64, rows: 1u64 },
+    ]
+    let text: str = render(id, q, ran, observe.ANSWER, kept, extra)
+    for i in 0u64..4u64 {
+        if text.len() <= budget { break }
+        text = render(id, q, ran, steps[i], kept, extra)
+    }
+    let next: str = if q.record is .Some(_) { "use inspect on the recording" }
+        else if kept { "pick from the kept run with query" }
+        else { "ask for fewer or smaller values, or run with \"keep\" and pick from it with query" }
+    cut_to(move text, budget, next)
+}
+
+/// What an answer says when it left out a part of the result.
+const CUT_MARKS: [str; 6] = ["\"more\":\"", "\"more_writers\":", "\"lag_count\":", "\"more_hashes\":", "\"omitted\":", "\"cut\":true"]
+
+fn is_cut(text: str) -> bool {
+    for i in 0u64..CUT_MARKS.len {
+        if std.text.contains(text, CUT_MARKS[i]) { return true }
+    }
+    false
+}
+
+/// The console has already advanced. Keep its observations and the position
+/// reached even if the file cannot be published.
+fn keep_result(path: str, id: observe.Identity, q: observe.Request, mut ran: Ran) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if path == "" { return false }
+    let failure: observe.Fail = try { write_kept(path, id, q, ran)?; return true } catch {
+        observe.Fail { code, message, next } => observe.Fail { code, message, next },
+        std.sys.IoError { path: at, kind } => io_failure(at, kind),
+    }
+    if ran.results.failed is .Some(original) {
+        ran.results.fail_with(observe.failure(original.code, "${original.message}. Could not keep the run. ${failure.message}", original.next))
+    } else {
+        ran.results.fail_with(failure)
+    }
+    false
+}
+
+/// Writes the whole result of a run to `path` for `query` and `compare`.
+fn write_kept(path: str, id: observe.Identity, q: observe.Request, ran: Ran) needs { std.sys.Fs, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let w: std.json.Writer = std.json.Writer.new()
+    observe.write_answer(mut w, id, q, ran.results, observe.EVERY, true)
+    let text: str = w.finish()
+    if q.hashes {
+        let h: std.json.Writer = std.json.Writer.new()
+        h.begin_object()
+        h.key("hashes")
+        h.begin_array()
+        for i in 0..ran.hashes.len() { h.str(ran.hashes[i]) }
+        h.end_array()
+        h.end_object()
+        text = joined_objects(text, h.finish())
+    }
+    text = with_media(move text, q.media, ran.media, observe.EVERY.changes)
+    if std.sys.Fs.exists(path)? {
+        check_keep(path)?
+        std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text))?
+    } else {
+        write_new(path, std.bytes.of_str(text))?
+    }
+}
+
+/// The members that say what happened: an answer that is cut still has them.
+const CUT_KEEPS: [str; 11] = ["error", "session", "pid", "session_frame", "at", "broken", "kept_in", "replaced", "recorded", "frames", "stopped"]
+
+/// The answer `text` when it fits in `budget` bytes, else its start, its length and the
+/// members of `CUT_KEEPS`. `next` says how to get the rest.
+fn cut_to(move text: str, budget: u64, next: str) -> str {
+    if text.len() <= budget { return text }
+    let ok: bool = !std.text.starts_with(text, "{\"ok\":false")
+    let whole: std.json.Value = try { std.json.decode<std.json.Value>(text)? } catch { _ => std.json.Value.Null }
+    // a byte of the start can take six in the string
+    let take: u64 = budget / 8u64
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", ok)
+    for i in 0u64..CUT_KEEPS.len {
+        if observe.member(whole, CUT_KEEPS[i]) is .Some(v) { w.field(CUT_KEEPS[i], v) }
+    }
+    w.field_bool("cut", true)
+    w.field_u64("bytes", text.len())
+    w.field_u64("limit", budget)
+    w.field_str("next", next)
+    w.field_str("start", std.text.from_utf8_lossy(std.bytes.of_str(text)[0u64..take]))
+    w.end_object()
+    w.finish()
+}
+
+/// `run` without a session: a console for this one request.
+fn run_alone(q: observe.Request, mut ar: nds.Arena) -> Reply needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    check_outputs(q)?
+    let rom: std.ReadMap = map_file("rom", q.rom)?
+    defer unmap(move rom)
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let sys: nds.Sys = nds.Sys.new()
+    let feed: nds.Feed = nds.Feed { path: "" }
+    let id: observe.Identity = load(q, rom.view_of(), mut c9, mut c7, mut sys, mut ar, mut feed)?
+    let rec: recorder.Recorder = recorder.Recorder.new(q, id)?
+    let server: Server = Server.none()
+    let ran: Ran = drive(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut server, mut rec)
+    let kept: bool = keep_result(q.keep, id, q, mut ran)
+    let ok: bool = ran.results.failed is .None
+    Reply { text: answer_within(id, q, ran, REPLY_LIMIT, kept, ran.recorded), ok }
+}

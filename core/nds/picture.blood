@@ -1,17 +1,90 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// What a console that draws keeps outside its state: the 3D renderer's buffers and both
-/// screens. A console that never draws has none.
+/// What a console that draws keeps outside its state: the framebuffers. A console that
+/// never draws has none.
 namespace nds;
+
+// Why a framebuffer row does not hold what drawing every frame leaves in it.
+/// A frame that was not drawn left the row as it was.
+const ROW_MISSING: u8 = 1
+
+/// 256 x 192, one screen. A framebuffer is the top screen and then the bottom one.
+const SCREEN_PIXELS: u64 = 49152
 
 @derive(Copy)
 pub struct Picture {
-    raster: render3d.Raster = render3d.Raster {},
-    /// The framebuffers, 256 x 192 each, the top screen first.
-    screens: [u32; 98304] = [0u32; 98304],
-    /// The block does not hold what drawing every frame leaves in it, because a frame was
-    /// skipped or a snapshot without a block restored. A snapshot leaves out a stale block.
-    stale: bool = false,
+    /// Frames are drawn into the two in turn (`Video.back`). A pixel is 0xFFRRGGBB, or 0
+    /// where nothing has been drawn.
+    buffers: [[u32; 98304]; 2] = [[0u32; 98304]; 2],
+    /// ROW_* of each framebuffer's rows.
+    rows: [[u8; 192]; 2] = [[0u8; 192]; 2],
+}
+
+/// Why a console has no picture to give.
+pub enum PictureError {
+    NoBlock,
+    /// A row of the screens, 0 to 191, that no drawn frame wrote.
+    RowMissing(u32),
+}
+
+pub fn picture_error_text(e: PictureError) -> str {
+    match e {
+        .NoBlock => "this console draws no picture: call draw_pictures before the boot or the load",
+        .RowMissing(row) => "row $row of the picture was left by a frame that was not drawn: draw every frame",
+    }
+}
+
+/// Gives the console a picture block and a rasteriser, and with them pictures. A block that
+/// joins a console that has run does not hold what its frames drew.
+@inline(never)
+pub fn draw_pictures(mut sys: Sys) {
+    need_renderer(mut sys)
+    if sys.host.picture.len() != 0u64 { return }
+    sys.host.picture.push(Picture {})
+    mark_missing(mut sys.host.picture[0u64])
+}
+
+/// The picture of the last finished frame, the reference's front buffer: the top screen
+/// and then the bottom one.
+pub fn finished_picture(sys: Sys, mut out: [u32; 98304]) -> Option<PictureError> {
+    if sys.host.picture.len() == 0u64 { return .Some(.NoBlock) }
+    let front: u64 = (sys.guest.video.back ^ 1u32).to_u64()
+    for row in 0u64..192u64 {
+        if (sys.host.picture[0u64].rows[front][row] & ROW_MISSING) != 0u8 {
+            return .Some(.RowMissing(row.to_u32()))
+        }
+    }
+    let _: u64 = std.slice.copy_from(mut out[0u64..SCREEN_PIXELS * 2u64],
+                                     sys.host.picture[0u64].buffers[front][0u64..SCREEN_PIXELS * 2u64])
+    .None
+}
+
+/// A frame is being run that is drawn.
+@inline
+fn drawing(sys: Sys) -> bool { sys.host.picture.len() != 0u64 && sys.guest.video.drawing }
+
+/// True if a frame that was not drawn has left a row. A snapshot leaves out such a block.
+fn stale(p: Picture) -> bool {
+    for n in 0u64..2u64 {
+        for row in 0u64..192u64 {
+            if (p.rows[n][row] & ROW_MISSING) != 0u8 { return true }
+        }
+    }
+    false
+}
+
+/// No row holds what it should.
+fn mark_missing(mut p: Picture) {
+    for n in 0u64..2u64 { std.slice.fill(mut p.rows[n], ROW_MISSING) }
+}
+
+/// `GPU::Stop`: the console is turned off, and every framebuffer row is black.
+fn black_screens(mut sys: Sys) {
+    if sys.host.picture.len() == 0u64 { return }
+    for n in 0u64..2u64 {
+        std.slice.fill(mut sys.host.picture[0u64].buffers[n], 0u32)
+        std.slice.fill(mut sys.host.picture[0u64].rows[n], 0u8)
+    }
 }
 
 /// Assigning one element of a `Vec` to another builds a copy of the block on the stack

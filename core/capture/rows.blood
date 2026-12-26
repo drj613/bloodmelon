@@ -167,7 +167,7 @@ pub fn row_query(c: Capture, q: RowQuery, mut out: Json) needs { std.sys.Stdio }
                 matched += 1u64
                 if seq == q.from && matched <= q.skip { continue }
                 if rows == q.limit {
-                    next = if matched == 1u64 { "--from $seq" } else { "--from $seq --skip ${matched - 1u64}" }
+                    next = resume(seq, matched - 1u64)
                     break
                 }
                 put_table_row(mut out, s, k, c.index.tables[t], s.tables[t], row)
@@ -177,9 +177,6 @@ pub fn row_query(c: Capture, q: RowQuery, mut out: Json) needs { std.sys.Stdio }
             seq += 1u64
         }
     }
-    out.end_array()
-    out.field_bool("cut", next != "")
-    if next != "" { out.field_string("next", next) }
-    out.end_object()
+    end_rows(mut out, next)
     out.finish()?
 }

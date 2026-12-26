@@ -1,0 +1,198 @@
+/// A session's side of its socket. One connection carries one request, a line of JSON, and
+/// gets one answer, a line of JSON. A request cut off before its newline is dropped, and a
+/// client that reads nothing does not hold the session up.
+namespace bloodmelon;
+
+/// Changes when the messages between a client and a session change.
+const PROTOCOL: u32 = 1
+/// Most bytes of a request with its newline.
+const REQUEST_LIMIT: u64 = 0x100_0000
+/// Connections read at once; more wait in the socket's queue.
+const MAX_CONNECTIONS: u64 = 12
+/// How long a connection may take to send its request.
+const SLOW_NS: u64 = 10_000_000_000
+/// How long a client may leave its answer unread.
+const SEND_NS: u64 = 5_000_000_000
+const EAGAIN_FLAGS: i32 = 0x40     // MSG_DONTWAIT
+
+struct Connection {
+    fd: i32,
+    inbox: Vec<u8>,
+    since: u64,
+}
+
+/// A request that waits for its turn.
+struct Incoming {
+    fd: i32,
+    cwd: str,
+    op: str,
+    args: std.json.Value,
+}
+
+struct Server {
+    /// -1 when nothing listens: a run of its own.
+    listen: i32 = -1i32,
+    signal: i32 = -1i32,
+    connections: Vec<Connection> = Vec.new(),
+    queue: Vec<Incoming> = Vec.new(),
+    /// The connection whose request is being carried out, or -1.
+    client: i32 = -1i32,
+    /// What `status` answers while a run or batch is going.
+    status: str = "",
+    /// A client asked the run to stop.
+    stop: bool = false,
+    /// SIGTERM, SIGINT or SIGHUP arrived: end the session.
+    ended: bool = false,
+}
+
+fn Server.none() -> Server { Server {} }
+
+/// Writes `text` and a newline to the client and closes. A client that is gone, or takes
+/// longer than `SEND_NS`, gets less of it.
+fn send_reply(fd: i32, text: str) needs { Posix, std.os.Libc } {
+    let line: str = "$text\n"
+    let bytes: [u8] = std.bytes.of_str(line)
+    let at: u64 = 0u64
+    let until: u64 = std.perf.now_ns() + SEND_NS
+    while at < bytes.len() && std.perf.now_ns() < until {
+        let n: i64 = Posix.send(fd, bytes[at..bytes.len()], MSG_NOSIGNAL | EAGAIN_FLAGS)
+        if n > 0i64 {
+            at += n.to_u64()
+            continue
+        }
+        let wait: std.os.PollBatch = std.os.poll_batch(fd, std.os.POLLOUT)
+        let ready: i32 = poll_once(mut wait, 1u64, 100i32)
+        if ready > 0i32 && (wait.items[0u64].revents & (std.os.POLLERR | std.os.POLLHUP)) != 0i16 { break }
+    }
+    close_raw(fd)
+}
+
+fn poll_once(mut batch: std.os.PollBatch, count: u64, timeout_ms: i32) -> i32 needs { std.os.Libc } {
+    try { std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(count), timeout_ms)? } catch {
+        std.os.Errno { code: _ } => 0i32,
+    }
+}
+
+fn accept_on(listen: i32) -> i32 needs { std.os.Libc } {
+    let f: std.os.Fd = std.os.from_raw(listen)
+    let got: i32 = try { std.os.into_raw(std.os.unix_accept(f)?) } catch { std.os.Errno { code: _ } => -1i32 }
+    let _: i32 = std.os.into_raw(move f)
+    got
+}
+
+fn newline_at(bytes: Vec<u8>, from: u64) -> Option<u64> {
+    for i in from..bytes.len() {
+        if bytes[i] == 10u8 { return Option.Some(i) }
+    }
+    Option.None
+}
+
+/// The request of a complete line, or the answer that says what is wrong with it.
+fn read_request(fd: i32, line: [u8]) -> Incoming fails { observe.Fail } {
+    let text: str = std.text.from_utf8_lossy(line)
+    let v: std.json.Value = parse_json("the request", text)?
+    let version: u32 = number_of(v, "protocol", 0u32, 0xFFFF_FFFFu32, 0u32)?
+    let op: str = text_of(v, "op")?
+    if version != PROTOCOL && op != "close" {
+        fail observe.failure("version", "this session was opened by another build of bloodmelon", "close it, then open it again")
+    }
+    let args: std.json.Value = observe.required("", v, "args")?
+    Incoming { fd, cwd: text_of(v, "cwd")?, op, args }
+}
+
+/// Takes new connections and what has arrived, waiting at most `timeout_ms` for any.
+fn Server.pump(mut s: Server, timeout_ms: i32) needs { Posix, std.os.Libc } {
+    if s.listen < 0i32 { return }
+    let batch: std.os.PollBatch = std.os.poll_batch(s.listen, std.os.POLLIN)
+    if s.connections.len() >= MAX_CONNECTIONS { batch.items[0u64].fd = -1i32 }
+    batch.items[1u64] = std.os.PollFd { fd: s.signal, events: std.os.POLLIN, revents: 0i16 }
+    let count: u64 = s.connections.len()
+    for i in 0u64..count {
+        batch.items[2u64 + i] = std.os.PollFd { fd: s.connections[i].fd, events: std.os.POLLIN, revents: 0i16 }
+    }
+    // a connection still sending has a deadline
+    let wait: i32 = if count != 0u64 && (timeout_ms < 0i32 || timeout_ms > 1000i32) { 1000i32 } else { timeout_ms }
+    if poll_once(mut batch, 2u64 + count, wait) < 0i32 { return }
+    if (batch.items[1u64].revents & std.os.POLLIN) != 0i16 { s.ended = true }
+    let now: u64 = std.perf.now_ns()
+    let still: Vec<Connection> = []
+    for i in 0u64..count {
+        let fd: i32 = s.connections[i].fd
+        let ready: bool = batch.items[2u64 + i].revents != 0i16
+        let inbox: Vec<u8> = std.mem.replace(mut s.connections[i].inbox, Vec.new())
+        let before: u64 = inbox.len()
+        let open: bool = !ready || read_some(fd, mut inbox)
+        let end: Option<u64> = newline_at(inbox, before)
+        let bytes: u64 = if end is .Some(at) { at + 1u64 } else { inbox.len() }
+        if bytes > REQUEST_LIMIT {
+            send_reply(fd, error_text(observe.failure("bad_request", "a request of more than $REQUEST_LIMIT bytes", "ask for less at once")))
+        } else if end is .Some(at) {
+            try {
+                s.queue.push(read_request(fd, inbox[0u64..at])?)
+            } catch {
+                observe.Fail { code, message, next } => send_reply(fd, error_text(observe.Fail { code, message, next })),
+            }
+        } else if !open || now - s.connections[i].since > SLOW_NS {
+            // cut off before its end: nothing was asked
+            close_raw(fd)
+        } else {
+            still.push(Connection { fd, inbox: move inbox, since: s.connections[i].since })
+        }
+    }
+    if (batch.items[0u64].revents & std.os.POLLIN) != 0i16 {
+        let fd: i32 = accept_on(s.listen)
+        if fd >= 0i32 { still.push(Connection { fd, inbox: Vec.new(), since: now }) }
+    }
+    s.connections = move still
+}
+
+/// Takes the request at the front of the queue: `reply` answers it.
+fn Server.take(mut s: Server) -> Option<Incoming> {
+    let Option.Some(r) = s.queue.try_remove(0u64) else { return Option.None }
+    s.client = r.fd
+    Option.Some(move r)
+}
+
+/// Answers the request `take` gave. The process of a branch has let go of it: its parent
+/// answers.
+fn Server.reply(mut s: Server, text: str) needs { Posix, std.os.Libc } {
+    if s.client < 0i32 { return }
+    send_reply(s.client, text)
+    s.client = -1i32
+}
+
+/// During a run or batch: answers `stop` and `status` at once and leaves the rest queued.
+/// True when the run should stop.
+fn Server.asked_to_stop(mut s: Server) -> bool needs { Posix, std.os.Libc } {
+    if s.listen < 0i32 { return false }
+    s.pump(0i32)
+    if s.ended { s.stop = true }
+    let waiting: Vec<Incoming> = std.mem.replace(mut s.queue, Vec.new())
+    for i in 0..waiting.len() {
+        let fd: i32 = waiting[i].fd
+        if waiting[i].op == "stop" {
+            s.stop = true
+            send_reply(fd, "{\"ok\":true,\"running\":true}")
+        } else if waiting[i].op == "status" {
+            send_reply(fd, s.status)
+        } else {
+            // close ends the run first
+            if waiting[i].op == "close" { s.stop = true }
+            s.queue.push(Incoming { fd, cwd: waiting[i].cwd.clone(), op: waiting[i].op.clone(), args: waiting[i].args.clone() })
+        }
+    }
+    s.stop
+}
+
+/// Closes the socket and every connection, for a child of `fork`, whose parent serves them.
+/// The descriptor of the signals stays: it tells a child that polls it of the child's own.
+fn Server.forget(mut s: Server) needs { Posix } {
+    close_raw(s.listen)
+    close_raw(s.client)
+    for i in 0..s.connections.len() { close_raw(s.connections[i].fd) }
+    for i in 0..s.queue.len() { close_raw(s.queue[i].fd) }
+    s.connections = Vec.new()
+    s.queue = Vec.new()
+    s.listen = -1i32
+    s.client = -1i32
+}

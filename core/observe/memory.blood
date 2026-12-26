@@ -34,30 +34,54 @@ pub fn is_register(sys: nds.Sys, num: u32, addr: u32) -> bool {
     space == nds.SPACE_IO9 || space == nds.SPACE_IO7
 }
 
-/// Writes the low `size` bytes of `value` at `addr` as a debugger would, with no clocks.
-/// False, having written nothing, when a byte is a register, BIOS, empty space, or video
-/// memory that is not mapped or has no power.
-pub fn poke(mut sys: nds.Sys, mut ar: nds.Arena, num: u32, addr: u32, size: u32, value: u32) -> bool {
+/// The low 32 bits of a value: a signed one as two's complement.
+pub fn low_word(v: i64) -> u32 { (v.to_u64() & 0xFFFF_FFFFu64).to_u32() }
+
+/// `old` changed by `value` as `op` says.
+pub fn combine(op: PokeOp, old: u32, value: u32) -> u32 {
+    match op {
+        .Set => value,
+        .Or => old | value,
+        .AndNot => old & ~value,
+    }
+}
+
+/// Writes the low `size` bytes of `value` at `addr`, or changes their bits as `op` says, as
+/// a debugger would: with no clocks, and seen by no watch. When one of the bytes is a
+/// register, BIOS, empty space, or video memory that is not mapped or has no power, it
+/// writes nothing and says which.
+pub fn poke(mut sys: nds.Sys, mut ar: nds.Arena, num: u32, addr: u32, size: u32, op: PokeOp, value: u32) -> Option<str> {
     for i in 0u32..size {
-        let p: nds.Place = nds.cpu_place(sys, num, addr.wrapping_add(i))
-        let ram: bool = nds.ram_offset(p) is .Some(_) && p.space != nds.SPACE_BIOS9 && p.space != nds.SPACE_BIOS7
-        if !ram && !(video(p) && nds.video_mapped(sys, num, addr.wrapping_add(i))) { return false }
+        let at: u32 = addr.wrapping_add(i)
+        let p: nds.Place = nds.cpu_place(sys, num, at)
+        let what: str = if p.space == nds.SPACE_IO9 || p.space == nds.SPACE_IO7 {
+            "an I/O register"
+        } else if p.space == nds.SPACE_BIOS9 || p.space == nds.SPACE_BIOS7 {
+            "BIOS ROM"
+        } else if video(p) {
+            if nds.video_mapped(sys, num, at) { continue }
+            "video memory that keeps no write"
+        } else {
+            if nds.ram_offset(p) is .Some(_) { continue }
+            "not mapped"
+        }
+        return Option.Some("${hex8(at)} is $what")
     }
     for i in 0u32..size {
         let at: u32 = addr.wrapping_add(i)
         let byte: u32 = (value >> (i << 3u32)) & 0xFFu32
         let p: nds.Place = nds.cpu_place(sys, num, at)
         match nds.ram_offset(p) {
-            Option.Some(o) => ar.b[o] = byte.to_u8(),
+            Option.Some(o) => ar.b[o] = combine(op, ar.b[o].to_u32(), byte).to_u8(),
             Option.None => {
                 // the video bus takes no byte writes: write the halfword around it
                 let half: u32 = at & ~1u32
                 let shift: u32 = (at & 1u32) << 3u32
                 let old: u32 = nds.video_read(sys, ar, num, 16u32, half)
-                let new: u32 = (old & ~(0xFFu32 << shift)) | (byte << shift)
-                nds.video_write(mut sys, mut ar, num, 16u32, half, new)
+                let new: u32 = combine(op, (old >> shift) & 0xFFu32, byte) & 0xFFu32
+                nds.video_write(mut sys, mut ar, num, 16u32, half, (old & ~(0xFFu32 << shift)) | (new << shift))
             }
         }
     }
-    true
+    Option.None
 }

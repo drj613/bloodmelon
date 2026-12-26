@@ -3,8 +3,10 @@ Package {
     version: "0.1.0"
     entry: "bloodmelon.main"
     deps: [
+        Dep { name: "capture", source: .Path { path: "../capture" } },
         Dep { name: "nds", source: .Path { path: "../nds" }, allow_ffi: true },
         Dep { name: "observe", source: .Path { path: "../observe" }, allow_ffi: true },
+        Dep { name: "recorder", source: .Path { path: "../recorder" }, allow_ffi: true },
     ]
-    ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect"] }
+    ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect", "fork", "waitpid", "_exit", "setsid", "chdir", "pipe2", "close", "close_range", "dup2", "send", "getuid", "getppid", "prctl"] }
 }

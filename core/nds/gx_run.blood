@@ -81,13 +81,21 @@ pub fn gx_cycles(mut sys: Sys) -> u32 {
 pub fn gx_vblank(mut sys: Sys) {
     if recording(sys) { record_gx_vblank(mut sys) }
     if sys.guest.gx.geometry_enabled {
-        if sys.guest.gx.rendering_enabled { latch_render_registers(mut sys.guest.gx) }
+        if sys.guest.gx.rendering_enabled {
+            latch_render_registers(mut sys.guest.gx)
+            if !sys.guest.gx.render_frame_identical { replace_inputs(mut sys.guest.gx, .Replaced) }
+        }
         let opaque: u32 = sys.guest.gx.geometry.num_opaque_polygons
         let vertices: u32 = sys.guest.gx.geometry.num_vertices
         sys.guest.gx.geometry.vblank(mut sys.guest.gx.ram, sys.guest.gx.rendering_enabled)
         if recording(sys) { record_gx_render_list(mut sys, opaque, vertices) }
     }
     if recording(sys) { close_call(mut sys) }
+}
+
+/// The last picture's registers and polygons are gone. The first cause is the one told.
+fn replace_inputs(mut g: Gx, why: Inputs) {
+    if g.inputs is .Kept { g.inputs = why }
 }
 
 /// Whether the registers to latch are those the last frame was drawn with. The fog shift is
@@ -126,6 +134,7 @@ fn latch_render_registers(mut g: Gx) {
 /// `SetEnabled`: the POWCNT1 bits of the two halves.
 pub fn gx_enable(mut sys: Sys, geometry: u32, rendering: u32) {
     if recording(sys) { record_gx_enable(mut sys, geometry, rendering) }
+    if rendering == 0u32 && sys.guest.gx.rendering_enabled { replace_inputs(mut sys.guest.gx, .PoweredOff) }
     sys.guest.gx.geometry_enabled = geometry != 0u32
     sys.guest.gx.rendering_enabled = rendering != 0u32
     if rendering == 0u32 { reset_rendering_state(mut sys.guest.gx) }

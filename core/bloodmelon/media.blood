@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace bloodmelon;
+
+@derive(Copy)
+struct MediaRow {
+    frame: u32,
+    console_frame: u32,
+    top: u64 = 0,
+    bottom: u64 = 0,
+    samples: u64 = 0,
+    audio: u64 = 0,
+}
+
+/// The live reply has a bounded prefix and the last frame even when the prefix
+/// is cut. A kept run, like its other tables, contains all rows.
+struct MediaLog {
+    rows: Vec<MediaRow> = Vec.new(),
+    last: Option<MediaRow> = .None,
+    total: u64 = 0,
+    exported: bool = false,
+    retain: bool = false,
+}
+
+fn check_media(q: observe.Request, sys: nds.Sys) needs { std.sys.Fs } fails { observe.Fail, std.sys.IoError } {
+    let needs_picture: bool = q.media.pictures
+    if q.record is .Some(to) { needs_picture = needs_picture || to.pictures }
+    if needs_picture && sys.host.picture.len() == 0u64 {
+        fail observe.failure("picture_unavailable", "the session was opened without pictures", "open a new session with \"pictures\":true")
+    }
+    let path: str = q.media.png
+    if path != "" && std.sys.Fs.exists(path)? {
+        fail observe.failure("file_exists", "media.png: $path already exists", "name a new output file")
+    }
+}
+
+const SCREEN: u64 = 49152
+
+@inline(never)
+fn read_screens(sys: nds.Sys, mut screens: [u32; 98304]) fails { observe.Fail } {
+    if nds.finished_picture(sys, mut screens) is .Some(e) {
+        fail observe.failure("picture_unavailable", nds.picture_error_text(e), "start with pictures enabled and draw every frame")
+    }
+}
+
+/// The judge hashes little-endian 0xFFRRGGBB words.
+@inline(never)
+fn picture_hashes(sys: nds.Sys, mut row: MediaRow) fails { observe.Fail } {
+    let screens: [u32; 98304] = [0u32; 98304]
+    read_screens(sys, mut screens)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64 * SCREEN)
+    for i in 0u64..98304u64 { out.push_u32_le(screens[i]) }
+    let bytes: Vec<u8> = out.into_vec()
+    row.top = nds.xxh64(bytes[0u64..4u64 * SCREEN])
+    row.bottom = nds.xxh64(bytes[4u64 * SCREEN..8u64 * SCREEN])
+}
+
+@inline(never)
+fn sound_hash(mut sys: nds.Sys, mut row: MediaRow) fails { observe.Fail } {
+    if sys.host.audio.overflow {
+        fail observe.failure("audio_overflow", "the stereo output lost samples at frame ${row.frame}", "check this frame with the judge")
+    }
+    let pcm: [i16; 4096] = [0i16; 4096]
+    row.samples = nds.sound_read_output(mut sys.host.audio, mut pcm)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(row.samples * 4u64)
+    for i in 0u64..row.samples * 2u64 { out.push_u16_le(pcm[i].to_u16()) }
+    let bytes: Vec<u8> = out.into_vec()
+    row.audio = nds.xxh64(bytes.view_of())
+}
+
+fn MediaLog.add(mut log: MediaLog, q: observe.Request, frame: u32, mut sys: nds.Sys) fails { observe.Fail } {
+    let row: MediaRow = MediaRow { frame, console_frame: sys.guest.conductor.frames }
+    if q.media.pictures { picture_hashes(sys, mut row)? }
+    if q.media.sound { sound_hash(mut sys, mut row)? }
+    if log.retain || log.rows.len() < observe.ANSWER.changes { log.rows.push(row) }
+    log.last = .Some(row)
+    log.total += 1u64
+}
+
+/// Export only once, when the actual stop is known. Failures never replace an
+/// existing destination, even if another writer wins the race after check_media.
+@inline(never)
+fn export_picture(path: str, sys: nds.Sys) needs { std.sys.Fs, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let screens: [u32; 98304] = [0u32; 98304]
+    read_screens(sys, mut screens)?
+    let rgb: Vec<u8> = []
+    rgb.reserve(3u64 * 98304u64)
+    for i in 0u64..98304u64 {
+        let pixel: u32 = screens[i]
+        rgb.push((pixel >> 16u32).to_u8())
+        rgb.push((pixel >> 8u32).to_u8())
+        rgb.push(pixel.to_u8())
+    }
+    let bytes: Vec<u8> = capture.png_rgb(256u64, 384u64, rgb.view_of())
+    write_new(path, bytes.view_of())?
+}
+
+fn write_media_row(mut w: std.json.Writer, m: observe.Media, row: MediaRow) {
+    w.begin_object()
+    w.field_u64("frame", row.frame.to_u64())
+    w.field_u64("console_frame", row.console_frame.to_u64())
+    if m.pictures {
+        w.field_str("top", hex16(row.top))
+        w.field_str("bottom", hex16(row.bottom))
+    }
+    if m.sound {
+        w.field_u64("samples", row.samples)
+        w.field_str("audio", hex16(row.audio))
+    }
+    w.end_object()
+}
+
+fn with_media(move text: str, m: observe.Media, log: MediaLog, limit: u64) -> str {
+    if !m.sound && !m.pictures { return text }
+    let shown: u64 = if log.rows.len() < limit { log.rows.len() } else { limit }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("media")
+    w.begin_object()
+    w.field_bool("pictures", m.pictures)
+    w.field_bool("sound", m.sound)
+    w.key("rows")
+    w.begin_array()
+    for i in 0u64..shown { write_media_row(mut w, m, log.rows[i]) }
+    w.end_array()
+    if log.last is .Some(row) {
+        w.key("last")
+        write_media_row(mut w, m, row)
+    }
+    if log.total > shown { w.field_u64("omitted", log.total - shown) }
+    if log.exported { w.field_str("png", m.png) }
+    w.end_object()
+    w.end_object()
+    joined_objects(text, w.finish())
+}
+
+fn asks_for_picture(args: std.json.Value) -> bool {
+    if observe.member(args, "record") is .Some(record) {
+        if observe.member(record, "pictures") is .Some(p) {
+            if p is .Bool { value } { if value { return true } }
+        }
+    }
+    let Option.Some(m) = observe.member(args, "media") else { return false }
+    if observe.member(m, "png") is .Some(_) { return true }
+    if observe.member(m, "pictures") is .Some(x) {
+        if x is .Bool { value } { return value }
+    }
+    false
+}
+
+/// A batch can share one boot only if it starts with enough resources for the
+/// children that inherit the console. Each child checks its full request.
+fn batch_pictures(args: std.json.Value) -> bool fails { observe.Fail } {
+    if asks_for_picture(args) { return true }
+    let items: Vec<std.json.Value> = observe.list_items("variants", observe.required("", args, "variants")?)?
+    for i in 0..items.len() {
+        if !has_console(items[i]) && asks_for_picture(items[i]) { return true }
+    }
+    false
+}

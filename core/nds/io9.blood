@@ -207,6 +207,7 @@ pub fn io9_read32(mut sys: Sys, mut ar: Arena, addr: u32) -> u32 {
 
 pub fn io9_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
     let v: u32 = val & 0xFFu32
+    if sys.host.log_events { trace_event(mut sys, TRACE_IO_WRITE, (ARM9 << 8u32) | 8u32, addr, v, 0u32) }
     match addr {
         0x0400_0004u32 | 0x0400_0005u32 | 0x0400_0006u32 | 0x0400_0007u32 |
         0x0400_0064u32 | 0x0400_0065u32 | 0x0400_0066u32 | 0x0400_0067u32 |
@@ -216,7 +217,7 @@ pub fn io9_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
         0x0400_0132u32 => sys.guest.keys.control[ARM9.to_u64()] = (sys.guest.keys.control[ARM9.to_u64()] & 0xFF00u32) | v,
         0x0400_0133u32 => sys.guest.keys.control[ARM9.to_u64()] = (sys.guest.keys.control[ARM9.to_u64()] & 0x00FFu32) | (v << 8u32),
         0x0400_0181u32 => ipc_write_sync(mut sys, mut ar, ARM9, v << 8u32),
-        0x0400_0188u32 => ipc_send(mut sys, mut ar, ARM9, v * 0x0101_0101u32),
+        0x0400_0188u32 => io9_write32(mut sys, mut ar, addr, v * 0x0101_0101u32),
         0x0400_01A0u32 | 0x0400_01A1u32 | 0x0400_01A2u32 | 0x0400_01A4u32 | 0x0400_01A5u32 |
         0x0400_01A6u32 | 0x0400_01A7u32 | 0x0400_01A8u32 | 0x0400_01A9u32 | 0x0400_01AAu32 |
         0x0400_01ABu32 | 0x0400_01ACu32 | 0x0400_01ADu32 | 0x0400_01AEu32 | 0x0400_01AFu32 =>
@@ -234,6 +235,7 @@ pub fn io9_write8(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
 
 pub fn io9_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
     let v: u32 = val & 0xFFFFu32
+    if sys.host.log_events { trace_event(mut sys, TRACE_IO_WRITE, (ARM9 << 8u32) | 16u32, addr, v, 0u32) }
     match addr {
         0x0400_0004u32 | 0x0400_0006u32 | 0x0400_0064u32 | 0x0400_0066u32 | 0x0400_0068u32 |
         0x0400_006Au32 => lcd_write(mut sys, ARM9, 16u32, addr, v),
@@ -252,7 +254,7 @@ pub fn io9_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
         0x0400_0132u32 => sys.guest.keys.control[ARM9.to_u64()] = v,
         0x0400_0180u32 => ipc_write_sync(mut sys, mut ar, ARM9, v),
         0x0400_0184u32 => ipc_write_control(mut sys, mut ar, ARM9, v),
-        0x0400_0188u32 => ipc_send(mut sys, mut ar, ARM9, v | (v << 16u32)),
+        0x0400_0188u32 => io9_write32(mut sys, mut ar, addr, v | (v << 16u32)),
         0x0400_01A0u32 | 0x0400_01A2u32 | 0x0400_01A4u32 | 0x0400_01A6u32 | 0x0400_01A8u32 |
         0x0400_01AAu32 | 0x0400_01ACu32 | 0x0400_01AEu32 | 0x0400_01B8u32 | 0x0400_01BAu32 =>
             cart_write(mut sys, mut ar, ARM9, 16u32, addr, v),
@@ -281,6 +283,7 @@ pub fn io9_write16(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
 }
 
 pub fn io9_write32(mut sys: Sys, mut ar: Arena, addr: u32, val: u32) {
+    if sys.host.log_events { trace_event(mut sys, TRACE_IO_WRITE, (ARM9 << 8u32) | 32u32, addr, val, 0u32) }
     match addr {
         0x0400_0004u32 | 0x0400_0064u32 | 0x0400_0068u32 => lcd_write(mut sys, ARM9, 32u32, addr, val),
         0x0400_006Cu32 | 0x0400_106Cu32 => brightness_write(mut sys, 32u32, addr, val),

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The core as a program for tools/judge: `run`, `trace` and `dumpstate` of
+/// tools/judge/PROTOCOL.md. It presses the keys of the input script itself and reads no
+/// recording, so everything it prints is the core's own work.
+namespace judged;
+
+shareable extern service Os {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service Addr {
+    @c_symbol("core_judged") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service Call {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+/// The arena is too large for a stack, so it is mapped and passed in here by address.
+@c_fn("core_judged")
+fn core_judged(mut ar: nds.Arena) -> u32 {
+    provide { std.sys.Host } {
+        command(mut ar).to_u32()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, Os, Addr, Call } {
+            // building an `nds.Sys` passes the default 8 MiB stack
+            std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
+            start()
+        }
+    }
+}
+
+fn start() -> u8 needs { std.sys.Host, Os, Addr, Call, std.Unsafe } {
+    // private anonymous memory, zeroed, read and write
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<nds.Arena>(), 3i32, 34i32, -1i32, 0i64)
+    if at <= 0i64 {
+        std.sys.Stdio.eprintln("judged: cannot map the console's memory")
+        return FAILED
+    }
+    Call.enter(std.ffi.CFn.raw(Addr.enter()), at.to_u64()).to_u8()
+}
+
+const FAILED: u8 = 1
+const MISUSED: u8 = 2
+/// `trace`: the window was not finished.
+const UNFINISHED: u8 = 3
+
+/// Why the program stops, and its exit status.
+struct Fail {
+    status: u8,
+    message: str,
+}
+
+fn command(mut ar: nds.Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args: Vec<str> = std.os.args()
+        execute(parse_options(args.view_of())?, mut ar)?
+        0u8
+    } catch {
+        Fail { status, message } => {
+            std.sys.Stdio.eprintln("judged: $message")
+            status
+        },
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("judged: $path: $kind")
+            FAILED
+        },
+    }
+}
+
+const USAGE: str = "usage: judged run       --bios DIR --rom FILE [START...] --frames N --hash LIST [--final-state FILE]
+       judged trace     --bios DIR --rom FILE [START...] --frames N --from A --to B --unit frame [--events FILE]
+       judged dumpstate --bios DIR --rom FILE [START...] --at N --dir DIR
+START: --save FILE, --state FILE (without it the ROM is direct booted), --input SCRIPT
+LIST: comma-separated groups, none, or all (excludes state, events and insns)
+DIR of --bios holds bios9.bin and bios7.bin. See tools/judge/PROTOCOL.md."
+
+struct Options {
+    command: str,
+    bios: str = "",
+    rom: str = "",
+    save: str = "",
+    state: str = "",
+    input: str = "",
+    frames: u64 = 0,
+    hash: str = "",
+    final_state: str = "",
+    events: str = "",
+    from: u64 = 0,
+    to: u64 = 0,
+    at: u64 = 0,
+    dir: str = "",
+}
+
+fn misused(message: str) -> Fail { Fail { status: MISUSED, message: "$message\n$USAGE" } }
+
+fn parse_options(args: [str]) -> Options fails { Fail } {
+    if args.len() == 0u64 { fail misused("no command") }
+    let o: Options = Options { command: args[0u64].clone() }
+    if o.command != "run" && o.command != "trace" && o.command != "dumpstate" { fail misused("${o.command} is not a command") }
+    let have_at: bool = false
+    let frame_unit: bool = false
+    let i: u64 = 1u64
+    while i < args.len() {
+        let name: str = args[i].clone()
+        if i + 1u64 == args.len() { fail misused("$name has no value") }
+        let value: str = args[i + 1u64].clone()
+        match name {
+            "--bios" => o.bios = value,
+            "--rom" => o.rom = value,
+            "--save" => o.save = value,
+            "--state" => o.state = value,
+            "--input" => o.input = value,
+            "--hash" => o.hash = value,
+            "--final-state" => o.final_state = value,
+            "--dir" => o.dir = value,
+            "--frames" => o.frames = count(name, value)?,
+            "--from" => o.from = count(name, value)?,
+            "--to" => o.to = count(name, value)?,
+            "--at" => {
+                o.at = count(name, value)?
+                have_at = true
+            },
+            "--unit" => {
+                if value != "frame" { fail misused("--unit $value: only frame is known") }
+                frame_unit = true
+            },
+            "--events" => o.events = value,
+            _ => fail misused("unknown option $name"),
+        }
+        i += 2u64
+    }
+    if o.bios == "" || o.rom == "" { fail misused("${o.command} needs --bios and --rom") }
+    if o.command != "run" && o.final_state != "" { fail misused("--final-state belongs to run") }
+    if o.command != "trace" && o.events != "" { fail misused("--events belongs to trace") }
+    if o.command == "run" && (o.frames == 0u64 || o.hash == "") { fail misused("run needs --frames and --hash") }
+    if o.command == "trace" && (!frame_unit || o.from >= o.to) { fail misused("trace needs --unit frame and --from below --to") }
+    if o.command == "dumpstate" && (!have_at || o.dir == "") { fail misused("dumpstate needs --at and --dir") }
+    o
+}
+
+fn count(name: str, value: str) -> u64 fails { Fail } {
+    try { std.num.parse_u64(value.clone())? } catch {
+        _ => fail misused("$name $value: not a number"),
+    }
+}
+
+fn execute(o: Options, mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    let rom: std.ReadMap = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(o.rom))?
+    defer unmap(move rom)
+    let save: Vec<u8> = if o.save == "" { Vec.new() } else { std.sys.Fs.read(o.save.clone())? }
+    let script: Vec<Entry> = if o.input == "" { Vec.new() } else { read_script(o.input)? }
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let sys: nds.Sys = nds.Sys.new()
+    let image: Vec<u8> = load(o, rom.view_of(), save.view_of(), mut c9, mut c7, mut sys, mut ar)?
+    let host: Player = Player { script: move script }
+    match o.command {
+        "run" => run(o, image.view_of(), mut host, mut c9, mut c7, mut sys, mut ar)?,
+        "trace" => trace(o, mut host, mut c9, mut c7, mut sys, mut ar)?,
+        _ => dumpstate(o, move image, mut host, mut c9, mut c7, mut sys, mut ar)?,
+    }
+}
+
+fn unmap(move m: std.ReadMap) {
+    try { std.ReadMap.close(move m)? } catch {
+        _ => {},
+    }
+}

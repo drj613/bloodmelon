@@ -6,6 +6,7 @@ sample or memory range. It is test tooling written in Blood (tested with 0.0.23)
 
 Either side can be any program that implements [PROTOCOL.md](PROTOCOL.md).
 [`refcore`](../refcore/README.md), built with its hooks, is the reference side.
+Use [judged](../../core/README.md#judged) for the Blood core, passing `--b-arg --bios --b-arg BIOSDIR`.
 
 ## Build
 
@@ -93,6 +94,16 @@ tools/judge/tests/run.py .work/judge/bin/judge [NAME_FILTER]
 52 cases run against `tests/fake.py`, a stand-in emulator that can be told to misbehave. No ROM
 is needed. Most cases are ways a comparer could wrongly say "match", such as empty output, a
 missing column or a truncated trace.
+
+Compare the [Blood adapter](../../core/README.md#judged) directly with the reference
+using a hooks build of `refcore`. The test checks the runs byte for byte, including
+the dump at frame zero and the output and exit status of a trace cut short.
+Omit `--state` for direct boot and `--save` for a ROM without a save.
+
+```sh
+python3 tools/judge/tests/adapter.py --ref ./refcore --core ./judged --bios BIOSDIR \
+    --rom game.nds --save game.sav --state s.mln
+```
 
 ## Planted faults
 

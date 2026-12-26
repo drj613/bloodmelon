@@ -40,6 +40,24 @@ fn put_tables(mut out: Json, tables: [Table]) {
     out.end_array()
 }
 
+/// Read the original options in UTF-8 pages. Offsets count bytes.
+pub fn options_query(c: Capture, from: u64, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    let bytes: [u8] = std.bytes.of_str(c.index.identity.options)
+    if from > bytes.len() || (from < bytes.len() && (bytes[from] & 0xc0u8) == 0x80u8) {
+        fail invalid("--from must be a character boundary in the ${bytes.len()} bytes of options")
+    }
+    let end: u64 = if bytes.len() - from > 4096u64 { from + 4096u64 } else { bytes.len() }
+    while end < bytes.len() && (bytes[end] & 0xc0u8) == 0x80u8 { end -= 1u64 }
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_uint("from", from)
+    out.field_string("text", std.text.from_utf8_lossy(bytes[from..end]))
+    out.field_bool("cut", end < bytes.len())
+    if end < bytes.len() { out.field_string("next", "--from $end") }
+    out.end_object()
+    out.finish()?
+}
+
 pub fn info_query(c: Capture, mut out: Json) needs { std.sys.Stdio } fails { Error } {
     out.begin_object()
     put_identity(mut out, "capture", c)
@@ -84,7 +102,7 @@ pub fn verify_query(name: str, map: std.ReadMap, mut out: Json) -> bool needs { 
         out.field_string("build", h.identity.build)
         out.field_string("rom", h.identity.rom)
         out.field_string("state", h.identity.state)
-        out.field_string("options", h.identity.options)
+        put_options(mut out, h.identity.options)
     } catch {
         // A header that does not read names no run; `fault` says what is wrong with it.
         _ => {}

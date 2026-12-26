@@ -1,0 +1,65 @@
+/// Consoles kept in memory under a name: the nds snapshot and the recording's place.
+namespace bloodmelon;
+
+/// Where a recording is: `nds.Stream` without its buffer, which is read again from the file.
+struct Place {
+    first_frame: u64 = 0,
+    taken: u64 = 0,
+    frame: u64 = 0,
+    open: [u32; 32] = [0u32; 32],
+    depth: u64 = 0,
+    in_turn: bool = false,
+    pictures: bool = false,
+    lines: nds.LineCounts = nds.LineCounts {},
+}
+
+struct Point {
+    name: str,
+    /// Frames the session had run.
+    frame: u64,
+    place: Place,
+    /// One snapshot; it does not fit in a frame of the stack.
+    snap: Vec<nds.Snapshot>,
+}
+
+fn take_point(name: str, frame: u64, c9: nds.Cpu, c7: nds.Cpu, sys: nds.Sys, ar: nds.Arena, feed: nds.Feed) -> Point {
+    let snap: Vec<nds.Snapshot> = Vec.new()
+    snap.push(nds.Snapshot {})
+    nds.take_snapshot(mut snap[0u64], c9, c7, sys, ar)
+    let place: Place = Place {
+        first_frame: feed.first_frame,
+        taken: sys.host.stream.taken,
+        frame: sys.host.stream.frame,
+        open: sys.host.stream.open,
+        depth: sys.host.stream.depth,
+        in_turn: sys.host.stream.in_turn,
+        pictures: sys.host.stream.pictures,
+        lines: sys.host.stream.lines,
+    }
+    Point { name: name.clone(), frame, place, snap: move snap }
+}
+
+/// Puts the console of `p` back. `header` is the length of the recording's header.
+fn restore_point(p: Point, header: u64, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut feed: nds.Feed) {
+    nds.restore_snapshot(p.snap[0u64], mut c9, mut c7, mut sys, mut ar)
+    if !sys.host.stream.on { return }
+    sys.host.stream.buf = std.bytes.Bytes.new()
+    sys.host.stream.pos = 0u64
+    sys.host.stream.eof = false
+    sys.host.stream.fail = 0u32
+    sys.host.stream.failed_at = 0u64
+    sys.host.stream.taken = p.place.taken
+    sys.host.stream.frame = p.place.frame
+    sys.host.stream.open = p.place.open
+    sys.host.stream.depth = p.place.depth
+    sys.host.stream.in_turn = p.place.in_turn
+    sys.host.stream.pictures = p.place.pictures
+    sys.host.stream.lines = p.place.lines
+    feed.at = header + p.place.taken * nds.RECORD
+    feed.first_frame = p.place.first_frame
+}
+
+/// The memory a point takes.
+fn point_bytes(p: Point) -> u64 {
+    nds.snapshot_bytes(p.snap[0u64])
+}

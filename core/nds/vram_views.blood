@@ -134,12 +134,18 @@ fn copy_written(v: Vram, arena: [u8], view_id: u32, banks: u32, mut flat: [u8], 
 
 /// Brings `flat`, the view `view_id` of `vram_view_len(view_id)` bytes, up to date from
 /// the banks in `arena`, which is `Arena.b`. True if any block of it was copied.
-@overflow(wrap)
+@inline(always)
 pub fn vram_refresh(mut v: Vram, arena: [u8], view_id: u32, mut flat: [u8]) -> bool {
-    let k: u64 = view_id.to_u64()
-    let this: u32 = 1u32 << view_id
     // nothing moved and none of its banks was written: the usual line
-    if (v.moved & this) == 0u32 && (v.seen_banks[k] & v.written) == 0u32 { return false }
+    if (v.moved & (1u32 << view_id)) == 0u32 && (v.seen_banks[view_id.to_u64()] & v.written) == 0u32 { return false }
+    copy_changed(mut v, arena, view_id, mut flat)
+}
+
+/// `vram_refresh` of a view that moved or has a written bank.
+@overflow(wrap)
+@inline(never)
+fn copy_changed(mut v: Vram, arena: [u8], view_id: u32, mut flat: [u8]) -> bool {
+    let k: u64 = view_id.to_u64()
     let s: Shape = shape(view_id)
     let written: u32 = v.written
     let changed: bool = false
@@ -165,7 +171,7 @@ pub fn vram_refresh(mut v: Vram, arena: [u8], view_id: u32, mut flat: [u8]) -> b
         left &= left - 1u32
     }
     v.written &= ~banks
-    v.moved &= ~this
+    v.moved &= ~(1u32 << view_id)
     v.seen_banks[k] = banks
     changed
 }

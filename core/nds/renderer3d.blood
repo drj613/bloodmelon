@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU3D_Soft.cpp: RenderFrame, GetLine). Copyright 2016-2026 melonDS team.
+
+/// The rasteriser in the console: the picture line 215 calls for, and the lines of it the
+/// 2D engines read in the frame after.
+///
+/// A frame that is not drawn makes no picture, unless it has a shadow mask, whose stencil
+/// later pictures read. The first line that needs a picture left out makes it then, from
+/// the same registers, polygons and textures. Where those are gone the run stops and says
+/// so.
+namespace nds;
+
+@derive(Copy)
+pub struct Renderer {
+    raster: render3d.Raster = render3d.Raster {},
+    /// Which picture `raster` holds, counted as `Gx.pictures`. 0 is the black of a new one.
+    holds: u64 = 0,
+}
+
+/// What has happened to the registers and polygons of the last picture.
+@derive(Copy)
+pub enum Inputs {
+    Kept,
+    /// 3D rendering power went off and emptied them.
+    PoweredOff,
+    /// A VBlank latched others, and no line 215 followed it.
+    Replaced,
+}
+
+/// Why a run stopped with `ERROR_PICTURE_*`.
+pub fn picture_stop_text(why: u32) -> Option<str> {
+    match why {
+        ERROR_PICTURE_POWERED_OFF => .Some("3D rendering lost power before the skipped picture could be drawn"),
+        ERROR_PICTURE_NO_LINE_215 => .Some("a VCOUNT write skipped line 215 and the previous 3D picture is no longer available"),
+        ERROR_PICTURE_INEXACT => .Some("a shadow mask without antialiasing needs pixels from a skipped frame"),
+        _ => .None,
+    }
+}
+
+/// Gives the console its rasteriser, if it has none yet.
+@inline(never)
+fn need_renderer(mut sys: Sys) {
+    if sys.host.renderer.len() == 0u64 { sys.host.renderer.push(Renderer {}) }
+}
+
+/// `SoftRenderer3D::RenderFrame`, which the reference calls at line 215, drawn or not: the
+/// texture views are brought up to date, and unless nothing moved, a picture is due.
+pub fn render_frame(mut sys: Sys, mut ar: Arena) {
+    let textures: bool = vram_refresh(mut sys.guest.vram, ar.b, VIEW_TEXTURE, mut ar.textures.texels)
+    if recording(sys) { record_vram_flat(mut sys, VIEW_TEXTURE, textures) }
+    let palettes: bool = vram_refresh(mut sys.guest.vram, ar.b, VIEW_TEX_PAL, mut ar.textures.palettes)
+    if recording(sys) { record_vram_flat(mut sys, VIEW_TEX_PAL, palettes) }
+    let identical: bool = !textures && !palettes && sys.guest.gx.render_frame_identical
+    if recording(sys) { record_render_frame(mut sys, textures, palettes, identical) }
+    if identical { return }
+
+    sys.guest.gx.pictures += 1u64
+    sys.guest.gx.inputs = .Kept
+    sys.guest.gx.lower_was_stale = sys.guest.gx.carry_over.lower_stale
+    let wanted: bool = drawing(sys)
+    if !wanted && !sys.guest.gx.carry_over.skip(sys.guest.gx.ram) { return }
+    draw_picture(mut sys, ar)
+    if !wanted || !recording(sys) || !sys.host.stream.pictures { return }
+    // the stream's lines are of a run that drew every frame
+    if sys.guest.gx.carry_over.inexact {
+        stop_run(mut sys, ERROR_PICTURE_INEXACT)
+        return
+    }
+    for y in 0u32..192u32 { record_scanline_final_pass(mut sys, y) }
+}
+
+/// Draws the picture that is due.
+@inline(never)
+fn draw_picture(mut sys: Sys, ar: Arena) {
+    need_renderer(mut sys)
+    sys.host.renderer[0u64].raster.start(mut sys.guest.gx.carry_over, sys.guest.gx.render,
+                                         sys.guest.gx.ram, ar.textures)
+    sys.host.renderer[0u64].raster.draw_lines(mut sys.guest.gx.carry_over, sys.guest.gx.render,
+                                              sys.guest.gx.ram, ar.textures, 192i32)
+    sys.host.renderer[0u64].holds = sys.guest.gx.pictures
+}
+
+/// `SoftRenderer3D::GetLine`: the 3D layer of line `vcount`, below 192, scrolled by engine
+/// A's BG0HOFS. Zeros while a frame is being abandoned. False, and the run stops, if the
+/// picture cannot be had.
+pub fn line_3d(mut sys: Sys, ar: Arena, vcount: u32, mut out: [u32; 256]) -> bool {
+    out = [0u32; 256]
+    if sys.guest.gx.abort_frame || sys.guest.gx.pictures == 0u64 { return true }
+    need_renderer(mut sys)
+    if sys.host.renderer[0u64].holds != sys.guest.gx.pictures && !draw_late(mut sys, ar) { return false }
+    if sys.guest.gx.carry_over.inexact {
+        stop_run(mut sys, ERROR_PICTURE_INEXACT)
+        return false
+    }
+    sys.host.renderer[0u64].raster.line(vcount.to_i32(), sys.guest.gx.render_xpos.to_u32(), mut out)
+    true
+}
+
+/// Makes the picture its line 215 left out. It has no shadow mask, so the stencil is still
+/// the one it found. False, and the run stops, if its registers and polygons are gone.
+fn draw_late(mut sys: Sys, ar: Arena) -> bool {
+    match sys.guest.gx.inputs {
+        .Kept => {
+            sys.guest.gx.carry_over.lower_stale = sys.guest.gx.lower_was_stale
+            draw_picture(mut sys, ar)
+            return true
+        },
+        .PoweredOff => stop_run(mut sys, ERROR_PICTURE_POWERED_OFF),
+        .Replaced => stop_run(mut sys, ERROR_PICTURE_NO_LINE_215),
+    }
+    false
+}
+
+/// Nothing in the console's rasteriser reaches a later picture: the last picture is not in
+/// it, and the lower layer is not the one that picture would have found.
+fn renderer_stale(sys: Sys) -> bool {
+    sys.host.renderer[0u64].holds != sys.guest.gx.pictures && sys.guest.gx.lower_was_stale
+}
+
+/// Assigning one element of a `Vec` to another builds a copy of the block on the stack
+/// first; through this function it does not.
+@inline(never)
+fn copy_renderer(mut to: Renderer, from: Renderer) { to = from }
+
+/// The buffers as a new process has them.
+@inline(never)
+fn clear_renderer(mut r: Renderer) {
+    r = Renderer {}
+}

@@ -8,7 +8,10 @@ on such a core. These DS programs do it on purpose.
 `remap.py` builds each program for both CPUs with clang and ld.lld, records it on
 [refcore](../../refcore/README.md) with a
 [boundary stream](../../refcore/STREAM.md), boots the same ROM in the core under
-test, replays the stream on it and compares every hash and register column.
+test and replays the stream on it. The checker requires the 25 replay columns on both
+sides, including both instruction counts and hashes. Only the reference may add other
+columns, such as screen hashes. The [2D checker](../gpu2d/README.md) compares those
+hashes with both screens of each drawn frame.
 
 ## Run
 
@@ -17,11 +20,13 @@ You need clang, ld.lld, Python 3, a refcore built with `-DREFCORE_HOOKS=ON`, and
 
     ./remap.py --ref REFCORE --core NDS           # 7 everyday programs
     ./remap.py --ref REFCORE --core NDS --all     # every case and 40 generated programs
+    python3 test_remap.py                         # incomplete tables, streams and states
 
 The exit status is 0 when every program agrees, or differs exactly as `known.tsv` says.
 `--work DIR` keeps the ROMs, streams and reference output. No BIOS or game files are needed.
 `--suite DIR` runs the programs of another directory with the same runner, such as the
 [main loop programs](../mainloop/README.md).
+A program runs for 4 frames, or for N if its source has a line `@ frames: N`.
 
 ## Programs
 
@@ -94,7 +99,6 @@ the replay prints.
 
 ## Limits
 
-- Cartridge and Wi-Fi RAM reads, and the registers of devices the core does not have, are
-  answered by the stream. Video memory has [programs of its own](../vram/README.md).
+- Video memory has [programs of its own](../vram/README.md).
 - Not covered: DSi hardware, high exception vectors, BIOS protection, an interrupt during a
   remap, and the main RAM timing bits of `EXMEMCNT`.

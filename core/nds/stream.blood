@@ -1,23 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// Test-only: the devices that are not written yet, answered from the reference's boundary
-/// stream (tools/refcore/STREAM.md).
+/// Test-only: holds a run against the reference's boundary stream
+/// (tools/refcore/STREAM.md).
 ///
 /// The core makes a record of every call between the CPUs, the main loop and the devices,
 /// and each must be the next record of the stream: same caller, depth, CPU, both
-/// timestamps and arguments. A call into a device that is not written does not run.
-/// Instead the calls the reference made during it are made on the core. While the stream
-/// is off, no record is made and such a call stops the run.
+/// timestamps and arguments. While the stream is off, no record is made.
 ///
 /// A part makes no record itself. It tests `recording` and calls the `record_*` function
 /// of the call's kind.
-///
-/// Devices replace this file: a device joins by adding its tag to `WRITTEN` and taking
-/// over its stubs below.
 namespace nds;
 
-// The numbers are the stream format's. The kinds with no constant are calls between two
-// devices that are not written: the player takes their records and makes nothing of them.
+// The numbers are the stream format's.
 pub const K_FRAME: u32 = 1
 pub const K_TURN: u32 = 2
 pub const K_TURN_END: u32 = 3
@@ -116,7 +110,8 @@ pub const WRITTEN: u32 = (1u32 << TAG_CPU) | (1u32 << TAG_SCHED) | (1u32 << TAG_
     | (1u32 << TAG_SPU) | (1u32 << TAG_MEMCTL) | (1u32 << TAG_RAM) | (1u32 << TAG_LCD) | (1u32 << TAG_DMA)
     | (1u32 << TAG_IPC) | (1u32 << TAG_MATH) | (1u32 << TAG_KEYS) | (1u32 << TAG_CART) | (1u32 << TAG_GBA)
     | (1u32 << TAG_VRAM) | (1u32 << TAG_SPI) | (1u32 << TAG_RTC) | (1u32 << TAG_WIFI) | (1u32 << TAG_GPU2D)
-    | (1u32 << TAG_GX) | (1u32 << TAG_GEOMETRY)
+    | (1u32 << TAG_GX) | (1u32 << TAG_GEOMETRY) | (1u32 << TAG_RASTER) | (1u32 << TAG_SPRITES)
+    | (1u32 << TAG_LINES2D) | (1u32 << TAG_OUTPUT)
 
 pub fn written(tag: u32) -> bool { (WRITTEN >> tag) & 1u32 != 0u32 }
 
@@ -140,6 +135,17 @@ pub const STREAM_NOT_MADE: u32 = 5
 pub const STREAM_CLOCKS: u32 = 6
 pub const STREAM_CANNOT: u32 = 7
 pub const STREAM_DEPTH: u32 = 8
+
+/// The lines of a stream's picture records, those checked and those passed over: a screen
+/// row that a frame that was not drawn left. The arrays are by engine; a screen row is the
+/// engine's that the screen shows.
+@derive(Copy)
+pub struct LineCounts {
+    composed: [u64; 2] = [0u64; 2],
+    shown: [u64; 2] = [0u64; 2],
+    shown_passed: [u64; 2] = [0u64; 2],
+    sprites: [u64; 2] = [0u64; 2],
+}
 
 @derive(Copy)
 pub struct Rec {
@@ -173,9 +179,8 @@ pub struct Stream {
     harness: bool = false,
     /// The stream holds picture records.
     pictures: bool = false,
-    /// The frame being run is drawn. Set it before the frame: in a frame that is not drawn
-    /// the records of pictures are passed over, in one that is every record must be made.
-    draws: bool = true,
+    /// What the picture records have been held against.
+    lines: LineCounts = LineCounts {},
     fail: u32 = 0,               // STREAM_*, the first one
     failed_at: u64 = 0,
     want: Rec = Rec {},
@@ -275,7 +280,7 @@ fn pass(mut sys: Sys, r: Rec) {
 fn pass_pictures(mut sys: Sys) {
     while stream_has(sys) {
         let r: Rec = next_record(sys)
-        if !passed_over(r, WRITTEN, sys.host.stream.draws) { return }
+        if !passed_over(r, WRITTEN, drawing(sys)) { return }
         pass(mut sys, r)
     }
 }
@@ -322,7 +327,7 @@ fn same(x: Rec, y: Rec) -> bool {
 pub fn recording(sys: Sys) -> bool { CHECKED && sys.host.stream.on }
 
 /// Takes the stream's next record, which must be this call's, and opens the call. Returns
-/// the record's `d`: with `WILD_D` the answer of a device that is not written.
+/// the record's `d`: with `WILD_D` the answer the reference got.
 @cold
 fn open_call(mut sys: Sys, kind: u32, to: u32, a: u32, b: u32, c: u32, d: u32, wild: u32) -> u32 {
     let got: Rec = made(sys, kind, to, a, b, c, d)
@@ -611,6 +616,23 @@ pub fn record_lcd_power(mut sys: Sys, val: u32) { enter_call(mut sys, K_LCD_POWE
 @inline(never)
 pub fn record_render_xpos(mut sys: Sys, val: u32, mask: u32) { note(mut sys, K_GX_XPOS, TAG_RASTER, val, mask, 0u32, 0u32) }
 
+/// Line 215: what changed since the last picture, and whether it stays.
+@inline(never)
+pub fn record_render_frame(mut sys: Sys, textures: bool, palettes: bool, identical: bool) {
+    note(mut sys, K_RENDER_FRAME, TAG_RASTER, if textures { 1u32 } else { 0u32 },
+         if palettes { 1u32 } else { 0u32 }, if identical { 1u32 } else { 0u32 }, 0u32)
+}
+
+/// A finished 3D line: the hash of its 256 colours.
+@inline(never)
+pub fn record_scanline_final_pass(mut sys: Sys, y: u32) {
+    let line: [u32; 256] = [0u32; 256]
+    sys.host.renderer[0u64].raster.line(y.to_i32(), 0u32, mut line)
+    let bytes: [u8; 1024] = [0u8; 1024]
+    for i in 0u64..256u64 { std.bytes.store_u32_le_slice(mut bytes, i * 4u64, line[i]) }
+    note(mut sys, K_SCANLINE_FINAL_PASS, TAG_RASTER, y, 0u32, 0u32, xxh64(bytes).to_u32())
+}
+
 /// A look at `view` and whether it changed it.
 @inline(never)
 pub fn record_vram_flat(mut sys: Sys, view: u32, changed: bool) {
@@ -687,15 +709,66 @@ pub fn record_sample(mut sys: Sys, left: i16, right: i16) {
     note(mut sys, K_SAMPLE, TAG_HOST, left.to_u16().to_u32(), right.to_u16().to_u32(), 0u32, 0u32)
 }
 
-/// Eight bytes that display capture writes at `offset` of the arena's VRAM, marking
-/// `block`. The core's offset and block must be the record's. Returns the record's pixels.
+/// The hash a picture record holds: the low 32 bits of XXH64 over the words' bytes.
+fn hash_words(words: [u32]) -> u32 requires words.len() <= 256u64 {
+    let bytes: [u8; 1024] = [0u8; 1024]
+    for i in 0u64..words.len() { std.bytes.store_u32_le_slice(mut bytes, i * 4u64, words[i]) }
+    low_hash(bytes[0u64..words.len() * 4u64])
+}
+
+fn low_hash(bytes: [u8]) -> u32 { (xxh64(bytes) & 0xFFFF_FFFFu64).to_u32() }
+
+/// The sprite line an engine drew, `line` being the line it is for.
 @inline(never)
-pub fn record_capture(mut sys: Sys, offset: u32, block: u32) -> (u32, u32) {
-    pass_pictures(mut sys)
-    let next: Rec = if stream_has(sys) { next_record(sys) } else { Rec {} }
-    let _: u32 = open_call(mut sys, K_CAPTURE, TAG_VRAM, offset, block, 0u32, 0u32, WILD_C | WILD_D)
+pub fn record_draw_sprites(mut sys: Sys, engine: u32, line: u32, objects: render2d.SpriteLine) {
+    note(mut sys, K_DRAW_SPRITES, TAG_SPRITES, engine, line, hash_words(objects.pixels), low_hash(objects.window))
+    if counting(sys) { sys.host.stream.lines.sprites[engine.to_u64()] += 1u64 }
+}
+
+/// A line an engine composed.
+@inline(never)
+pub fn record_draw_scanline(mut sys: Sys, engine: u32, vcount: u32, line: [u32; 256]) {
+    note(mut sys, K_DRAW_SCANLINE, TAG_LINES2D, engine, vcount, 0u32, hash_words(line))
+    if counting(sys) { sys.host.stream.lines.composed[engine.to_u64()] += 1u64 }
+}
+
+/// Row `row` of the top and bottom screens. The hashes of a row that a frame not drawn
+/// `left` are the stream's.
+@inline(never)
+pub fn record_output_line(mut sys: Sys, row: u32, top: u32, bottom: u32, left: bool) {
+    let wild: u32 = if left { WILD_C | WILD_D } else { 0u32 }
+    let _: u32 = open_call(mut sys, K_OUTPUT_LINE, TAG_OUTPUT, row, sys.guest.lcd.vcount, top, bottom, wild)
     close_call(mut sys)
-    (next.c, next.d)
+    if !counting(sys) { return }
+    for engine in 0u64..2u64 {
+        if left { sys.host.stream.lines.shown_passed[engine] += 1u64 }
+        else { sys.host.stream.lines.shown[engine] += 1u64 }
+    }
+}
+
+/// The frame's end, `front` being the framebuffer it leaves to be shown.
+@inline(never)
+pub fn record_finish_frame(mut sys: Sys, front: u32) {
+    note(mut sys, K_FINISH_FRAME, TAG_OUTPUT, front, 0u32, 0u32, 0u32)
+}
+
+/// The record just made was held against one of the stream's.
+fn counting(sys: Sys) -> bool { sys.host.stream.pictures && sys.host.stream.fail == 0u32 }
+
+/// Line `vcount` as display capture left it in video memory, eight bytes to a record, and
+/// the `block` it marked. Where the line lies is worked out here a second time.
+@inline(never)
+pub fn record_capture(mut sys: Sys, ar: Arena, vcount: u32, block: u32) {
+    let cnt: u32 = sys.guest.lcd.capture_cnt
+    let width: u32 = if ((cnt >> 20u32) & 3u32) == 0u32 { 128u32 } else { 256u32 }
+    let pixel: u32 = ((((cnt >> 18u32) & 3u32) << 14u32) + vcount * width) & 0xFFFFu32
+    let first: u32 = ((cnt >> 16u32) & 3u32) * 0x2_0000u32 + pixel * 2u32
+    for i in 0u32..(width / 4u32) {
+        let at: u32 = first + i * 8u32
+        let low: u32 = std.bytes.load_u32_le(ar.b[VRAM..VRAM + VRAM_LEN], at.to_u64())
+        let high: u32 = std.bytes.load_u32_le(ar.b[VRAM..VRAM + VRAM_LEN], at.to_u64() + 4u64)
+        note(mut sys, K_CAPTURE, TAG_VRAM, at, block, low, high)
+    }
 }
 
 /// The value the open read returned must be the one its record, number `at`, holds. `a`, `b`
@@ -747,7 +820,7 @@ fn set_clocks(mut sys: Sys, r: Rec) {
 
 /// Makes the call that `r` records, or takes `r` when no written part is involved.
 fn take_record(mut sys: Sys, mut ar: Arena, r: Rec) {
-    if passed_over(r, WRITTEN, sys.host.stream.draws) {
+    if passed_over(r, WRITTEN, drawing(sys)) {
         pass(mut sys, r)
         return
     }
@@ -980,9 +1053,6 @@ fn hex(v: u32) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// The name of the part with tag `tag`.
-pub fn part_name(tag: u32) -> str { name_of(TAG_NAMES, tag) }
-
 /// One record as `scripts/streamdiff.py` prints it.
 pub fn record_text(r: Rec) -> str {
     "${name_of(KIND_NAMES, r.kind)} ${name_of(TAG_NAMES, r.from)} ${name_of(TAG_NAMES, r.to)} ${r.depth} ${r.cpu} ${r.ts9} ${r.ts7} ${hex(r.a)} ${hex(r.b)} ${hex(r.c)} ${hex(r.d)}"
@@ -1010,20 +1080,20 @@ pub fn stream_failure(s: Stream) -> str {
 }
 
 test "a picture record is passed over when its part is not in the core or its frame is not drawn" {
-    let raster: u32 = WRITTEN | (1u32 << TAG_RASTER)
+    let without: u32 = WRITTEN & ~(1u32 << TAG_RASTER)
     let line: Rec = Rec { kind: K_SCANLINE_FINAL_PASS, to: TAG_RASTER }
     let frame: Rec = Rec { kind: K_RENDER_FRAME, to: TAG_RASTER }
     assert !passed_over(Rec { kind: K_WRITE, to: TAG_VRAM }, WRITTEN, false)
-    assert passed_over(line, WRITTEN, true)
-    assert !passed_over(line, raster, true)
+    assert passed_over(line, without, true)
+    assert !passed_over(line, WRITTEN, true)
     // a frame that is not drawn has no pixels, and still has what the next frame reads
-    assert passed_over(line, raster, false)
-    assert !passed_over(frame, raster, false)
+    assert passed_over(line, WRITTEN, false)
+    assert !passed_over(frame, WRITTEN, false)
     // a view is asked for by its renderer, and the 2D engines' are asked for by the
     // engines too, which the core has
     let texture: Rec = Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_TEXTURE }
-    assert passed_over(texture, WRITTEN, true)
-    assert !passed_over(texture, raster, true)
+    assert passed_over(texture, without, true)
+    assert !passed_over(texture, WRITTEN, true)
     assert !passed_over(Rec { kind: K_VRAM_FLAT, to: TAG_VIEWS, a: VIEW_BOBJ }, WRITTEN, true)
     // a command's cycles are the command FIFO's input
     let command: Rec = Rec { kind: K_GX_COMMAND, to: TAG_GEOMETRY }

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace observe;
+
+/// A live answer. The optional picture file contains the last frame observed.
+pub struct Media {
+    pub pictures: bool = false,
+    pub sound: bool = false,
+    pub png: str = "",
+}
+
+fn read_media(v: std.json.Value, frames: u32, keep: str) -> Media fails { Fail } {
+    let Option.Some(m) = member(v, "media") else { return Media {} }
+    let allowed: [str; 3] = ["pictures", "sound", "png"]
+    members("media", m, allowed[0u64..3u64])?
+    let result: Media = Media {}
+    if member(m, "png") is .Some(x) {
+        result.png = string("media.png", x)?
+        if result.png == "" { fail bad("media.png", "an empty path", "name a new file") }
+        for i in 0..result.png.len() {
+            if result.png.byte(i) == 0u8 { fail bad("media.png", "a zero byte", "remove it") }
+        }
+        if result.png == keep { fail bad("media.png", "also named by keep", "give them different paths") }
+        result.pictures = true
+    }
+    if member(m, "pictures") is .Some(x) {
+        result.pictures = boolean("media.pictures", x)?
+        if result.png != "" && !result.pictures {
+            fail bad("media.pictures", "png needs the picture", "leave pictures out or set it to true")
+        }
+    }
+    if member(m, "sound") is .Some(x) { result.sound = boolean("media.sound", x)? }
+    if !result.pictures && !result.sound {
+        fail bad("media", "nothing requested", "set pictures or sound to true, or name a new file in png")
+    }
+    if frames == 0u32 {
+        fail bad("media", "no frame to observe", "give one or more frames")
+    }
+    result
+}
+
+fn has_media(log: std.json.Value, name: str) -> bool fails { Fail } {
+    match part(log, name)? {
+        .Bool { value } => value,
+        _ => fail not_kept("media.$name must be true or false"),
+    }
+}
+
+fn check_digest(row: std.json.Value, name: str) fails { Fail } {
+    check_hash(part(row, name)?, name)?
+}
+
+fn check_hash(value: std.json.Value, name: str) fails { Fail } {
+    let std.json.Value.Str { value: hash } = value else { fail not_kept("missing hash for $name") }
+    if hash.len() != 16u64 { fail not_kept("incomplete hash for $name") }
+    for i in 0u64..16u64 {
+        let c: u8 = hash.byte(i)
+        if !((48u8 <= c && c <= 57u8) || (97u8 <= c && c <= 102u8)) {
+            fail not_kept("bad digit in the hash for $name")
+        }
+    }
+}
+
+/// A truncated preview must never compare equal to a complete media table.
+fn media_table(run: std.json.Value) -> Table fails { Fail } {
+    let Option.Some(log) = member(run, "media") else {
+        fail bad("source", "the run has no media", "request media with pictures or sound and keep the run")
+    }
+    let pictures: bool = has_media(log, "pictures")?
+    let sound: bool = has_media(log, "sound")?
+    if !pictures && !sound { fail not_kept("the media table has no channels") }
+    let (from, frames) = observed_frames(run)?
+    let rows: Vec<std.json.Value> = items_of(log, "rows")?
+    if member(log, "omitted") is .Some(_) || rows.len() != (frames - from).to_u64() {
+        fail not_kept("the media rows do not cover the observed frames")
+    }
+    let out: Table = empty_table(TABLE_MEDIA)
+    out.names.push("console_frame")
+    if pictures {
+        out.names.push("top")
+        out.names.push("bottom")
+    }
+    if sound {
+        out.names.push("samples")
+        out.names.push("audio")
+    }
+    for i in 0..rows.len() {
+        let frame: u32 = frame_of(part(rows[i], "frame")?)?
+        if frame != from + i.to_u32() { fail not_kept("media rows are out of order") }
+        match cell(part(rows[i], "console_frame")?) {
+            .Num { v } if v >= 0i64 && v <= 0xFFFF_FFFFi64 => {},
+            _ => fail not_kept("invalid console frame in media"),
+        }
+        if pictures {
+            check_digest(rows[i], "top")?
+            check_digest(rows[i], "bottom")?
+        }
+        if sound {
+            check_digest(rows[i], "audio")?
+            match cell(part(rows[i], "samples")?) {
+                .Num { v } if v >= 0i64 && v <= 2047i64 => {},
+                _ => fail not_kept("invalid stereo sample count in media"),
+            }
+        }
+        out.frames.push(frame)
+    }
+    out.objects = move rows
+    out
+}

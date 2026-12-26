@@ -1,0 +1,256 @@
+/// What a capture declares for a request, before the first frame: who ran what, the planned
+/// input, a watch for each trace and a table for everything that comes in rows.
+namespace recorder;
+
+const HIT_COLUMNS: [str; 20] = ["break", "i", "ran", "cpsr", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
+    "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+const WRITE_COLUMNS: [str; 10] = ["watch", "i", "writer", "pc", "addr", "size", "value", "old", "arm9_clock", "arm7_clock"]
+const WALK_COLUMNS: [str; 5] = ["walk", "count", "end", "why", "fault"]
+
+/// A word a trace reads on the way to its value.
+struct Hop {
+    /// Its address, and the same with the read.
+    at: observe.Expr,
+    pointer: observe.Expr,
+}
+
+/// A column of `hits` for a name that breaks capture.
+struct Captured {
+    name: str,
+    bytes: bool,
+    /// For each break, the place of the name among its captures.
+    from: Vec<Option<u64>>,
+}
+
+/// How the rows of a request map to what was declared.
+struct Declared {
+    /// For each trace, in the order they are read.
+    hops: Vec<Vec<Hop>>,
+    captured: Vec<Captured>,
+    // Numbers of tables, which mean nothing for a table the request does not need.
+    hits: u64,
+    writes: u64,
+    /// The entries of walk N are in table `walks + 1 + N`.
+    walks: u64,
+    lag: u64,
+    state: u64,
+}
+
+fn Declared.nothing() -> Declared {
+    Declared { hops: [], captured: [], hits: 0u64, writes: 0u64, walks: 0u64, lag: 0u64, state: 0u64 }
+}
+
+/// The bytes of a value. One without a type is a 32-bit number.
+fn length_of(ty: Option<observe.Type>) -> u32 {
+    match ty {
+        Option.Some(t) => t.size,
+        Option.None => 4u32,
+    }
+}
+
+fn is_bytes(ty: Option<observe.Type>) -> bool {
+    match ty {
+        Option.Some(t) => t.hex,
+        Option.None => false,
+    }
+}
+
+fn field_type(f: observe.FieldKind) -> Option<observe.Type> {
+    match f {
+        .At { offset: _, ty } => Option.Some(ty),
+        .Expr { expr } => expr.ty,
+    }
+}
+
+/// `ops[from..to]` of an expression as one of its own, without the type.
+fn part(e: observe.Expr, from: u64, to: u64) -> observe.Expr {
+    let ops: Vec<observe.Op> = []
+    for i in from..to { ops.push(e.ops[i]) }
+    observe.Expr { ops: move ops, steps: [], ty: Option.None, text: "" }
+}
+
+/// Where the value begins that the operations before `end` leave on top of the stack.
+fn operand_start(ops: [observe.Op], end: u64) -> u64 {
+    let missing: u64 = 1u64
+    let i: u64 = end
+    while missing != 0u64 {
+        i -= 1u64
+        match ops[i] {
+            .Load { step: _ } => {},
+            .Add => missing += 1u64,
+            .Sub => missing += 1u64,
+            _ => missing -= 1u64,
+        }
+    }
+    i
+}
+
+/// The words `e` reads, in order.
+fn hops_of(e: observe.Expr) -> Vec<Hop> {
+    let out: Vec<Hop> = []
+    for i in 0..e.ops.len() {
+        if !(e.ops[i] is .Load { step: _ }) { continue }
+        let from: u64 = operand_start(e.ops.view_of(), i)
+        out.push(Hop { at: part(e, from, i), pointer: part(e, from, i + 1u64) })
+    }
+    out
+}
+
+/// The watch that reads what `e` does: the address of a pointer chain, then what is added to
+/// each pointer. An expression that is no chain, or has no type and so reads nothing at its
+/// value, is declared with address 0 and no offsets.
+fn watch_of(e: observe.Expr) -> capture.Watch {
+    let unknown: capture.Watch = capture.Watch { address: 0u32, offsets: [], offset: 0u32, length: length_of(e.ty), optional: true }
+    if e.ty is .None { return unknown }
+    let address: u32 = 0u32
+    let offsets: Vec<u32> = []
+    // the number each value on the stack adds to the last pointer read, or to nothing
+    let sums: Vec<u32> = []
+    // the value that has the pointer
+    let holder: Option<u64> = Option.None
+    for i in 0..e.ops.len() {
+        match e.ops[i] {
+            .Const { v } => sums.push(v),
+            .Load { step: _ } => {
+                let top: u64 = sums.len() - 1u64
+                match holder {
+                    Option.None => address = sums[top],
+                    Option.Some(h) => {
+                        if h != top { return unknown }
+                        offsets.push(sums[top])
+                    }
+                }
+                sums[top] = 0u32
+                holder = Option.Some(top)
+            }
+            .Add => {
+                let top: u64 = sums.len() - 2u64
+                sums[top] = sums[top].wrapping_add(sums[top + 1u64])
+                sums.truncate(top + 1u64)
+                if holder == Option.Some(top + 1u64) { holder = Option.Some(top) }
+            }
+            .Sub => {
+                let top: u64 = sums.len() - 2u64
+                if holder == Option.Some(top + 1u64) { return unknown }
+                sums[top] = sums[top].wrapping_sub(sums[top + 1u64])
+                sums.truncate(top + 1u64)
+            }
+            // a trace names no register and no walk entry
+            _ => return unknown,
+        }
+    }
+    if holder is .Some(_) { offsets.push(sums[0u64]) } else { address = sums[0u64] }
+    capture.Watch { address, offsets: move offsets, offset: 0u32, length: length_of(e.ty), optional: true }
+}
+
+fn number_columns(names: [str]) -> Vec<capture.Column> {
+    let out: Vec<capture.Column> = []
+    for i in 0..names.len() { out.push(capture.Column { name: names[i].clone(), bytes: false }) }
+    out
+}
+
+/// The names the breaks capture, each once. A name has one column, so it is a number in every
+/// break or bytes in every break.
+fn captured_by(breaks: [observe.Break]) -> Vec<Captured> fails { observe.Fail } {
+    let most: u64 = capture.MAX_COLUMNS - HIT_COLUMNS.len
+    let out: Vec<Captured> = []
+    let places: std.Map<str, u64> = std.Map.new()
+    for b in 0..breaks.len() {
+        for k in 0..breaks[b].capture.len() {
+            let name: str = breaks[b].capture[k].name.clone()
+            let bytes: bool = is_bytes(breaks[b].capture[k].expr.ty)
+            let at: u64 = places.get(name.clone()) ?? out.len()
+            if at == out.len() {
+                if at == most { fail observe.bad("breaks", "they capture more than $most different names, and a capture file has a column for each", "capture fewer, or record the breaks in two runs") }
+                places.insert(name.clone(), at)
+                out.push(Captured { name: name.clone(), bytes, from: Vec.filled(breaks.len(), Option.None) })
+            }
+            if out[at].bytes != bytes {
+                fail observe.bad("breaks[$b].capture.$name", "an earlier break captures $name as ${if bytes { "a number" } else { "bytes" }}, and a capture file has one column for it", "rename one of them")
+            }
+            out[at].from[b] = Option.Some(k)
+        }
+    }
+    out
+}
+
+/// The keys and the pen of a frame as a capture has them.
+fn input_of(p: observe.Pad) -> capture.Input {
+    capture.Input { keys: p.keys, touch: p.touch, touch_x: p.x.to_u8(), touch_y: p.y.to_u8(), lid_closed: false }
+}
+
+fn is_console_field(name: str) -> bool {
+    for i in 0u64..observe.CONSOLE_FIELDS.len {
+        if observe.CONSOLE_FIELDS[i] == name { return true }
+    }
+    false
+}
+
+/// The request as JSON for the capture's options. The files it names on this machine are
+/// there by their hashes, or not at all.
+fn options_of(id: observe.Identity, to: observe.Record) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("bios", id.bios)
+    if id.save != "" { w.field_str("save", id.save) }
+    if id.stream != "" { w.field_bool("stream", true) }
+    if to.request is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            let key: str = keys.get(i).clone()
+            if key == "record" || key == "session" || key == "media" || is_console_field(key) { continue }
+            w.key(key)
+            w.value(values.get(i))
+        }
+    }
+    w.key("record")
+    w.begin_object()
+    w.field_bool("pictures", to.pictures)
+    w.field_bool("sound", to.sound)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+/// Adds the watches and tables of the request to `setup`.
+fn declare(q: observe.Request, mut setup: capture.Setup) -> Declared fails { observe.Fail } {
+    let d: Declared = Declared.nothing()
+    for i in 0..q.trace.len() {
+        let watch: capture.Watch = watch_of(q.trace[i].value.expr)
+        if watch.length > capture.MAX_WATCH_LENGTH {
+            fail observe.bad("trace.${q.trace[i].name}", "it is ${watch.length} bytes, and a capture file takes ${capture.MAX_WATCH_LENGTH} a value", "split it into shorter values")
+        }
+        setup.watches.push(move watch)
+        d.hops.push(hops_of(q.trace[i].value.expr))
+    }
+    if q.breaks.len() != 0u64 {
+        d.captured = captured_by(q.breaks.view_of())?
+        let columns: Vec<capture.Column> = number_columns(HIT_COLUMNS)
+        for i in 0..d.captured.len() { columns.push(capture.Column { name: d.captured[i].name.clone(), bytes: d.captured[i].bytes }) }
+        d.hits = setup.tables.len()
+        setup.tables.push(capture.Table { name: "hits", columns: move columns })
+    }
+    if q.watches.len() != 0u64 {
+        d.writes = setup.tables.len()
+        setup.tables.push(capture.Table { name: "writes", columns: number_columns(WRITE_COLUMNS) })
+    }
+    if q.walks.len() != 0u64 {
+        d.walks = setup.tables.len()
+        setup.tables.push(capture.Table { name: "walks", columns: number_columns(WALK_COLUMNS) })
+        for i in 0..q.walks.len() {
+            let first: [str; 2] = ["i", "at"]
+            let columns: Vec<capture.Column> = number_columns(first)
+            for f in 0..q.walks[i].fields.len() {
+                columns.push(capture.Column { name: q.walks[i].fields[f].name.clone(), bytes: is_bytes(field_type(q.walks[i].fields[f].kind)) })
+            }
+            setup.tables.push(capture.Table { name: "walk:${q.walks[i].name}", columns: move columns })
+        }
+    }
+    d.lag = setup.tables.len()
+    let count: [str; 1] = ["count"]
+    setup.tables.push(capture.Table { name: "lag", columns: number_columns(count) })
+    if q.hashes {
+        d.state = setup.tables.len()
+        setup.tables.push(capture.Table { name: "state", columns: [capture.Column { name: "hash", bytes: true }] })
+    }
+    d
+}

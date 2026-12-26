@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The input script of `dumpstate`: which entry holds in a frame, and the lines refused.
+namespace nds;
+
+test "dumpstate: an entry holds from its frame to the next one" {
+    let script: Vec<Input> = match parse_script("# START, then the pen\n\n 2 0xFF7# down\n4 4095 touch 255 0xBF\n4 0 touch 1 2\n6 0xFFF\n") {
+        Result.Ok(entries) => entries,
+        Result.Err(_) => Vec.new(),
+    }
+    assert script.len() == 4u64
+    for (frame, keys) in [(0u64, 0xFFFu32), (1u64, 0xFFFu32), (2u64, 0xFF7u32), (3u64, 0xFF7u32), (4u64, 0u32), (5u64, 0u32), (6u64, 0xFFFu32)] {
+        assert input_at(script.view_of(), frame).keys == keys
+    }
+    let pen: Input = input_at(script.view_of(), 5u64)
+    assert pen.touch && pen.x == 1u16 && pen.y == 2u16
+    assert !input_at(script.view_of(), 6u64).touch
+}
+
+test "dumpstate: a line that is not an entry is refused by its number" {
+    for line in ["5", "5 0x1000", "5 0xFFF touch 256 0", "5 0xFFF touch 0 192", "5 0xFFF touch 0", "5 0xFFF pen 0 0", "5 0xFFF 1", "05 0xFFF", "x 0xFFF", "-1 0xFFF", "3 0xFFF"] {
+        match parse_script("# a comment\n4 0xFFF\n$line\n6 0xFFF\n") {
+            Result.Ok(_) => assert false,
+            Result.Err(at) => assert at == 3u64,
+        }
+    }
+}

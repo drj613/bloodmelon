@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The instruction trace, on while `sys.host.tracing` is: each CPU folds one record for
-/// every instruction into an XXH64 (seed 0), in the format of tools/refcore.
+/// The instruction trace, on while `sys.host.tracing` is: the same record is hashed (XXH64, seed 0)
+/// for frame comparison or written to the binary stream for instruction comparison.
 namespace nds;
 
 const XX1: u64 = 0x9E37_79B1_85EB_CA87
@@ -109,6 +109,11 @@ pub fn record(num: u32, c: Cpu, mut sys: Sys, pc: u32, opcode: u32, thumb: bool)
     let t: TraceHash = sys.host.trace[n]
     let cpu: u32 = if num == ARM9 { 9u32 } else { 7u32 }
     let mode: u32 = if thumb { 0x100u32 } else { 0u32 }
+    if sys.host.binary_trace {
+        write_instruction(mut sys.host.trace_bytes, t.index, c, pc, opcode, cpu | mode)
+        sys.host.trace[n].index += 1u64
+        return
+    }
     let v1: u64 = xx_round(t.h1, t.index)
     let v2: u64 = xx_round(t.h2, c.ts)
     let v3: u64 = xx_round(t.h3, pair(pc, opcode))
@@ -124,8 +129,46 @@ pub fn record(num: u32, c: Cpu, mut sys: Sys, pc: u32, opcode: u32, thumb: bool)
     sys.host.trace[n] = TraceHash { n: t.n + 1u64, index: t.index + 1u64, h1: v1, h2: v2, h3: v3, h4: v4 }
 }
 
+fn write_instruction(mut out: std.bytes.Bytes, index: u64, c: Cpu, pc: u32, opcode: u32, flags: u32) {
+    out.push_u64_le(index)
+    out.push_u64_le(c.ts)
+    out.push_u32_le(pc)
+    out.push_u32_le(opcode)
+    for r in c.r { out.push_u32_le(r) }
+    out.push_u32_le(c.cpsr)
+    out.push_u32_le(flags)
+}
+
 @overflow(wrap)
 pub fn trace_hash(t: TraceHash) -> u64 {
     if t.n == 0u64 { return 0xEF46_DB37_51D8_E999u64 }
     xx_avalanche(xx_fold(t.h1, t.h2, t.h3, t.h4) + t.n * 96u64)
+}
+
+/// One entry of the event log used by the judge. The instruction indices are
+/// meaningful when tracing both CPUs. They include an instruction still running.
+/// The caller clears the log each frame. The console never saves it.
+@derive(Copy)
+pub struct TraceEvent {
+    arm9: u64,
+    arm7: u64,
+    time: u64,
+    kind: u32,
+    values: [u32; 4],
+}
+
+/// Event numbers and payloads follow tools/refcore/hooks/RefcoreHooks.h.
+pub const TRACE_IRQ_SET: u32 = 1
+pub const TRACE_IRQ_TAKEN: u32 = 2
+pub const TRACE_DMA_START: u32 = 3
+pub const TRACE_SCHEDULER: u32 = 4
+pub const TRACE_IO_WRITE: u32 = 5
+
+@cold
+pub fn trace_event(mut sys: Sys, kind: u32, a: u32, b: u32, c: u32, d: u32) {
+    let entry: TraceEvent = TraceEvent {
+        arm9: sys.host.trace[0u64].index, arm7: sys.host.trace[1u64].index,
+        time: sys.guest.events.now, kind, values: [a, b, c, d],
+    }
+    sys.host.event_log.push(entry)
 }

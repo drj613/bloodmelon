@@ -1,0 +1,239 @@
+/// Records a run into a capture file (../capture) while it runs. The caller drives the
+/// console with observe; after each frame its results become a frame of the capture and are
+/// emptied, so a run takes the same memory however long it is.
+///
+///     switch_on       before the boot or the load
+///     Recorder.new    once the console's files are read
+///     start           after observe.prepare
+///     begin           after observe.begin_frame
+///     add             after observe.end_frame, also when that ends the run
+///     finish          after the run, whatever ended it
+///
+/// A request without `record` goes through the same calls, which then do nothing.
+namespace recorder;
+
+/// Pixels of one screen.
+const SCREEN: u64 = 49152
+
+pub struct Recorder {
+    /// The request's `record.file`.
+    file: str,
+    pictures: bool,
+    sound: bool,
+    /// One, or none for a run that is not recorded.
+    writer: Vec<capture.Writer>,
+    declared: Declared,
+    /// The open file, or -1.
+    fd: i32,
+    /// A write failed, so nothing more goes to the file.
+    broken: bool,
+    /// The bytes written, and the frames a reader finds in them.
+    bytes: u64,
+    frames: u64,
+    /// The clock when the current frame began, and the number of its first hit or write.
+    start_clock: u64,
+    first: u64,
+}
+
+/// Records nothing, and refuses a request that asks for it.
+pub fn Recorder.none() -> Recorder {
+    Recorder { file: "", pictures: false, sound: false, writer: [], declared: Declared.nothing(), fd: -1i32, broken: false,
+        bytes: 0u64, frames: 0u64, start_clock: 0u64, first: 0u64 }
+}
+
+/// Makes the console draw if the pictures are to be recorded. A console that has run without
+/// drawing has no picture to give, so this comes before its files are loaded.
+pub fn switch_on(q: observe.Request, mut sys: nds.Sys) {
+    if q.record is .Some(to) {
+        if to.pictures { nds.draw_pictures(mut sys) }
+    }
+}
+
+/// Checks that a capture can hold what `q` asks. `id` says which console it runs on.
+pub fn Recorder.new(q: observe.Request, id: observe.Identity) -> Recorder fails { observe.Fail } {
+    let r: Recorder = Recorder.none()
+    let Option.Some(to) = q.record else { return r }
+    let setup: capture.Setup = capture.Setup.new(capture.Identity { build: id.build.clone(), rom: id.rom.clone(), state: id.state.clone(), options: options_of(id, to) })
+    setup.pictures = to.pictures
+    // The options hold the input schedule. Each stored frame carries the actual input.
+    // Expanding holds here would cost space even for frames never reached.
+    r.declared = declare(q, mut setup)?
+    match try capture.Writer.new(move setup) {
+        Result.Ok { value } => r.writer.push(move value),
+        Result.Err { error } => fail observe.bad("record", "a capture file cannot hold the request: ${error.message()}", "ask for fewer walks or fields, or rename the value"),
+    }
+    r.file = to.file.clone()
+    r.pictures = to.pictures
+    r.sound = to.sound
+    r
+}
+
+/// Makes the file. A run that cannot start has failed before, and leaves none.
+pub fn Recorder.start(mut r: Recorder, q: observe.Request) needs { std.sys.Fs } fails { observe.Fail } {
+    if q.record is .None { return }
+    if r.writer.len() == 0u64 {
+        fail observe.bad("record", "only a run on a console of its own can be recorded", "use run with state, rom and bios, without session or batch")
+    }
+    r.fd = try { std.os.into_raw(std.sys.Fs.open(r.file.clone(), std.sys.OpenHow.CreateNew)?) } catch {
+        std.sys.IoError { path: _, kind } => {
+            if kind is .Exists { fail observe.failure("file_exists", "${r.file} already exists", "choose a new output file") }
+            fail observe.failure("io", "${r.file}: $kind", "check the path and its permissions")
+        }
+    }
+    r.write_out()?
+}
+
+/// Writes what the capture has finished.
+fn Recorder.write_out(mut r: Recorder) needs { std.sys.Fs } fails { observe.Fail } {
+    let n: u64 = r.writer[0u64].out.len()
+    if n != 0u64 {
+        let file: std.os.Fd = std.os.from_raw(r.fd)
+        let failed: Option<std.sys.IoKind> = try { std.sys.Fs.write_all(file, r.writer[0u64].out.view_of())?; Option.None } catch {
+            std.sys.IoError { path: _, kind } => Option.Some(kind),
+        }
+        let _: i32 = std.os.into_raw(move file)
+        if failed is .Some(kind) { fail r.lost(kind) }
+        r.bytes += n
+        r.writer[0u64].taken()
+    }
+    r.frames = r.writer[0u64].total - r.writer[0u64].pending.to_u64()
+}
+
+/// The error of a write that failed.
+fn Recorder.lost(mut r: Recorder, kind: std.sys.IoKind) -> observe.Fail {
+    r.broken = true
+    observe.failure("record_failed", "${r.file}: $kind; it holds ${r.frames} frames", "make room and record to a new file")
+}
+
+/// Frame `frame` is about to run. The previous rows are now with the writer.
+pub fn Recorder.begin(mut r: Recorder, q: observe.Request, frame: u32, mut sys: nds.Sys, mut out: observe.Results) {
+    if r.fd < 0i32 || frame < q.from { return }
+    sys.host.log_mixes = r.sound
+    sys.host.mix_log.clear()
+    out.clear_rows()
+    out.recording += 1u64
+    r.start_clock = sys.guest.events.now
+    r.first = out.seq
+}
+
+/// Stores frame `frame`, which has run and is in `out`. `hash` is the console's, for a
+/// request with `hashes`.
+pub fn Recorder.add(mut r: Recorder, q: observe.Request, frame: u32, hash: u64, sys: nds.Sys, ar: nds.Arena, mut out: observe.Results) needs { std.sys.Fs } fails { observe.Fail } {
+    if r.fd < 0i32 || frame < q.from { return }
+    let f: capture.Frame = capture.Frame.new()
+    f.number = sys.guest.conductor.frames.to_u64()
+    put_frame(mut f, r, q, frame, out.trace.view_of(), sys, ar, out)?
+    let now: u64 = sys.guest.events.now
+    put_walks(mut f, r.declared, q, out.walks.view_of(), now)
+    if sys.guest.keys.lag_frame {
+        let count: [u64; 1] = [sys.guest.frame_counters.num_lag_frames.to_u64()]
+        f.row(r.declared.lag, 9u32, now, count)
+    }
+    if q.hashes {
+        f.row(r.declared.state, 9u32, now, [])
+        let bytes: [u8; 8] = [0u8; 8]
+        for i in 0u64..8u64 { bytes[i] = (hash >> (56u64 - i * 8u64)).to_u8() }
+        f.bytes(r.declared.state, bytes)
+    }
+    r.store_frame(f, frame, sys, false)?
+    out.commit_rows(r.frames)
+}
+
+const LESS: str = "record fewer breaks, watches or values, or shorter ones"
+
+/// What every frame has, finished or not.
+fn put_frame(mut f: capture.Frame, r: Recorder, q: observe.Request, frame: u32, trace: [observe.Series], sys: nds.Sys, ar: nds.Arena, out: observe.Results) fails { observe.Fail } {
+    // A counted hit without a stored row leaves a gap in the event numbers.
+    if out.lost_in is .Some(_) {
+        fail observe.failure("record_failed", "frame $frame is not recorded: its values, hits and writes take more than ${observe.MAX_BYTES} bytes", LESS)
+    }
+    f.start_clock = r.start_clock
+    f.end_clock = sys.guest.events.now
+    f.input = input_of(observe.wanted(q, frame))
+    put_sound(mut f, sys.host.mix_log.view_of())
+    put_traces(mut f, r.declared, q, trace, sys, ar)
+    put_events(mut f, r.declared, q, out, r.first)
+}
+
+/// Runs without pictures need no screen buffer. An unfinished frame uses
+/// the preceding picture, or black if the console has never drawn one.
+fn Recorder.store_frame(mut r: Recorder, f: capture.Frame, frame: u32, sys: nds.Sys, unfinished: bool) needs { std.sys.Fs } fails { observe.Fail } {
+    if !r.pictures { r.store(f, frame, [])?; return }
+    let screens: [u32; 98304] = [0u32; 98304]
+    if nds.finished_picture(sys, mut screens) is .Some(e) {
+        if !unfinished { fail observe.failure("record_failed", "frame $frame: ${nds.picture_error_text(e)}", "leave out pictures") }
+    }
+    r.store(f, frame, screens)?
+}
+
+fn Recorder.store(mut r: Recorder, f: capture.Frame, frame: u32, screens: [u32]) needs { std.sys.Fs } fails { observe.Fail } {
+    let pixels: u64 = if r.pictures { SCREEN } else { 0u64 }
+    match try r.writer[0u64].add(f, screens[0u64..pixels], screens[pixels..pixels * 2u64]) {
+        Result.Ok { value: _ } => {},
+        Result.Err { error } => fail observe.failure("record_failed", "frame $frame is not recorded: the capture's ${error.message()}", LESS),
+    }
+    r.write_out()?
+}
+
+/// The frame in which the run stopped, up to there: the traces are read now, there are no
+/// walks, and the screens are those of the frame before.
+fn Recorder.add_unfinished(mut r: Recorder, q: observe.Request, frame: u32, sys: nds.Sys, ar: nds.Arena, out: observe.Results) needs { std.sys.Fs } fails { observe.Fail } {
+    let f: capture.Frame = capture.Frame.new()
+    f.number = sys.guest.conductor.frames.to_u64() + 1u64
+    let trace: Vec<observe.Series> = []
+    for i in 0..q.trace.len() {
+        let s: observe.Series = observe.Series.new()
+        let _: u64 = s.sample(frame, q.trace[i].value, sys, ar)
+        trace.push(move s)
+    }
+    put_frame(mut f, r, q, frame, trace.view_of(), sys, ar, out)?
+    r.store_frame(f, frame, sys, true)?
+}
+
+/// Ends the file, which says why a run failed, and answers with an object that has the
+/// member `recorded`, or with an empty one when there is no file. `mid_frame` says that the
+/// run stopped inside a frame: that one is stored as far as it went.
+pub fn Recorder.finish(mut r: Recorder, q: observe.Request, mid_frame: bool, mut sys: nds.Sys, ar: nds.Arena, mut out: observe.Results) -> str needs { std.sys.Fs } {
+    if r.fd < 0i32 { return "{}" }
+    let why: str = match out.failed {
+        Option.Some(f) => "${f.code}: ${f.message}",
+        Option.None if out.stopped == observe.STOP_ASKED => "stopped by the client",
+        Option.None => "",
+    }
+    if !r.broken && mid_frame && out.frames >= q.from {
+        try {
+            r.add_unfinished(q, out.frames, sys, ar, out)?
+            why = "$why; the last frame here is not finished"
+        } catch {
+            // the run's own error is the one to answer with
+            observe.Fail { code: _, message: _, next: _ } => {},
+        }
+    }
+    if !r.broken {
+        r.writer[0u64].finish(why)
+        try { r.write_out()? } catch {
+            observe.Fail { code, message, next } => if out.failed is .None { out.fail_with(observe.Fail { code, message, next }) },
+        }
+    }
+    try { std.sys.Fs.close(std.os.from_raw(r.fd))? } catch {
+        std.sys.IoError { path: _, kind } => {
+            let f: observe.Fail = r.lost(kind)
+            if out.failed is .None { out.fail_with(f) }
+        }
+    }
+    r.fd = -1i32
+    out.commit_rows(r.frames)
+    sys.host.log_mixes = false
+    sys.host.mix_log.clear()
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("recorded")
+    w.begin_object()
+    w.field_str("file", r.file)
+    w.field_u64("frames", r.frames)
+    w.field_u64("bytes", r.bytes)
+    w.field_bool("complete", !r.broken)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}

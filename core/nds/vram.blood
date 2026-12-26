@@ -49,6 +49,8 @@ pub struct Vram {
     moved: u32 = 0x3FF,
     /// The banks each view was made of when it last looked.
     seen_banks: [u32; 10] = [0u32; 10],
+    /// Bit `n`: `Video.owed[n].oam` holds engine `n`'s OAM as it is. Not in a savestate.
+    oam_copied: u8 = 0,
 }
 
 /// Where bank `b` starts in the arena's VRAM, and the address bits it decodes. The
@@ -325,6 +327,7 @@ pub fn vram_write9(mut v: Vram, mut ar: Arena, powcnt1: u32, addr: u32, size: u3
         put_le(mut ar.b[PALETTE..PALETTE + PALETTE_LEN], at, size, val)
     } else {
         put_le(mut ar.b[OAM..OAM + OAM_LEN], at, size, val)
+        v.oam_copied = 0u8
     }
 }
 

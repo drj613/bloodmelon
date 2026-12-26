@@ -102,15 +102,36 @@ pub struct CaptureValue {
     pub expr: Expr,
 }
 
+/// Where a break's write goes.
+pub enum Target {
+    Memory { addr: Observed, size: u32 },
+    Register { n: u32 },
+}
+
+/// What a break writes: a number of the request, or a value read at the hit.
+pub enum Source {
+    Constant { word: u32 },
+    Read { value: Observed },
+}
+
+/// A write made at a hit, before the instruction runs.
+pub struct BreakWrite {
+    pub to: Target,
+    pub op: PokeOp,
+    /// Cut to the bytes of `to`.
+    pub from: Source,
+}
+
 /// A stop before the instruction at `pc`, recorded as a hit.
 pub struct Break {
     pub name: str,
     pub num: u32,
     pub pc: u32,
     pub capture: Vec<CaptureValue>,
-    pub when: Option<Condition>,
+    pub when: Vec<Condition>,
     /// The instruction a hit must have there.
     pub opcode: Option<u32>,
+    pub writes: Vec<BreakWrite>,
 }
 
 pub struct Watch {
@@ -120,13 +141,31 @@ pub struct Watch {
     pub len: u32,
 }
 
+/// The capture file a run is recorded into (../recorder).
+pub struct Record {
+    /// A file that is not there yet.
+    pub file: str,
+    pub pictures: bool,
+    pub sound: bool,
+    /// The whole request, for the capture to say what it was.
+    pub request: std.json.Value,
+}
+
 pub struct Request {
+    /// The savestate, or nothing to boot the ROM (or for a run in a session).
     pub state: str,
     pub rom: str,
     pub save: str,
     pub bios: str,
+    /// Optional reference stream to compare against during the run.
+    pub stream: str,
     /// Where to keep the whole result for `query` and `compare`, or nothing.
     pub keep: str,
+    /// With it a recorder takes the rows of every frame, and the results keep the last's.
+    pub record: Option<Record>,
+    /// Whether the answer lists a hash of the console after every observed frame.
+    pub hashes: bool,
+    pub media: Media,
     pub frames: u32,
     /// The first frame observed; the frames before it run as usual.
     pub from: u32,
@@ -267,14 +306,18 @@ fn frame_field(path: str, v: std.json.Value, frames: u32) -> u32 fails { Fail } 
     at
 }
 
-fn parse_input(path: str, v: std.json.Value, frames: u32) -> Input fails { Fail } {
-    let allowed: [str; 4] = ["at", "for", "keys", "touch"]
-    members(path, v, allowed[0u64..4u64])?
-    let at: u32 = frame_field(join_path(path, "at"), required(path, v, "at")?, frames)?
-    let len: u32 = match member(v, "for") {
-        Option.Some(x) => u32_value(join_path(path, "for"), x, 1u32, MAX_FRAMES)?,
-        Option.None => 1u32,
-    }
+/// Most entries the inputs of a request spell out to, repeats and lists included.
+pub const MAX_INPUTS: u64 = 4096
+
+/// The keys and pen of one item, or of one frame of a list.
+struct Held {
+    keys: u32,
+    touch: bool,
+    x: u8,
+    y: u8,
+}
+
+fn held(path: str, v: std.json.Value) -> Held fails { Fail } {
     let keys: u32 = 0u32
     if member(v, "keys") is .Some(x) {
         let names: Vec<std.json.Value> = list_items(join_path(path, "keys"), x)?
@@ -294,8 +337,77 @@ fn parse_input(path: str, v: std.json.Value, frames: u32) -> Input fails { Fail 
         y = u32_value("$where[1]", point[1u64], 0u32, 191u32)?.to_u8()
         touch = true
     }
-    if keys == 0u32 && !touch { fail bad(path, "it holds nothing", "give keys or touch") }
-    Input { at, len, keys, touch, x, y }
+    Held { keys, touch, x, y }
+}
+
+/// One frame of `each`: a list of keys, or {keys, touch}. An empty one holds nothing.
+fn held_frame(path: str, v: std.json.Value) -> Held fails { Fail } {
+    if v is .List { .. } {
+        let names: Vec<std.json.Value> = list_items(path, v)?
+        let keys: u32 = 0u32
+        for i in 0..names.len() { keys |= key_bit("$path[$i]", string("$path[$i]", names[i])?)? }
+        return Held { keys, touch: false, x: 0u8, y: 0u8 }
+    }
+    let allowed: [str; 2] = ["keys", "touch"]
+    members(path, v, allowed[0u64..2u64])?
+    held(path, v)?
+}
+
+/// One item of `inputs`, spelled out: {at, keys, touch, for}, or {at, each} with one entry a
+/// frame, either of them repeated `times` times, `every` frames apart.
+fn parse_input(path: str, v: std.json.Value, frames: u32, mut out: Vec<Input>) fails { Fail } {
+    let allowed: [str; 7] = ["at", "for", "keys", "touch", "each", "every", "times"]
+    members(path, v, allowed[0u64..7u64])?
+    let at: u32 = frame_field(join_path(path, "at"), required(path, v, "at")?, frames)?
+    // the pattern that repeats, as frames from the start of one round
+    let pattern: Vec<Input> = []
+    let span: u32 = 0u32
+    if member(v, "each") is .Some(list) {
+        for k in 0u64..3u64 {
+            let other: str = if k == 0u64 { "for" } else if k == 1u64 { "keys" } else { "touch" }
+            if member(v, other) is .Some(_) { fail bad(join_path(path, other), "each says what every frame holds", "leave out $other, or leave out each") }
+        }
+        let where: str = join_path(path, "each")
+        let items: Vec<std.json.Value> = list_items(where, list)?
+        if items.len() == 0u64 || items.len() > MAX_INPUTS { fail bad(where, "a list of 1 to $MAX_INPUTS frames", "give one entry for each frame") }
+        span = items.len().to_u32()
+        for i in 0..items.len() {
+            let h: Held = held_frame("$where[$i]", items[i])?
+            if h.keys == 0u32 && !h.touch { continue }
+            pattern.push(Input { at: i.to_u32(), len: 1u32, keys: h.keys, touch: h.touch, x: h.x, y: h.y })
+        }
+        if pattern.len() == 0u64 { fail bad(where, "no frame holds anything", "give keys or touch in some frame") }
+    } else {
+        span = match member(v, "for") {
+            Option.Some(x) => u32_value(join_path(path, "for"), x, 1u32, MAX_FRAMES)?,
+            Option.None => 1u32,
+        }
+        let h: Held = held(path, v)?
+        if h.keys == 0u32 && !h.touch { fail bad(path, "it holds nothing", "give keys, touch or each") }
+        pattern.push(Input { at: 0u32, len: span, keys: h.keys, touch: h.touch, x: h.x, y: h.y })
+    }
+    let every: u32 = 0u32
+    let times: u32 = 1u32
+    if member(v, "every") is .Some(x) {
+        every = u32_value(join_path(path, "every"), x, span, MAX_FRAMES)?
+        let n: std.json.Value = required(path, v, "times")?
+        times = u32_value(join_path(path, "times"), n, 2u32, MAX_INPUTS.to_u32())?
+    } else if member(v, "times") is .Some(_) {
+        fail bad(join_path(path, "times"), "times needs every, the frames from one round to the next", "add every")
+    }
+    for round in 0u32..times {
+        let start: u64 = at.to_u64() + round.to_u64() * every.to_u64()
+        let last: u64 = start + span.to_u64() - 1u64
+        if last >= frames.to_u64() {
+            fail bad(path, "it lasts until frame $last, past the run, which has frames 0 to ${frames - 1u32}", "ask for ${last + 1u64} frames, or let it end on frame ${frames - 1u32}")
+        }
+        for i in 0..pattern.len() {
+            let p: Input = pattern[i]
+            let begins: u64 = start + p.at.to_u64()
+            if out.len() >= MAX_INPUTS { fail bad(path, "the inputs spell out to more than $MAX_INPUTS entries", "hold longer instead of repeating, or split the run") }
+            out.push(Input { at: begins.to_u32(), len: p.len, keys: p.keys, touch: p.touch, x: p.x, y: p.y })
+        }
+    }
 }
 
 /// The value of a poke, in the range of its type.
@@ -309,27 +421,33 @@ fn poke_value(path: str, v: std.json.Value, ty: Type, op: PokeOp) -> u32 fails {
     (n.to_u64() & top.to_u64()).to_u32()
 }
 
+/// The `@type` of an address to write at; `what` is "poke" or "write".
+fn written_type(path: str, addr: Observed, what: str) -> Type fails { Fail } {
+    let Option.Some(ty) = addr.expr.ty else { fail bad(path, "${addr.expr.text} does not say how many bytes to write", "add @u8, @u16, @u32 or a signed type") }
+    if ty.hex { fail bad(path, "a $what takes a number", "use @u8, @u16 or @u32, one $what each") }
+    ty
+}
+
+fn op_field(path: str, v: std.json.Value) -> PokeOp fails { Fail } {
+    let Option.Some(x) = member(v, "op") else { return PokeOp.Set }
+    let at: str = join_path(path, "op")
+    let word: str = string(at, x)?
+    let names: [str; 3] = ["set", "or", "andnot"]
+    match word {
+        "set" => PokeOp.Set,
+        "or" => PokeOp.Or,
+        "andnot" => PokeOp.AndNot,
+        _ => fail not_one_of(at, word, names[0u64..3u64]),
+    }
+}
+
 fn parse_poke(path: str, v: std.json.Value, frames: u32) -> Poke fails { Fail } {
     let allowed: [str; 5] = ["at", "addr", "op", "value", "hold"]
     members(path, v, allowed[0u64..5u64])?
     let at: u32 = frame_field(join_path(path, "at"), required(path, v, "at")?, frames)?
     let addr: Observed = observed(join_path(path, "addr"), required(path, v, "addr")?, nds.ARM9, PLAIN)?
-    let at_addr: str = join_path(path, "addr")
-    let Option.Some(ty) = addr.expr.ty else { fail bad(at_addr, "${addr.expr.text} does not say how many bytes to write", "add @u8, @u16, @u32 or a signed type") }
-    if ty.hex { fail bad(at_addr, "a poke writes a number", "use @u8, @u16 or @u32, one poke each") }
-    let op: PokeOp = match member(v, "op") {
-        Option.None => PokeOp.Set,
-        Option.Some(x) => {
-            let word: str = string(join_path(path, "op"), x)?
-            let names: [str; 3] = ["set", "or", "andnot"]
-            match word {
-                "set" => PokeOp.Set,
-                "or" => PokeOp.Or,
-                "andnot" => PokeOp.AndNot,
-                _ => fail not_one_of(join_path(path, "op"), word, names[0u64..3u64]),
-            }
-        }
-    }
+    let ty: Type = written_type(join_path(path, "addr"), addr, "poke")?
+    let op: PokeOp = op_field(path, v)?
     let value: u32 = poke_value(join_path(path, "value"), required(path, v, "value")?, ty, op)?
     let hold: bool = match member(v, "hold") {
         Option.Some(x) => boolean(join_path(path, "hold"), x)?,
@@ -403,9 +521,77 @@ fn parse_walk(path: str, name: str, v: std.json.Value) -> Walk fails { Fail } {
     Walk { name: name.clone(), num: cpu_field(path, v)?, kind: move kind, fields: move fields }
 }
 
+/// What a break writes. A number is checked against its target now: `ty` is the type of the
+/// address, or nothing for a register.
+fn write_source(path: str, v: std.json.Value, ty: Option<Type>, op: PokeOp, num: u32, scope: Scope) -> Source fails { Fail } {
+    let number: bool = match v {
+        .Number { .. } => true,
+        .Str { value } => parse_number(std.text.strip_prefix(value, "-") ?? value.clone()) is .Some(_),
+        _ => false,
+    }
+    if !number {
+        let value: Observed = observed(path, v, num, scope)?
+        if value.expr.ty is .Some(t) {
+            if t.hex { fail bad(path, "${value.expr.text} is bytes; a write takes a number", "use u8, u16 or u32") }
+        }
+        return Source.Read { value: move value }
+    }
+    let word: u32 = match ty {
+        Option.Some(t) => poke_value(path, v, t, op)?,
+        // a register has no sign of its own
+        Option.None => low_word(integer(path, v, if op == PokeOp.Set { -0x8000_0000i64 } else { 0i64 }, 0xFFFF_FFFFi64)?),
+    }
+    Source.Constant { word }
+}
+
+/// The number of a register a break may write.
+fn written_register(path: str, v: std.json.Value) -> u32 fails { Fail } {
+    let word: str = string(path, v)?
+    let n: Option<u32> = register_number(word)
+    if word == "pc" || word == "cpsr" || n == Option.Some(15u32) {
+        let name: str = if word == "cpsr" { "cpsr" } else { "pc" }
+        fail bad(path, "writing $name is not offered", "write r0 to r14, or memory")
+    }
+    let Option.Some(r) = n else { fail bad(path, "$word is not a register", "write r0 to r14, sp or lr") }
+    r
+}
+
+fn parse_write(path: str, v: std.json.Value, num: u32, scope: Scope) -> BreakWrite fails { Fail } {
+    let allowed: [str; 4] = ["addr", "reg", "op", "value"]
+    members(path, v, allowed[0u64..4u64])?
+    let addr: Option<std.json.Value> = member(v, "addr")
+    let reg: Option<std.json.Value> = member(v, "reg")
+    if (addr is .Some(_)) == (reg is .Some(_)) { fail bad(path, "a write goes to addr or reg, one of the two", "give one") }
+    let op: PokeOp = op_field(path, v)?
+    let ty: Option<Type> = Option.None
+    let to: Target = match addr {
+        Option.Some(a) => {
+            let at: str = join_path(path, "addr")
+            let place: Observed = observed(at, a, num, scope)?
+            let t: Type = written_type(at, place, "write")?
+            let size: u32 = t.size
+            ty = Option.Some(move t)
+            Target.Memory { addr: move place, size }
+        }
+        Option.None => Target.Register { n: written_register(join_path(path, "reg"), required(path, v, "reg")?)? },
+    }
+    let from: Source = write_source(join_path(path, "value"), required(path, v, "value")?, ty, op, num, scope)?
+    BreakWrite { to: move to, op, from: move from }
+}
+
+/// `write` of a break: one write, or a list of them.
+fn parse_writes(path: str, v: std.json.Value, num: u32, scope: Scope) -> Vec<BreakWrite> fails { Fail } {
+    if !(v is .List { .. }) { return [parse_write(path, v, num, scope)?] }
+    let items: Vec<std.json.Value> = list_items(path, v)?
+    if items.len() == 0u64 || items.len() > MAX_OBSERVED { fail bad(path, "a list of 1 to $MAX_OBSERVED writes", "give one, or leave write out") }
+    let out: Vec<BreakWrite> = []
+    for i in 0..items.len() { out.push(parse_write("$path[$i]", items[i], num, scope)?) }
+    out
+}
+
 fn parse_break(path: str, v: std.json.Value) -> Break fails { Fail } {
-    let allowed: [str; 6] = ["name", "pc", "cpu", "capture", "when", "expect_opcode"]
-    members(path, v, allowed[0u64..6u64])?
+    let allowed: [str; 7] = ["name", "pc", "cpu", "capture", "when", "expect_opcode", "write"]
+    members(path, v, allowed[0u64..7u64])?
     let name: str = string(join_path(path, "name"), required(path, v, "name")?)?
     check_name(join_path(path, "name"), name)?
     let num: u32 = cpu_field(path, v)?
@@ -427,15 +613,28 @@ fn parse_break(path: str, v: std.json.Value) -> Break fails { Fail } {
             capture.push(CaptureValue { name: names[i].clone(), expr: move expr })
         }
     }
-    let when: Option<Condition> = match member(v, "when") {
-        Option.Some(c) => Option.Some(condition(join_path(path, "when"), c, num, scope)?),
-        Option.None => Option.None,
+    let when: Vec<Condition> = []
+    if member(v, "when") is .Some(c) {
+        let at: str = join_path(path, "when")
+        let items: Vec<std.json.Value> = list_items(at, c)?
+        if items.len() == 0u64 || items.len() > MAX_OBSERVED {
+            fail bad(at, "a break takes 1 to $MAX_OBSERVED conditions", "give a condition or leave when out")
+        }
+        if items[0u64] is .List { .. } {
+            for i in 0..items.len() { when.push(condition("$at[$i]", items[i], num, scope)?) }
+        } else {
+            when.push(condition(at, c, num, scope)?)
+        }
     }
     let opcode: Option<u32> = match member(v, "expect_opcode") {
         Option.Some(x) => Option.Some(u32_value(join_path(path, "expect_opcode"), x, 0u32, 0xFFFF_FFFFu32)?),
         Option.None => Option.None,
     }
-    Break { name: move name, num, pc, capture: move capture, when: move when, opcode }
+    let writes: Vec<BreakWrite> = match member(v, "write") {
+        Option.Some(x) => parse_writes(join_path(path, "write"), x, num, scope)?,
+        Option.None => [],
+    }
+    Break { name: move name, num, pc, capture: move capture, when: move when, opcode, writes: move writes }
 }
 
 fn is_register_name(name: str) -> bool {
@@ -488,8 +687,12 @@ fn unique(path: str, names: [str], name: str) fails { Fail } {
     }
 }
 
-const RUN_FIELDS: [str; 17] = ["state", "rom", "save", "bios", "keep", "frames", "from", "max_hits", "inputs",
-    "pokes", "expect", "until", "at_load", "trace", "walks", "breaks", "watches"]
+/// The fields of a request that say what console to run on. A run in a session has one.
+pub const CONSOLE_FIELDS: [str; 5] = ["state", "rom", "save", "bios", "stream"]
+
+/// The fields of a `run` request.
+pub const RUN_FIELDS: [str; 21] = ["state", "rom", "save", "bios", "stream", "keep", "record", "hashes", "media", "frames", "from",
+    "max_hits", "inputs", "pokes", "expect", "until", "at_load", "trace", "walks", "breaks", "watches"]
 
 fn path_field(v: std.json.Value, key: str) -> str fails { Fail } {
     match member(v, key) {
@@ -502,16 +705,65 @@ fn path_field(v: std.json.Value, key: str) -> str fails { Fail } {
     }
 }
 
-/// Checks a `run` request.
+fn parse_record(v: std.json.Value, given: std.json.Value, frames: u32) -> Record fails { Fail } {
+    let allowed: [str; 3] = ["file", "pictures", "sound"]
+    members("record", given, allowed[0u64..3u64])?
+    let file: str = string("record.file", required("record", given, "file")?)?
+    if file == "" { fail bad("record.file", "an empty path", "name a new file") }
+    for i in 0..file.len() {
+        if file.byte(i) == 0u8 { fail bad("record.file", "a zero byte", "remove it") }
+    }
+    if frames == 0u32 { fail bad("frames", "a run without frames has nothing to record", "ask for a frame or more, or leave out record") }
+    if member(v, "keep") is .Some(_) { fail bad("keep", "a recorded run has its rows in the capture file", "leave out keep, or leave out record") }
+    if member(v, "max_hits") is .Some(_) { fail bad("max_hits", "a recorded run stores every hit and write", "leave out max_hits, or leave out record") }
+    let pictures: bool = match member(given, "pictures") {
+        Option.Some(x) => boolean("record.pictures", x)?,
+        Option.None => false,
+    }
+    let sound: bool = match member(given, "sound") {
+        Option.Some(x) => boolean("record.sound", x)?,
+        Option.None => false,
+    }
+    Record { file: move file, pictures, sound, request: v.clone() }
+}
+
+/// Checks a `run` request that loads its own console.
 pub fn parse_request(v: std.json.Value) -> Request fails { Fail } {
-    members("", v, RUN_FIELDS[0u64..17u64])?
+    members("", v, RUN_FIELDS[0u64..RUN_FIELDS.len])?
     let state: str = path_field(v, "state")?
-    if state == "" { fail bad("state", "missing", "name the savestate to run from") }
     let rom: str = path_field(v, "rom")?
+    if state == "" && rom == "" { fail bad("state", "missing", "name the savestate to run from, or a ROM to boot") }
     let save: str = path_field(v, "save")?
     if save != "" && rom == "" { fail bad("save", "a save belongs to a cartridge", "name its ROM in rom") }
     let bios: str = path_field(v, "bios")?
     if bios == "" { fail bad("bios", "missing", "name the directory with bios9.bin and bios7.bin") }
+    let stream: str = path_field(v, "stream")?
+    let q: Request = parse_body(v)?
+    q.state = move state
+    q.rom = move rom
+    q.save = move save
+    q.bios = move bios
+    q.stream = move stream
+    q
+}
+
+/// Checks a `run` request for a console that is there already. `own` are the fields the
+/// caller has read itself.
+pub fn parse_run_on(v: std.json.Value, own: [str]) -> Request fails { Fail } {
+    let allowed: Vec<str> = []
+    for i in 0u64..RUN_FIELDS.len { allowed.push(RUN_FIELDS[i].clone()) }
+    for i in 0..own.len() { allowed.push(own[i].clone()) }
+    members("", v, allowed.view_of())?
+    for i in 0u64..5u64 {
+        if member(v, CONSOLE_FIELDS[i]) is .Some(_) {
+            fail bad(CONSOLE_FIELDS[i], "a session has its console already", "open another session, or leave ${CONSOLE_FIELDS[i]} out")
+        }
+    }
+    parse_body(v)?
+}
+
+/// What is asked of the console, whatever it is.
+fn parse_body(v: std.json.Value) -> Request fails { Fail } {
     let frames: u32 = match member(v, "frames") {
         Option.Some(x) => u32_value("frames", x, 0u32, MAX_FRAMES)?,
         Option.None => DEFAULT_FRAMES,
@@ -524,18 +776,29 @@ pub fn parse_request(v: std.json.Value) -> Request fails { Fail } {
         Option.Some(x) => u32_value("max_hits", x, 1u32, 1_000_000u32)?,
         Option.None => DEFAULT_MAX_HITS,
     }
+    let record: Option<Record> = Option.None
+    if member(v, "record") is .Some(x) {
+        record = Option.Some(parse_record(v, x, frames)?)
+        max_hits = std.u32.MAX
+    }
     let inputs: Vec<Input> = []
     if member(v, "inputs") is .Some(x) {
         let items: Vec<std.json.Value> = list_items("inputs", x)?
+        // the item each entry of `inputs` came from
+        let from_item: Vec<u64> = []
         for i in 0..items.len() {
-            let next: Input = parse_input("inputs[$i]", items[i], frames)?
-            for j in 0..inputs.len() {
-                let other: Input = inputs[j]
-                if next.touch && other.touch && next.at < other.at + other.len && other.at < next.at + next.len {
-                    fail bad("inputs[$i].touch", "inputs[$j] touches in the same frames", "one pen touches one point at a time")
+            let before: u64 = inputs.len()
+            parse_input("inputs[$i]", items[i], frames, mut inputs)?
+            for n in before..inputs.len() {
+                let next: Input = inputs[n]
+                from_item.push(i)
+                for j in 0..before {
+                    let other: Input = inputs[j]
+                    if next.touch && other.touch && next.at < other.at + other.len && other.at < next.at + next.len {
+                        fail bad("inputs[$i].touch", "inputs[${from_item[j]}] touches in the same frames", "one pen touches one point at a time")
+                    }
                 }
             }
-            inputs.push(next)
         }
     }
     let pokes: Vec<Poke> = []
@@ -552,6 +815,7 @@ pub fn parse_request(v: std.json.Value) -> Request fails { Fail } {
         Option.Some(x) => Option.Some(condition("until", x, nds.ARM9, PLAIN)?),
         Option.None => Option.None,
     }
+    if until is .Some(_) && frames == 0u32 { fail bad("until", "it is asked after a frame, and the run has none", "ask for frames, or leave until out") }
     let at_load: Vec<Named> = match member(v, "at_load") {
         Option.Some(x) => named_values("at_load", x, PLAIN)?,
         Option.None => [],
@@ -610,8 +874,16 @@ pub fn parse_request(v: std.json.Value) -> Request fails { Fail } {
         }
     }
     let keep: str = path_field(v, "keep")?
+    let media: Media = read_media(v, frames, keep)?
+    if record is .Some(to) {
+        if to.file == media.png { fail bad("record.file", "also used by media.png", "give each output its own file") }
+    }
+    let hashes: bool = match member(v, "hashes") {
+        Option.Some(x) => boolean("hashes", x)?,
+        Option.None => false,
+    }
     Request {
-        state: move state, rom: move rom, save: move save, bios: move bios, keep: move keep, frames, from, max_hits,
+        state: "", rom: "", save: "", bios: "", stream: "", keep: move keep, record: move record, hashes, media: move media, frames, from, max_hits,
         inputs: move inputs, pokes: move pokes, expect: move expect, until: move until, at_load: move at_load,
         trace: move trace, walks: move walks, breaks: move breaks, watches: move watches,
     }

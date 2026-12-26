@@ -108,7 +108,8 @@ fn Parser.sum(mut p: Parser) fails { Fail } {
     }
 }
 
-fn register_number(word: str) -> Option<u32> {
+/// r0 to r15, sp or lr.
+pub fn register_number(word: str) -> Option<u32> {
     if word == "sp" { return Option.Some(13u32) }
     if word == "lr" { return Option.Some(14u32) }
     if word.len() >= 2u64 && word.len() <= 3u64 && word.byte(0u64) == 114u8 {

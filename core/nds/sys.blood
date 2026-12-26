@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// The console's state outside the two CPUs and the arena. A snapshot (snapshot.blood)
-/// holds `Sys.guest`, both `Cpu`s, the arena and `Host.picture`. `rederive` rebuilds
-/// `Sys.derived` and the derived fields of `Cpu`. The rest of `Sys.host` belongs to whoever
-/// runs the core.
+/// holds `Sys.guest`, both `Cpu`s, the arena, `Host.picture` and `Host.renderer`. `rederive`
+/// rebuilds `Sys.derived` and the derived fields of `Cpu`. The rest of `Sys.host` belongs to
+/// whoever runs the core.
 namespace nds;
 
 pub const ARM9: u32 = 0
@@ -110,8 +110,14 @@ pub struct Derived {
 pub struct Host {
     insns: [u64; 2] = [0u64; 2],          // instructions executed
     raised: [u32; 2] = [0u32; 2],         // exceptions taken: RAISED_* bits
-    tracing: bool = false,                // hash a record of every instruction
+    tracing: bool = false,                // record every instruction
     trace: [TraceHash; 2] = [TraceHash {}; 2],
+    binary_trace: bool = false,           // write the records to trace_bytes instead of hashing
+    trace_bytes: std.bytes.Bytes,
+    log_events: bool = false,             // append to the host's per-frame event log
+    event_log: Vec<TraceEvent> = Vec.new(),
+    log_mixes: bool = false,              // append each mix's output to `mix_log`, for the host to take
+    mix_log: Vec<MixSample> = Vec.new(),
     hooks: [Hooks; 2] = [Hooks {}; 2],
     /// `run` returns when the system time reaches it.
     until: u64 = 0xFFFF_FFFF_FFFF_FFFF,
@@ -123,10 +129,16 @@ pub struct Host {
     audio: AudioOut = AudioOut {},        // the mixed samples, for the host to take
     /// One block in a console that draws, none in a console that never does.
     picture: Vec<Picture> = Vec.new(),
+    /// Whether a frame that starts now is drawn, in a console that draws, or after a load the
+    /// rest of one that sleep mode cut. A frame that is not drawn leaves the same state.
+    draw: bool = true,
+    /// The rasteriser's buffers: in a console that draws, and in any other once it needs
+    /// them.
+    renderer: Vec<Renderer> = Vec.new(),
     cart: CartHost = CartHost {},         // the ROM in the slot and the save ranges to write
     firmware_dirty: Dirty = Dirty {},     // the firmware bytes to write back (spi_flash.blood)
     watches: Watches = Watches {},        // write watches and what hit them (watch.blood)
-    /// Stands in for the devices that are not written (stream.blood).
+    /// The reference's calls that the core's are held against (stream.blood).
     stream: Stream,
     /// The Wi-Fi unit's queues to and from its host (wifi_link.blood).
     wifi_link: WifiLink,
@@ -136,5 +148,5 @@ pub struct Host {
 
 /// The console before anything is loaded into it.
 pub fn Sys.new() -> Sys {
-    Sys { guest: Guest {}, derived: Derived {}, host: Host { stream: Stream.new(), wifi_link: WifiLink.new() } }
+    Sys { guest: Guest {}, derived: Derived {}, host: Host { trace_bytes: std.bytes.Bytes.new(), stream: Stream.new(), wifi_link: WifiLink.new() } }
 }

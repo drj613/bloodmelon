@@ -1,0 +1,488 @@
+/// Recordings of results made by hand: the console runs no program, and the files are in
+/// memory.
+namespace recorder;
+
+shareable extern service TestOs {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 = "mmap";
+}
+
+extern service TestEntry {
+    @c_symbol("core_recorder_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service TestCall {
+    @indirect fn enter(fp: u64, addr: u64) -> u32;
+}
+
+const FRAME: u64 = 560_190           // system clocks
+const HASH: u64 = 0x0123_4567_89AB_CDEF
+/// `idle_frames` writes the frame's number here.
+const COUNT_AT: u32 = 0x0200_0300
+
+fn put(mut ar: nds.Arena, addr: u32, word: u32) {
+    std.bytes.store_u32_le_slice(mut ar.b, nds.MAIN_RAM + (addr - 0x0200_0000u32).to_u64(), word)
+}
+
+/// A pointer to 02000200 with a null one and an offset after it, two words, a list of three
+/// nodes, and a node that is its own next one.
+fn fill(mut ar: nds.Arena) {
+    put(mut ar, 0x0200_0100u32, 0x0200_0200u32)
+    put(mut ar, 0x0200_0108u32, 0x20u32)
+    put(mut ar, 0x0200_0200u32, 0x0200_8001u32)
+    put(mut ar, 0x0200_0204u32, 0x0403_0201u32)
+    for i in 0u32..3u32 {
+        let node: u32 = 0x0200_0400u32 + i * 0x20u32
+        put(mut ar, node, if i == 2u32 { 0u32 } else { node + 0x20u32 })
+        put(mut ar, node + 4u32, 0x7Fu32 + i)
+    }
+    put(mut ar, 0x0200_0480u32, 0x0200_0480u32)
+}
+
+/// A request with `members` after the required ones.
+fn asked(members: str) -> observe.Request fails { observe.Fail } {
+    let v: std.json.Value = try { std.json.decode<std.json.Value>("{\"state\":\"x\",\"bios\":\"x\"$members}")? } catch {
+        _ => std.json.Value.Null,
+    }
+    assert !(v is .Null)
+    observe.parse_request(v)?
+}
+
+fn made_by() -> observe.Identity {
+    observe.Identity { build: "b", bios: "c", rom: "r", save: "", state: "s", stream: "" }
+}
+
+/// The end of a frame that has run. False when the run stops here.
+fn ended(q: observe.Request, frame: u32, mut sys: nds.Sys, ar: nds.Arena, mut out: observe.Results, mut r: Recorder) -> bool needs { std.sys.Fs } fails { observe.Fail } {
+    sys.guest.events.now += FRAME
+    sys.guest.conductor.frames += 1u32
+    let goes_on: bool = observe.end_frame(q, frame, sys, ar, mut out)
+    r.add(q, frame, HASH, sys, ar, mut out)?
+    goes_on
+}
+
+fn idle_frames(q: observe.Request, mut sys: nds.Sys, mut ar: nds.Arena, mut out: observe.Results, mut r: Recorder) needs { std.sys.Fs } fails { observe.Fail } {
+    observe.prepare(q, mut sys, mut ar, mut out)?
+    r.start(q)?
+    for frame in 0u32..q.frames {
+        r.begin(q, frame, mut sys, mut out)
+        put(mut ar, COUNT_AT, frame)
+        if !ended(q, frame, mut sys, ar, mut out, mut r)? { break }
+    }
+}
+
+/// How a run ended.
+struct Ended {
+    /// What the recorder adds to the answer.
+    recorded: str,
+    /// The error, with what to do about it.
+    why: str,
+    /// What it says is in the file.
+    bytes: u64,
+}
+
+fn finished(q: observe.Request, mid_frame: bool, mut sys: nds.Sys, ar: nds.Arena, mut out: observe.Results, mut r: Recorder) -> Ended needs { std.sys.Fs } {
+    let recorded: str = r.finish(q, mid_frame, mut sys, ar, mut out)
+    let why: str = match out.failed {
+        Option.Some(f) => "${f.code}: ${f.message} | ${f.next}",
+        Option.None => "",
+    }
+    Ended { recorded, why, bytes: r.bytes }
+}
+
+/// Runs `q`, whose frames only count.
+fn idle_run(q: observe.Request, mut ar: nds.Arena) -> Ended needs { std.sys.Fs } fails { observe.Fail } {
+    let sys: nds.Sys = nds.Sys.new()
+    let out: observe.Results = observe.Results.new(q)
+    let r: Recorder = Recorder.new(q, made_by())?
+    try { idle_frames(q, mut sys, mut ar, mut out, mut r)? } catch {
+        observe.Fail { code, message, next } => out.fail_with(observe.Fail { code, message, next }),
+    }
+    finished(q, false, mut sys, ar, mut out, mut r)
+}
+
+fn read_back() -> capture.Capture needs { std.sys.Fs } fails { capture.Error, std.sys.IoError } {
+    capture.open("run.cap", std.ReadMap.from_vec(std.sys.Fs.read("run.cap")?))?
+}
+
+fn is_text(got: str, want: str) needs { std.sys.Stdio } {
+    if got == want { return }
+    std.sys.Stdio.eprintln("got  $got\nwant $want")
+    assert false
+}
+
+fn bytes_text(b: [u8]) -> str {
+    let hex: Vec<u8> = []
+    for i in 0..b.len() { observe.push_hex_byte(mut hex, b[i]) }
+    std.text.from_utf8_lossy(hex.view_of())
+}
+
+/// Frame `seq` of a capture: its clocks and input, then a line for each sample, for each
+/// value after the pointers read on the way to it, and for each row, with `-` for a number
+/// it has none of.
+fn frame_text(c: capture.Capture, seq: u64) -> str fails { capture.Error } {
+    let g: capture.SegmentData = capture.SegmentData.new()
+    g.load(c, c.segment_of(seq), capture.WANT_ALL)?
+    let f: capture.Frame = capture.Frame.new()
+    g.frame_into(seq - g.first, mut f)
+    let t: str = "frame ${f.number}, ${f.start_clock} to ${f.end_clock}, keys ${f.input.keys}"
+    if f.input.touch { t = "$t, touch ${f.input.touch_x},${f.input.touch_y}" }
+    for i in 0..f.sample_clock.len() {
+        t = "$t\nsound ${f.sample_clock[i]} ${f.sample_period[i]} ${f.sample_pcm[i] & 0xFFFFu32} ${f.sample_pcm[i] >> 16u32}"
+    }
+    let at: u64 = 0u64
+    let hop: u64 = 0u64
+    for w in 0..f.present.len() {
+        t = "$t\nvalue $w:"
+        for _ in 0u32..f.hops[w] {
+            t = "$t ${observe.hex8(f.path[hop])}>${observe.hex8(f.path[hop + 1u64])}"
+            hop += 2u64
+        }
+        let end: u64 = at + f.length[w].to_u64()
+        t = if f.present[w] != 0u8 { "$t ${observe.hex8(f.address[w])}=${bytes_text(f.watch.view_of()[at..end])}" } else { "$t none" }
+        at = end
+    }
+    for n in 0..c.index.tables.len() {
+        let numbers: u64 = 0u64
+        for k in 0..c.index.tables[n].columns.len() {
+            if !c.index.tables[n].columns[k].bytes { numbers += 1u64 }
+        }
+        let texts: u64 = c.index.tables[n].columns.len() - numbers
+        let from: u64 = 0u64
+        for row in 0..f.tables[n].cpu.len() {
+            t = "$t\n${c.index.tables[n].name} ${f.tables[n].cpu[row]} ${f.tables[n].clock[row]}:"
+            for k in row * numbers..(row + 1u64) * numbers {
+                t = if f.tables[n].numbers[k] == 0x1_0000_0000u64 { "$t -" } else { "$t ${f.tables[n].numbers[k]}" }
+            }
+            for k in row * texts..(row + 1u64) * texts {
+                let to: u64 = from + f.tables[n].lengths[k].to_u64()
+                t = "$t =${bytes_text(f.tables[n].data.view_of()[from..to])}"
+                from = to
+            }
+        }
+    }
+    t
+}
+
+/// A hit of break `b` in frame `frame`, with registers that count up from `r0`.
+fn reach(mut out: observe.Results, frame: u32, b: u64, clock: u64, ran: bool, r0: u32) {
+    let r: [u32; 16] = [0u32; 16]
+    for i in 0u32..16u32 { r[i.to_u64()] = r0 + i }
+    out.breaks[b].hits += 1u64
+    out.breaks[b].rows.push(observe.Hit { seq: out.seq, frame, clock, ran, cpsr: 19u32, r })
+    out.seq += 1u64
+}
+
+/// What the last hit of break `b` captured: a number, then bytes as hex text.
+fn captured(mut out: observe.Results, b: u64, number: i64, hex: str) {
+    let at: u64 = out.breaks[b].pool.len()
+    out.breaks[b].pool.push_bytes(std.bytes.of_str(hex))
+    out.breaks[b].values.push(observe.Val.Int { v: number })
+    out.breaks[b].values.push(observe.Val.Text { at, len: hex.len() })
+}
+
+fn write(mut out: observe.Results, frame: u32, hit: nds.WriteHit) {
+    out.watches[hit.watch.to_u64()].rows.push(observe.WriteRow { seq: out.seq, frame, write: hit })
+    out.seq += 1u64
+}
+
+/// Two recorded frames after one that is not, with everything a request can ask.
+fn everything(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, capture.Error, std.sys.IoError } {
+    let q: observe.Request = asked(",\"frames\":3,\"from\":1,\"hashes\":true,\"inputs\":[{\"at\":1,\"keys\":[\"A\"],\"touch\":[200,100]}],\"record\":{\"file\":\"run.cap\",\"sound\":true},\"trace\":{\"half\":\"0x02000200@s16\",\"null\":\"[0x02000104]+4@u32\",\"edge\":{\"at\":\"0x03FFFFFE@hex:4\",\"cpu\":7}},\"walks\":{\"cut\":{\"list\":\"0x02000400\",\"next\":0,\"max\":2,\"fields\":{\"raw\":\"4@hex:2\",\"v\":\"4@s8\"}},\"loop\":{\"list\":\"0x02000480\",\"next\":0,\"fields\":{\"link\":\"0@u32\"},\"cpu\":7},\"lost\":{\"list\":\"0x04000000\",\"next\":0,\"fields\":{\"link\":\"0@u32\"}}},\"breaks\":[{\"name\":\"a\",\"pc\":\"0x02000000\",\"capture\":{\"low\":\"r0@s8\",\"raw\":\"r1@hex:2\"}},{\"name\":\"b\",\"pc\":\"0x03800000\",\"cpu\":7,\"capture\":{\"own\":\"r2\",\"low\":\"r3@u16\"}}],\"watches\":[{\"name\":\"w\",\"addr\":\"0x02000200\",\"len\":4},{\"name\":\"v\",\"addr\":\"0x02000204\",\"len\":4,\"cpu\":7}]")?
+    let sys: nds.Sys = nds.Sys.new()
+    let out: observe.Results = observe.Results.new(q)
+    let r: Recorder = Recorder.new(q, made_by())?
+    observe.prepare(q, mut sys, mut ar, mut out)?
+    r.start(q)?
+    r.begin(q, 0u32, mut sys, mut out)
+    assert !sys.host.log_mixes
+    assert ended(q, 0u32, mut sys, ar, mut out, mut r)?
+
+    r.begin(q, 1u32, mut sys, mut out)
+    assert sys.host.log_mixes
+    // the results have the rows of each break and watch apart; the file has them in this order
+    write(mut out, 1u32, nds.WriteHit { watch: 0u32, writer: nds.WRITER_DMA + 3u32, pc: 0u32, addr: 0x0200_0200u32, size: 4u32, value: 5u32, old: Option.Some(4u32), ts9: 1_120_401u64, ts7: 560_180u64 })
+    reach(mut out, 1u32, 1u64, 560_300u64, false, 100u32)
+    out.breaks[1u64].values.push(observe.Val.Int { v: 0xFFFF_FFFFi64 })
+    out.breaks[1u64].values.push(observe.Val.Null { fault: observe.Fault { why: observe.FAULT_EMPTY, addr: 103u32, step: observe.FINAL_STEP } })
+    reach(mut out, 1u32, 0u64, 560_400u64, true, 0u32)
+    captured(mut out, 0u64, -2i64, "0a??")
+    write(mut out, 1u32, nds.WriteHit { watch: 1u32, writer: nds.WRITER_ARM7, pc: 0x0380_0010u32, addr: 0x0200_0204u32, size: 2u32, value: 7u32, old: Option.None, ts9: 1_121_000u64, ts7: 560_450u64 })
+    sys.host.mix_log.push(nds.MixSample { clock: 560_900u64, period: 1024u32, left: -2i16, right: 3i16 })
+    assert ended(q, 1u32, mut sys, ar, mut out, mut r)?
+
+    r.begin(q, 2u32, mut sys, mut out)
+    reach(mut out, 2u32, 0u64, 1_120_500u64, true, 0u32)
+    captured(mut out, 0u64, 3i64, "0a0b")
+    write(mut out, 2u32, nds.WriteHit { watch: 0u32, writer: nds.WRITER_ARM9, pc: 0x0200_0010u32, addr: 0x0200_0200u32, size: 1u32, value: 9u32, old: Option.Some(5u32), ts9: 2_241_000u64, ts7: 1_120_490u64 })
+    sys.guest.keys.lag_frame = true
+    sys.guest.frame_counters.num_lag_frames = 7u32
+    let _: bool = ended(q, 2u32, mut sys, ar, mut out, mut r)?
+    // the results hold the last frame alone, and count both
+    assert out.clocks.len() == 1u64 && out.clocks[0u64] == sys.guest.events.now
+    assert out.breaks[0u64].rows.len() == 1u64 && out.breaks[0u64].recorded == 1u64
+    assert out.watches[0u64].rows.len() == 1u64 && out.watches[0u64].recorded == 1u64
+
+    let end: Ended = finished(q, false, mut sys, ar, mut out, mut r)
+    is_text(end.why, "")
+    is_text(end.recorded, "{\"recorded\":{\"file\":\"run.cap\",\"frames\":2,\"bytes\":${std.sys.Fs.read("run.cap")?.len()},\"complete\":true}}")
+    let c: capture.Capture = read_back()?
+    defer { c.close() }
+    assert c.index.frames == 2u64 && c.index.complete && c.index.error == "" && !c.index.pictures
+    assert c.index.script.len() == 0u64
+    let regs: str = "19 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115"
+    let low_regs: str = "19 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
+    let values: str = "value 0: 0x02000200=0180\nvalue 1: 0x02000104>0x00000000 none\nvalue 2: none"
+    is_text(frame_text(c, 0u64)?, "frame 2, 560190 to 1120380, keys 4094, touch 200,100\nsound 560900 1024 65534 3\n$values\nhits 7 560300: 1 1 0 $regs - 4294967295 =\nhits 9 560400: 0 2 1 $low_regs 254 - =\nwrites 9 560200: 0 0 5 - 33554944 4 5 4 1120401 560180\nwrites 7 560450: 1 3 1 58720272 33554948 2 7 - 1121000 560450\nwalks 9 1120380: 0 2 1 0 0\nwalks 7 1120380: 1 1 2 0 0\nwalks 9 1120380: 2 0 3 3 67108864\nwalk:cut 9 1120380: 0 33555456 127 =7f00\nwalk:cut 9 1120380: 1 33555488 128 =8000\nwalk:loop 7 1120380: 0 33555584 33555584\nstate 9 1120380: =0123456789abcdef")
+    is_text(frame_text(c, 1u64)?, "frame 3, 1120380 to 1680570, keys 4095\n$values\nhits 9 1120500: 0 4 1 $low_regs 3 - =0a0b\nwrites 9 1120500: 0 5 0 33554448 33554944 1 9 5 2241000 1120490\nwalks 9 1680570: 0 2 1 0 0\nwalks 7 1680570: 1 1 2 0 0\nwalks 9 1680570: 2 0 3 3 67108864\nwalk:cut 9 1680570: 0 33555456 127 =7f00\nwalk:cut 9 1680570: 1 33555488 128 =8000\nwalk:loop 7 1680570: 0 33555584 33555584\nlag 9 1680570: 7\nstate 9 1680570: =0123456789abcdef")
+}
+
+/// What a trace is declared as, and what a frame has of it.
+fn expressions(mut ar: nds.Arena) needs { std.sys.Stdio } fails { observe.Fail, capture.Error, std.sys.IoError } {
+    let cases: [(str, str); 10] = [
+        ("0x02000200@u16", "0x02000200, 2 bytes: 0x02000200=0180"),
+        ("8+[0x02000100]@u8", "0x02000100+0x00000008, 1 bytes: 0x02000100>0x02000200 0x02000208=00"),
+        ("[0x02000100]-0x100@u32", "0x02000100+0xFFFFFF00, 4 bytes: 0x02000100>0x02000200 0x02000100=00020002"),
+        ("[[0x02000100]+4]@u8", "0x02000100+0x00000004+0x00000000, 1 bytes: 0x02000100>0x02000200 0x02000204>0x04030201 none"),
+        ("[[0x02000104]+8]@u8", "0x02000104+0x00000008+0x00000000, 1 bytes: 0x02000104>0x00000000 none"),
+        ("[0x02000100+[0x02000108]]@u8", "0x02000108+0x02000100+0x00000000, 1 bytes: 0x02000108>0x00000020 0x02000120>0x00000000 none"),
+        ("[0x04000000]+1@u8", "0x04000000+0x00000001, 1 bytes: none"),
+        // no chain of pointers, so the declaration names no address
+        ("0x02000300-[0x02000108]@u8", "0x00000000, 1 bytes: 0x02000108>0x00000020 0x020002E0=00"),
+        ("[0x02000100]+[0x02000108]@u8", "0x00000000, 1 bytes: 0x02000100>0x02000200 0x02000108>0x00000020 0x02000220=00"),
+        // no type, so the number itself
+        ("[0x02000100]+[0x02000108]", "0x00000000, 4 bytes: 0x02000100>0x02000200 0x02000108>0x00000020 0x02000220=20020002"),
+    ]
+    for i in 0u64..10u64 {
+        let (text, want) = cases[i]
+        provide { std.sys.MemFs } {
+            let q: observe.Request = asked(",\"frames\":1,\"record\":{\"file\":\"run.cap\"},\"trace\":{\"t\":\"$text\"}")?
+            is_text(idle_run(q, mut ar)?.why, "")
+            let c: capture.Capture = read_back()?
+            defer { c.close() }
+            let got: str = observe.hex8(c.index.watches[0u64].address)
+            for k in 0..c.index.watches[0u64].offsets.len() { got = "$got+${observe.hex8(c.index.watches[0u64].offsets[k])}" }
+            let lines: Vec<str> = std.text.split(frame_text(c, 0u64)?, "\n")
+            is_text("$text $got, ${c.index.watches[0u64].length} bytes: ${std.text.strip_prefix(lines[1u64], "value 0: ") ?? ""}", "$text $want")
+        }
+    }
+}
+
+/// The answer of `Recorder.new`, which refuses.
+fn refusal(members: str) -> str {
+    try {
+        let q: observe.Request = asked(",\"frames\":1,\"record\":{\"file\":\"run.cap\"}$members")?
+        let _: Recorder = Recorder.new(q, made_by())?
+        "accepted"
+    } catch {
+        observe.Fail { code, message, next } => "$code: $message | $next",
+    }
+}
+
+fn refusals() needs { std.sys.Stdio } {
+    is_text(refusal(",\"trace\":{\"t\":\"0x02000000@hex:4097\"}"),
+        "bad_request: trace.t: it is 4097 bytes, and a capture file takes 4096 a value | split it into shorter values")
+    is_text(refusal(",\"breaks\":[{\"name\":\"a\",\"pc\":0,\"capture\":{\"x\":\"r0\"}},{\"name\":\"b\",\"pc\":2,\"capture\":{\"x\":\"r0@hex:2\"}}]"),
+        "bad_request: breaks[1].capture.x: an earlier break captures x as a number, and a capture file has one column for it | rename one of them")
+    let names: str = "\"n0\":\"r0\""
+    for i in 1u32..237u32 { names = "$names,\"n$i\":\"r0\"" }
+    is_text(refusal(",\"breaks\":[{\"name\":\"a\",\"pc\":0,\"capture\":{$names}}]"),
+        "bad_request: breaks: they capture more than 236 different names, and a capture file has a column for each | capture fewer, or record the breaks in two runs")
+    let walks: str = ""
+    for i in 0u32..63u32 { walks = "$walks${if i == 0u32 { "" } else { "," }}\"w$i\":{\"list\":\"0x02000400\",\"next\":0,\"fields\":{\"v\":\"4@u8\"}}" }
+    is_text(refusal(",\"walks\":{$walks}"),
+        "bad_request: record: a capture file cannot hold the request: 65 tables, more than 64 | ask for fewer walks or fields, or rename the value")
+}
+
+/// Fails a write whose bytes begin with `magic` after six of them.
+priv layer FullAt(magic: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if std.slice.eq(bytes[0u64..magic.len()], std.bytes.of_str(magic)) {
+            std.sys.Fs.write_all(fd, bytes[0u64..6u64])?
+            fail std.sys.io_of(std.os.ENOSPC, "")
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+priv layer FailClose: std.sys.Fs needs { std.sys.Fs } {
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        std.sys.Fs.close(move fd)?
+        fail std.sys.io_of(std.os.EIO, "")
+    }
+    ..
+}
+
+/// A disk that is full at the header, at the segment of the first 64 frames, or at the end
+/// chunk after it. Nothing is written after that, and what was before still reads.
+fn failed_writes(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, capture.Error, std.sys.IoError } {
+    let cases: [(str, u64); 3] = [(capture.HEADER_MAGIC, 0u64), (capture.SEGMENT_MAGIC, 0u64), (capture.END_MAGIC, 64u64)]
+    let q: observe.Request = asked(",\"frames\":64,\"record\":{\"file\":\"run.cap\"},\"trace\":{\"n\":\"0x02000300@u8\"}")?
+    for i in 0u64..3u64 {
+        let (magic, frames) = cases[i]
+        provide { std.sys.MemFs } {
+            let end: Ended = provide { FullAt(magic) } { idle_run(q, mut ar)? }
+            is_text(end.why, "record_failed: run.cap: No space left on device; it holds $frames frames | make room and record to a new file")
+            is_text(end.recorded, "{\"recorded\":{\"file\":\"run.cap\",\"frames\":$frames,\"bytes\":${end.bytes},\"complete\":false}}")
+            assert std.sys.Fs.read("run.cap")?.len() == end.bytes + 6u64
+            if i != 0u64 {
+                let c: capture.Capture = read_back()?
+                defer { c.close() }
+                assert c.index.frames == frames && !c.index.complete
+                if frames != 0u64 { is_text(frame_text(c, 63u64)?, "frame 64, 35291970 to 35852160, keys 4095\nvalue 0: 0x02000300=3f") }
+            }
+        }
+    }
+    provide { std.sys.MemFs } {
+        let end: Ended = provide { FailClose } { idle_run(q, mut ar)? }
+        is_text(end.why, "record_failed: run.cap: Input/output error; it holds 64 frames | make room and record to a new file")
+        assert end.recorded.contains("\"complete\":false")
+        // the file is there now
+        is_text(idle_run(q, mut ar)?.why, "file_exists: run.cap already exists | choose a new output file")
+        assert std.sys.Fs.read("run.cap")?.len() == end.bytes
+    }
+}
+
+/// A run that fails in its second frame, which the file has up to there.
+fn unfinished(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, capture.Error, std.sys.IoError } {
+    let q: observe.Request = asked(",\"frames\":9,\"record\":{\"file\":\"run.cap\"},\"trace\":{\"n\":\"0x02000300@u8\"},\"walks\":{\"l\":{\"list\":\"0x02000400\",\"next\":0,\"fields\":{\"v\":\"4@u8\"}}},\"breaks\":[{\"name\":\"a\",\"pc\":0}]")?
+    for full in 0u32..2u32 {
+        provide { std.sys.MemFs } {
+            let sys: nds.Sys = nds.Sys.new()
+            let out: observe.Results = observe.Results.new(q)
+            let r: Recorder = Recorder.new(q, made_by())?
+            observe.prepare(q, mut sys, mut ar, mut out)?
+            r.start(q)?
+            r.begin(q, 0u32, mut sys, mut out)
+            put(mut ar, COUNT_AT, 1u32)
+            assert ended(q, 0u32, mut sys, ar, mut out, mut r)?
+            r.begin(q, 1u32, mut sys, mut out)
+            put(mut ar, COUNT_AT, 2u32)
+            reach(mut out, 1u32, 0u64, 560_200u64, true, 0u32)
+            sys.guest.events.now += 1000u64
+            out.fail_with(observe.failure("crashed", "frame 1: an exception", "run fewer frames"))
+            let end: Ended = if full == 0u32 { finished(q, true, mut sys, ar, mut out, mut r) }
+                else { provide { FullAt(capture.SEGMENT_MAGIC) } { finished(q, true, mut sys, ar, mut out, mut r) } }
+            // the run's own error stays when the file cannot be ended either
+            is_text(end.why, "crashed: frame 1: an exception | run fewer frames")
+            let c: capture.Capture = read_back()?
+            defer { c.close() }
+            if full != 0u32 {
+                assert end.recorded.contains("\"frames\":0,") && end.recorded.contains("\"complete\":false")
+                assert c.index.frames == 0u64 && !c.index.complete
+            } else {
+                is_text(c.index.error, "crashed: frame 1: an exception; the last frame here is not finished")
+                assert c.index.complete && c.index.frames == 2u64
+                is_text(frame_text(c, 1u64)?, "frame 2, 560190 to 561190, keys 4095\nvalue 0: 0x02000300=02\nhits 9 560200: 0 0 1 19 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15")
+            }
+        }
+    }
+}
+
+/// Frames the file cannot hold, which end the run. The one before each is there.
+fn frames_that_do_not_fit(mut ar: nds.Arena) needs { std.sys.Stdio } fails { observe.Fail, capture.Error, std.sys.IoError } {
+    let cases: [str; 2] = [
+        // the results had no room for a hit
+        "record_failed: frame 1 is not recorded: its values, hits and writes take more than 67108864 bytes | record fewer breaks, watches or values, or shorter ones",
+        // as rows, 169 bytes a hit
+        "record_failed: frame 1 is not recorded: the capture's frame 1 has 67600010 bytes of sound, watches and rows, more than 67108864 | record fewer breaks, watches or values, or shorter ones",
+    ]
+    let q: observe.Request = asked(",\"frames\":9,\"record\":{\"file\":\"run.cap\"},\"trace\":{\"n\":\"0x02000300@u32\"},\"breaks\":[{\"name\":\"a\",\"pc\":0}]")?
+    for i in 0u64..2u64 {
+        provide { std.sys.MemFs } {
+            let sys: nds.Sys = nds.Sys.new()
+            let out: observe.Results = observe.Results.new(q)
+            let r: Recorder = Recorder.new(q, made_by())?
+            observe.prepare(q, mut sys, mut ar, mut out)?
+            r.start(q)?
+            r.begin(q, 0u32, mut sys, mut out)
+            // full, with nothing lost, so the run goes on with room for another frame
+            out.bytes = observe.MAX_BYTES
+            assert ended(q, 0u32, mut sys, ar, mut out, mut r)?
+            r.begin(q, 1u32, mut sys, mut out)
+            // The last completed sample remains readable until the next one replaces it.
+            assert out.bytes == 0u64 && out.clocks.len() == 1u64
+            assert out.trace[0u64].frames.len() == 1u64 && out.trace[0u64].frames[0u64] == 0u32
+            if i == 0u64 {
+                // A hit gets its number before the results run out of room for its row.
+                out.seq += 1u64
+                out.lost_in = Option.Some(1u32)
+            } else {
+                for _ in 0u32..400_000u32 { reach(mut out, 1u32, 0u64, 560_200u64, true, 0u32) }
+            }
+            try {
+                let _: bool = ended(q, 1u32, mut sys, ar, mut out, mut r)?
+                assert false
+            } catch {
+                observe.Fail { code, message, next } => out.fail_with(observe.Fail { code, message, next }),
+            }
+            is_text(finished(q, false, mut sys, ar, mut out, mut r).why, cases[i])
+            let c: capture.Capture = read_back()?
+            defer { c.close() }
+            assert c.index.complete && c.index.frames == 1u64
+            assert cases[i].contains(c.index.error) && c.index.error != ""
+        }
+    }
+}
+
+/// A console without a recorder of its own: it runs what does not ask for one.
+fn no_recorder(mut ar: nds.Arena) needs { std.sys.Stdio } fails { observe.Fail, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        for recorded in 0u32..2u32 {
+            let q: observe.Request = asked(if recorded == 0u32 { ",\"frames\":2" } else { ",\"frames\":2,\"record\":{\"file\":\"run.cap\"}" })?
+            let sys: nds.Sys = nds.Sys.new()
+            let out: observe.Results = observe.Results.new(q)
+            let r: Recorder = Recorder.none()
+            try { idle_frames(q, mut sys, mut ar, mut out, mut r)? } catch {
+                observe.Fail { code, message, next } => out.fail_with(observe.Fail { code, message, next }),
+            }
+            let end: Ended = finished(q, false, mut sys, ar, mut out, mut r)
+            is_text(end.recorded, "{}")
+            is_text(end.why, if recorded == 0u32 { "" } else { "bad_request: record: only a run on a console of its own can be recorded | use run with state, rom and bios, without session or batch" })
+            assert !std.sys.Fs.exists("run.cap")?
+        }
+    }
+}
+
+@c_fn("core_recorder_test")
+fn recorder_test(mut ar: nds.Arena) -> u32 {
+    provide { std.sys.Host } {
+        fill(mut ar)
+        try {
+            provide { std.sys.MemFs } { everything(mut ar)? }
+            expressions(mut ar)?
+            refusals()
+            failed_writes(mut ar)?
+            unfinished(mut ar)?
+            frames_that_do_not_fit(mut ar)?
+            no_recorder(mut ar)?
+            1u32
+        } catch {
+            observe.Fail { code, message, next } => {
+                std.sys.Stdio.eprintln("$code: $message | $next")
+                0u32
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: $kind")
+                0u32
+            }
+            e => {
+                std.sys.Stdio.eprintln(e.message())
+                0u32
+            }
+        }
+    }
+}
+
+test "a capture has what each frame gave, and says so when it cannot" {
+    provide { std.os.Libc } {
+        provide { std.Unsafe } {
+            provide { std.sys.Host, TestOs, TestEntry, TestCall } {
+                std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
+                let at: i64 = TestOs.mmap(0u64, std.mem.size_of<nds.Arena>(), 3i32, 34i32, -1i32, 0i64)
+                assert at > 0i64
+                assert TestCall.enter(std.ffi.CFn.raw(TestEntry.enter()), at.to_u64()) == 1u32
+            }
+        }
+    }
+}

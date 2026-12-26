@@ -1,0 +1,381 @@
+/// The sprites that watches of sprite memory (OAM) hold, decoded, over a range of positions.
+namespace capture;
+
+/// Engine A's 128 entries of 8 bytes, then engine B's.
+const OAM: u64 = 0x0700_0000u64
+const OAM_BYTES: u64 = 2048u64
+const SPRITES: u64 = 128u64
+
+/// Most rows of sprites or sound in one answer unless a query says otherwise: one engine's
+/// sprites, which fit in a reply of 48,000 bytes.
+pub const MEDIA_LIMIT: u64 = 128u64
+
+pub struct SpriteQuery {
+    /// 0 is engine A, 1 is engine B. Without it, both.
+    pub engine: Option<u64>,
+    pub sprite: Option<u64>,
+    pub from: u64,
+    pub to: Option<u64>,
+    /// Only sprites that are not disabled and whose area touches the screen.
+    pub onscreen: bool,
+    /// After the first frame, only the sprites that differ from the frame before, and of
+    /// them only the members that do.
+    pub changes: bool,
+    /// Rows to leave out at the front: where a cut answer stopped.
+    pub skip: u64,
+    /// Most rows in one answer.
+    pub limit: u64,
+}
+
+pub fn SpriteQuery.new() -> SpriteQuery {
+    SpriteQuery {
+        engine: Option.None, sprite: Option.None, from: 0u64, to: Option.None, onscreen: false, changes: false, skip: 0u64, limit: MEDIA_LIMIT,
+    }
+}
+
+/// A watch that holds part of sprite memory.
+@derive(Copy)
+struct OamWatch {
+    watch: u64,
+    /// The first of its bytes that are sprite memory: where they are there, and in the
+    /// watch bytes of a frame.
+    to: u64,
+    at: u64,
+    length: u64,
+}
+
+/// The watches of sprite memory. A pointer can lead somewhere else in every frame, so only
+/// watches of a fixed address count.
+fn oam_sources(watches: [Watch]) -> Vec<OamWatch> {
+    let found: Vec<OamWatch> = []
+    let at: u64 = 0u64
+    for w in 0..watches.len() {
+        let start: u64 = watches[w].address.wrapping_add(watches[w].offset).to_u64()
+        let end: u64 = start + watches[w].length.to_u64()
+        if watches[w].offsets.len() == 0u64 && start < OAM + OAM_BYTES && end > OAM {
+            let first: u64 = std.num.max(start, OAM)
+            found.push(OamWatch { watch: w, to: first - OAM, at: at + first - start, length: std.num.min(end, OAM + OAM_BYTES) - first })
+        }
+        at += watches[w].length.to_u64()
+    }
+    found
+}
+
+/// Sprite memory after one frame, as far as it was read.
+struct Oam {
+    bytes: Vec<u8>,
+    /// For each byte, 1 if it was read.
+    known: Vec<u8>,
+}
+
+fn Oam.new() -> Oam {
+    Oam { bytes: Vec.filled(OAM_BYTES, 0u8), known: Vec.filled(OAM_BYTES, 0u8) }
+}
+
+fn Oam.read(mut m: Oam, s: SegmentData, k: u64, sources: [OamWatch]) {
+    for i in 0..OAM_BYTES { m.known[i] = 0u8 }
+    for i in 0..sources.len() {
+        let from: OamWatch = sources[i]
+        if s.present[slot(s, k, from.watch)] == 0u8 { continue }
+        let bytes: [u8] = watch_bytes(s, k, from.at, from.length)
+        for b in 0..from.length {
+            m.bytes[from.to + b] = bytes[b]
+            m.known[from.to + b] = 1u8
+        }
+    }
+}
+
+fn Oam.half(m: Oam, at: u64) -> Option<u32> {
+    if m.known[at] == 0u8 || m.known[at + 1u64] == 0u8 { return Option.None }
+    Option.Some(std.bytes.load_u16_le(m.bytes, at).to_u32())
+}
+
+/// What makes up one sprite.
+@derive(Copy, Eq)
+struct Entry {
+    attr0: u32,
+    attr1: u32,
+    attr2: u32,
+    /// PA, PB, PC and PD of its group if the sprite is affine and all four were read.
+    matrix: Option<[u32; 4]>,
+}
+
+/// Entry `i`, or `None` if its attributes were not read.
+fn Oam.entry(m: Oam, i: u64) -> Option<Entry> {
+    let Option.Some(attr0) = m.half(i * 8u64) else { return Option.None }
+    let Option.Some(attr1) = m.half(i * 8u64 + 2u64) else { return Option.None }
+    let Option.Some(attr2) = m.half(i * 8u64 + 4u64) else { return Option.None }
+    let e: Entry = Entry { attr0, attr1, attr2, matrix: Option.None }
+    if e.affine() {
+        // The fourth halfwords of four entries in a row, from the start of the engine's table.
+        let at: u64 = i / SPRITES * SPRITES * 8u64 + ((attr1 >> 9u32) & 31u32).to_u64() * 32u64 + 6u64
+        let matrix: [u32; 4] = [0u32; 4]
+        for p in 0..4u64 {
+            let Option.Some(v) = m.half(at + p * 8u64) else { return Option.Some(e) }
+            matrix[p] = v
+        }
+        e.matrix = Option.Some(matrix)
+    }
+    Option.Some(e)
+}
+
+/// The size in pixels by shape and size: square, horizontal, vertical, and the prohibited
+/// shape 3, which melonDS's `DrawSprites` takes as 8 x 8.
+const SPRITE_WIDTH: [i64; 16] = [8, 16, 32, 64, 16, 32, 32, 64, 8, 8, 16, 32, 8, 8, 8, 8]
+const SPRITE_HEIGHT: [i64; 16] = [8, 16, 32, 64, 8, 8, 16, 32, 16, 32, 32, 64, 8, 8, 8, 8]
+
+fn Entry.affine(e: Entry) -> bool { (e.attr0 & 0x100u32) != 0u32 }
+
+/// Bit 9 doubles the area of an affine sprite and disables any other.
+fn Entry.disabled(e: Entry) -> bool { (e.attr0 & 0x300u32) == 0x200u32 }
+
+fn Entry.shape(e: Entry) -> u64 { ((e.attr0 >> 14u32) * 4u32 + (e.attr1 >> 14u32)).to_u64() }
+
+/// -256 to 255.
+fn Entry.x(e: Entry) -> i64 { ((e.attr1 << 23u32).to_i32() >> 23i32).to_i64() }
+
+fn Entry.y(e: Entry) -> i64 { (e.attr0 & 0xFFu32).to_i64() }
+
+/// True if the sprite is not disabled and its area touches the 256 x 192 screen. Lines
+/// count modulo 256, so an area that runs past line 255 goes on at the top.
+fn Entry.onscreen(e: Entry) -> bool {
+    let scale: i64 = if (e.attr0 & 0x300u32) == 0x300u32 { 2i64 } else { 1i64 }
+    !e.disabled() && e.x() + SPRITE_WIDTH[e.shape()] * scale > 0i64 && (e.y() < 192i64 || e.y() + SPRITE_HEIGHT[e.shape()] * scale > 256i64)
+}
+
+@derive(Copy, Eq)
+enum Value {
+    /// This kind of sprite has no such member.
+    Absent,
+    Flag { on: bool },
+    Number { n: i64 },
+    Mode { n: u32 },
+    Affine { group: u32, double: bool, matrix: Option<[u32; 4]> },
+}
+
+const MODES: [str; 4] = ["normal", "semi-transparent", "window", "bitmap"]
+
+/// The members of a sprite's row.
+fn Entry.members(e: Entry) -> [(str, Value); 16] {
+    let mode: u32 = (e.attr0 >> 10u32) & 3u32
+    let bitmap: bool = mode == 3u32
+    let high: i64 = (e.attr2 >> 12u32).to_i64()
+    let flip: (Value, Value) = if e.affine() { (Value.Absent, Value.Absent) } else {
+        (Value.Flag { on: (e.attr1 & 0x1000u32) != 0u32 }, Value.Flag { on: (e.attr1 & 0x2000u32) != 0u32 })
+    }
+    [
+        ("disabled", Value.Flag { on: e.disabled() }),
+        ("onscreen", Value.Flag { on: e.onscreen() }),
+        ("x", Value.Number { n: e.x() }),
+        ("y", Value.Number { n: e.y() }),
+        ("width", Value.Number { n: SPRITE_WIDTH[e.shape()] }),
+        ("height", Value.Number { n: SPRITE_HEIGHT[e.shape()] }),
+        ("tile", Value.Number { n: (e.attr2 & 0x3FFu32).to_i64() }),
+        ("priority", Value.Number { n: ((e.attr2 >> 10u32) & 3u32).to_i64() }),
+        ("mode", Value.Mode { n: mode }),
+        ("colors", if bitmap { Value.Absent } else { Value.Number { n: if (e.attr0 & 0x2000u32) != 0u32 { 256i64 } else { 16i64 } } }),
+        ("palette", if bitmap { Value.Absent } else { Value.Number { n: high } }),
+        ("alpha", if bitmap { Value.Number { n: high } } else { Value.Absent }),
+        ("mosaic", Value.Flag { on: (e.attr0 & 0x1000u32) != 0u32 }),
+        ("hflip", flip.0),
+        ("vflip", flip.1),
+        ("affine", if e.affine() {
+            Value.Affine { group: (e.attr1 >> 9u32) & 31u32, double: (e.attr0 & 0x200u32) != 0u32, matrix: e.matrix }
+        } else { Value.Absent }),
+    ]
+}
+
+fn put_value(mut out: Json, v: Value) {
+    match v {
+        Value.Absent => out.null(),
+        Value.Flag { on } => out.boolean(on),
+        Value.Number { n } => out.int(n),
+        Value.Mode { n } => out.string(MODES[n.to_u64()]),
+        Value.Affine { group, double, matrix } => {
+            out.begin_object()
+            out.field_uint("group", group.to_u64())
+            out.field_bool("double", double)
+            out.key("matrix")
+            match matrix {
+                Option.Some(m) => {
+                    out.begin_array()
+                    for p in 0..4u64 { out.int(m[p].to_u16().to_i16().to_i64()) }
+                    out.end_array()
+                }
+                Option.None => out.null(),
+            }
+            out.end_object()
+        }
+    }
+}
+
+/// True if a row for the sprite would show no change from `a` to `b`. Bits without a
+/// meaning for this kind of sprite do not count.
+fn looks_same(a: Option<Entry>, b: Option<Entry>) -> bool {
+    match (a, b) {
+        (Option.Some(x), Option.Some(y)) => {
+            if x == y { return true }
+            let was: [(str, Value); 16] = x.members()
+            let is: [(str, Value); 16] = y.members()
+            for i in 0..16u64 {
+                if was[i].1 != is[i].1 { return false }
+            }
+            true
+        }
+        (Option.None, Option.None) => true,
+        _ => false,
+    }
+}
+
+/// One row: every member the sprite has, or with `before` those that changed since, where a
+/// member the sprite no longer has is null.
+fn put_sprite_row(mut out: Json, s: SegmentData, k: u64, i: u64, now: Option<Entry>, before: Option<Entry>) {
+    out.begin_object()
+    out.field_uint("seq", s.first + k)
+    out.field_uint("frame", s.number[k])
+    out.field_string("engine", engine_name(i / SPRITES))
+    out.field_uint("sprite", i % SPRITES)
+    match now {
+        Option.Some(e) => {
+            let members: [(str, Value); 16] = e.members()
+            let old: [(str, Value); 16] = (before ?? e).members()
+            for m in 0..16u64 {
+                let shown: bool = if before.is_some() { members[m].1 != old[m].1 } else { members[m].1 != Value.Absent }
+                if shown {
+                    out.key(members[m].0)
+                    put_value(mut out, members[m].1)
+                }
+            }
+        }
+        Option.None => out.field_bool("present", false),
+    }
+    out.end_object()
+}
+
+fn engine_name(engine: u64) -> str { if engine == 0u64 { "A" } else { "B" } }
+
+/// The requested entries, numbered from 0 over both engines: those the watches hold and
+/// those they do not.
+fn requested(q: SpriteQuery, sources: [OamWatch]) -> (Vec<u64>, Vec<u64>) {
+    let all: Oam = Oam.new()
+    for i in 0..sources.len() {
+        for b in 0..sources[i].length { all.known[sources[i].to + b] = 1u8 }
+    }
+    let held: Vec<u64> = []
+    let missing: Vec<u64> = []
+    for i in 0..2u64 * SPRITES {
+        if (q.engine ?? i / SPRITES) != i / SPRITES || (q.sprite ?? i % SPRITES) != i % SPRITES { continue }
+        if all.entry(i).is_some() { held.push(i) } else { missing.push(i) }
+    }
+    (move held, move missing)
+}
+
+/// Which watches the rows come from, and the requested sprites no watch holds.
+fn put_sources(mut out: Json, q: SpriteQuery, watches: [Watch], sources: [OamWatch], missing: [u64]) {
+    out.key("watches")
+    out.begin_array()
+    for i in 0..sources.len() {
+        let from: OamWatch = sources[i]
+        let half: u64 = OAM_BYTES / 2u64
+        if q.engine is .Some(e) {
+            if from.to >= (e + 1u64) * half || from.to + from.length <= e * half { continue }
+        }
+        out.begin_object()
+        out.field_uint("watch", from.watch)
+        out.field_uint("address", watches[from.watch].address.wrapping_add(watches[from.watch].offset).to_u64())
+        out.field_uint("length", watches[from.watch].length.to_u64())
+        out.end_object()
+    }
+    out.end_array()
+    out.key("missing")
+    out.begin_array()
+    let i: u64 = 0u64
+    while i < missing.len() {
+        let end: u64 = i + 1u64
+        while end < missing.len() && missing[end] == missing[end - 1u64] + 1u64 && missing[end] % SPRITES != 0u64 { end += 1u64 }
+        out.begin_object()
+        out.field_string("engine", engine_name(missing[i] / SPRITES))
+        out.field_uint("first", missing[i] % SPRITES)
+        out.field_uint("last", missing[end - 1u64] % SPRITES)
+        out.end_object()
+        i = end
+    }
+    out.end_array()
+}
+
+fn nothing_held(c: Capture, q: SpriteQuery) -> Error {
+    let what: str = match (q.engine, q.sprite) {
+        (Option.Some(e), Option.Some(n)) => "sprite $n of engine ${engine_name(e)}",
+        (Option.Some(e), Option.None) => "the sprites of engine ${engine_name(e)}",
+        (Option.None, Option.Some(n)) => "sprite $n",
+        (Option.None, Option.None) => "sprites",
+    }
+    invalid("no watch of ${c.name} holds $what: engine A's sprites are the 1024 bytes at 0x07000000, engine B's those at 0x07000400")
+}
+
+/// Whether an answer lists a sprite in this state. One that was not read is listed, since
+/// it may be on the screen.
+fn SpriteQuery.lists(q: SpriteQuery, e: Option<Entry>) -> bool {
+    match e {
+        Option.Some(v) => !q.onscreen || v.onscreen(),
+        Option.None => true,
+    }
+}
+
+pub fn sprite_query(c: Capture, q: SpriteQuery, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    let sources: Vec<OamWatch> = oam_sources(c.index.watches)
+    let (held, missing) = requested(q, sources)
+    if held.len() == 0u64 { fail nothing_held(c, q) }
+    let (from, to) = frame_range(c, q.from, q.to)?
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    put_sources(mut out, q, c.index.watches, sources, missing)
+    out.key("rows")
+    out.begin_array()
+    let s: SegmentData = SegmentData.new()
+    let now: Oam = Oam.new()
+    let before: Oam = Oam.new()
+    let rows: u64 = 0u64
+    let skip: u64 = q.skip
+    let next: str = ""
+    // The rows a listing of the frame before would have.
+    let listed: u64 = 0u64
+    let seq: u64 = from
+    while seq < to && next == "" {
+        if !s.holds(seq) { s.load(c, c.segment_of(seq), WANT_WATCH)? }
+        let k: u64 = seq - s.first
+        now.read(s, k, sources)
+        let changes: bool = q.changes && seq > from
+        // Rows of this frame so far, and the rows a listing of it would have.
+        let passed: u64 = 0u64
+        let listing: u64 = 0u64
+        for i in 0..held.len() {
+            let is: Option<Entry> = now.entry(held[i])
+            let was: Option<Entry> = if changes { before.entry(held[i]) } else { Option.None }
+            if q.lists(is) { listing += 1u64 }
+            if changes {
+                if looks_same(was, is) || !(q.lists(was) || q.lists(is)) { continue }
+            } else if !q.lists(is) {
+                continue
+            }
+            passed += 1u64
+            if skip != 0u64 {
+                skip -= 1u64
+                continue
+            }
+            if rows == q.limit {
+                // Changes go on from the frame before this one, whose own rows are known.
+                next = if changes { resume(seq - 1u64, listed + passed - 1u64) } else { resume(seq, passed - 1u64) }
+                break
+            }
+            put_sprite_row(mut out, s, k, held[i], is, if q.lists(was) { was } else { Option.None })
+            rows += 1u64
+            out.drain()?
+        }
+        listed = listing
+        std.mem.swap(mut now, mut before)
+        seq += 1u64
+    }
+    end_rows(mut out, next)
+    out.finish()?
+}

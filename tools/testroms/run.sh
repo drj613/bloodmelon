@@ -5,7 +5,7 @@
 set -uo pipefail
 
 usage() {
-    echo "usage: run.sh --emu PROGRAM --roms DIR [--out FILE] [--jobs N] [--keep DIR]" >&2
+    echo "usage: run.sh --emu PROGRAM --roms DIR [--bios DIR] [--out FILE] [--jobs N] [--keep DIR]" >&2
     exit 2
 }
 
@@ -18,17 +18,18 @@ if [[ ${1:-} == --screen ]]; then
     font=$(awk -F'\t' -v r="$rom" '$1 == r { print $4 }' "$here/roms.tsv")
     d=$WORK/$screen
     mkdir -p "$d/dump"
-    # Which screen reader to use. The five GBE+ ROMs share one.
+    # Which screen reader to use. The five GBE+ ROMs share one, as do both wrestlers.
     kind=$rom
     [[ $rom == gbe-* ]] && kind=gbe
+    [[ $rom == arm7wrestler ]] && kind=armwrestler
 
     # A dump is several megabytes; only the screen text is kept.
     clean() { find "$d/dump" -maxdepth 1 -type f -delete; }
     # Dumps at frame $1 and writes the screen text to $2.
     grab() {
         clean
-        timeout -k 5 120 "$EMU" dumpstate --rom "$path" --input "$here/inputs/$screen.txt" \
-            --at "$1" --dir "$d/dump" >/dev/null 2>"$d/emu.log" &&
+        timeout -k 5 120 "$EMU" dumpstate --rom "$path" ${BIOS:+--bios "$BIOS"} \
+            --input "$here/inputs/$screen.txt" --at "$1" --dir "$d/dump" >/dev/null 2>"$d/emu.log" &&
         "$WORK/screentext" "$path" "$font" "$kind" "$d/dump/vram_a.bin" >"$2"
     }
     emit() { printf '%s\t%s\t%s\t%s\n' "$rom" "$screen" "$1" "$2" >>"$d/result.tsv"; }
@@ -99,12 +100,13 @@ if [[ ${1:-} == --screen ]]; then
     finish
 fi
 
-emu='' roms='' out='' jobs=2 keep=''
+emu='' roms='' bios='' out='' jobs=2 keep=''
 while (($#)); do
     (($# >= 2)) || usage
     case $1 in
         --emu) emu=$2 ;;
         --roms) roms=$2 ;;
+        --bios) bios=$2 ;;
         --out) out=$2 ;;
         --jobs) jobs=$2 ;;
         --keep) keep=$2 ;;
@@ -116,6 +118,11 @@ done
 emu=$(command -v -- "$emu") || { echo "run.sh: emulator not found" >&2; exit 2; }
 [[ -d $roms ]] || { echo "run.sh: not a directory: $roms" >&2; exit 2; }
 EMU=$(realpath -- "$emu")
+BIOS=$bios
+if [[ -n $bios ]]; then
+    [[ -d $bios ]] || { echo "run.sh: not a directory: $bios" >&2; exit 2; }
+    BIOS=$(realpath -- "$bios")
+fi
 
 # Work goes to a new directory, or to --keep DIR to look at the screen texts afterwards.
 if [[ -n $keep ]]; then
@@ -125,7 +132,7 @@ else
     WORK=$(mktemp -d) || exit 2
     trap 'find "$WORK" -depth -delete' EXIT
 fi
-export WORK EMU
+export WORK EMU BIOS
 ${CXX:-c++} -std=c++17 -O2 -o "$WORK/screentext" "$here/screentext.cpp" || exit 2
 
 # Find each ROM under --roms by its sha256.

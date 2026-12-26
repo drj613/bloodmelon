@@ -35,7 +35,7 @@ ERRORS = [
      "let slot: u64 = i & (RENDER_LIST - 1)",
      "let slot: u64 = (r.walk_count - 1 - i) & (RENDER_LIST - 1)"),
     ("empty skipped frame", "raster.blood",
-     "    } else if polygons_drawn {", "    } else {"),
+     "    if polygons_drawn {\n", "    if true {\n"),
     ("polygon limit", "raster.blood",
      "    r.walk_count = count\n", "    r.walk_count = if count > 2047 { 2047u64 } else { count }\n"),
 ]

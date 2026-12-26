@@ -57,9 +57,12 @@ read `c.index.identity`, `c.index.script` and `c.attachment(name)`.
 
 ```
 capture info FILE
+capture options FILE [--from BYTE]
 capture verify FILE
 capture watch FILE WATCH [--from SEQ] [--to SEQ] [--field OFFSET:TYPE] [--changes] [--where OP VALUE] [--limit N]
 capture rows FILE TABLE [--from SEQ] [--to SEQ] [--skip N] [--where COLUMN OP VALUE] [--limit N]
+capture sprites FILE [--engine A|B] [--sprite N] [--from SEQ] [--to SEQ] [--onscreen] [--changes] [--skip N] [--limit N]
+capture audio FILE [--from SEQ] [--to SEQ] [--samples] [--where OP PEAK] [--skip N] [--limit N]
 capture png FILE SEQ OUT [--crop X,Y,WIDTH,HEIGHT]
 capture changed FILE SEQ SEQ
 capture sheet FILE OUT SEQ... [--columns N] [--crop X,Y,WIDTH,HEIGHT]
@@ -81,6 +84,9 @@ capture wav FILE OUT [--from SEQ] [--to SEQ]
   before. With `--where` it lists the changed frames where the condition holds. The first
   frame where a condition holds is `--where ... --limit 1`.
 - `rows --where` takes `cpu`, `clock` or a number column.
+- `sprites` decodes the watches of sprite memory (OAM): the 1024 bytes at 0x07000000 are
+  engine A's 128 sprites, those at 0x07000400 engine B's. See [Sprites](#sprites).
+- `audio` lists each frame's sound, or each sample. See [Sound](#sound).
 - `--crop` counts in the 256 x 384 picture, the top screen above the bottom one.
 - `diff` compares position by position. Its streams are `frame`, `input`, `picture`,
   `audio`, `watch` and each table's name. `same` is null when nothing differs but a stream
@@ -89,9 +95,10 @@ capture wav FILE OUT [--from SEQ] [--to SEQ]
   ended. `--first` stops there and counts nothing.
 
 Every answer is one JSON object on standard output, written as it is produced, with the
-capture's path and identity in `capture`. `watch` and `rows` print at most 1000 rows unless
-`--limit` says otherwise. An answer that was cut has `"cut": true` and `next`, the options
-that go on from there:
+capture's path and identity in `capture`. `watch` and `rows` print at most 1000 rows,
+`sprites` and `audio` at most 128, unless `--limit` says otherwise. An answer that was cut
+has `"cut": true` and `next`, the options that go on from there. Add them to the end of the
+command, where they replace its own:
 
 ```json
 {"capture":{"path":"run.cap","build":"b1","rom":"","state":"","options":""},"watch":0,
@@ -99,12 +106,68 @@ that go on from there:
  "cut":true,"next":"--from 1"}
 ```
 
+Up to 2,048 bytes of run options appear as `capture.options`. For longer options the
+identity gives `options_bytes` and `options_sha256`. Use `options FILE` to read the full
+text for either size. Join the `text` from consecutive pages, following `next` while
+`cut` is true. The offset for this command counts UTF-8 bytes, starting at zero.
+
 A file output (`png`, `sheet`, `wav`) is written under another name and renamed once it is
 whole. The program exits 0 on success, 1 when a capture or a file is at fault or `verify`
 finds damage, and 2 when the command line is not understood.
 
 The same queries are functions of the package (`watch_query`, `row_query`, `compare_query`
 and the rest), so another program can offer them.
+
+### Sprites
+
+```json
+{"seq":12,"frame":1012,"engine":"A","sprite":3,"disabled":false,"onscreen":true,"x":120,"y":64,
+ "width":32,"height":32,"tile":16,"priority":2,"mode":"normal","colors":16,"palette":4,
+ "mosaic":false,"hflip":false,"vflip":true}
+```
+
+- Only watches of a fixed address count, since a pointer can lead somewhere else in each
+  frame. `watches` names those that were read, and `missing` the requested sprites that no
+  watch holds. The query fails if that is all of them. In a frame where its watch was not
+  read, a sprite has only `"present": false`.
+- Programs usually write sprite memory in V-blank, at the end of a frame, and a watch is read
+  after that. Position 12 then has the sprites that the picture of position 13 shows.
+- `x` is -256 to 255. `y` is 0 to 255, and an area that runs past line 255 goes on at the top
+  of the screen. `width` and `height` are the sprite's own, before any doubling. The
+  prohibited shape 3 counts as 8 x 8, as melonDS draws it.
+- `mode` is `normal`, `semi-transparent`, `window` or `bitmap`. A bitmap sprite has `alpha`
+  in place of `colors` and `palette`. An affine sprite has `affine` in place of `hflip` and
+  `vflip`: its parameter `group`, whether its area is `double`, and `matrix`, which is PA to
+  PD in 1/256, or null if they were not read.
+- `onscreen` is true if the sprite is not disabled and its area touches the 256 x 192 screen.
+  Its pixels may still be transparent, covered or switched off. `--onscreen` lists only
+  these sprites and those that were not read.
+- `--changes` lists the first frame, and then only the sprites that differ from the frame
+  before, with only the members that differ. A member the sprite no longer has is null. With
+  `--onscreen`, a sprite that comes onto the screen is listed whole, and one that leaves it
+  has `"onscreen": false`.
+
+### Sound
+
+```json
+{"seq":12,"frame":1012,"offset":6564,"samples":547,"first_clock":6722560,"last_clock":7281664,
+ "period":1024,"left":[-6000,5200],"right":[-4100,4300],"peak":6000}
+```
+
+- `offset` counts the samples of the capture before this frame. The frame is `samples`
+  samples from there on in the WAV file of the whole capture.
+- `period` is the clocks between samples, or null if it changes inside the frame.
+- `left` and `right` are the lowest and highest value of the channel, -32768 to 32767, and
+  `peak` is the largest distance from 0 in either. In silence `peak` is 0 while SOUNDBIAS is
+  0x200. Another bias adds a constant to every sample.
+- In a frame without samples, `samples` is 0 and every member after it is null.
+- `--samples` lists single samples: `index` in the frame from 0, `clock`, `period`, `left`
+  and `right`. Sample 86 of position 13 is `--samples --from 13 --skip 86 --limit 1`.
+- `--where` compares the peak of the frame or the sample. The silent frames are
+  `--where eq 0`, and the first sample that is not 0 is `--samples --where gt 0 --limit 1`.
+
+In both queries `--skip` leaves out the first rows, and the answers that `next` leads to are
+together the uncut one.
 
 ## Guarantees
 

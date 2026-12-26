@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The registers and the state no savestate holds, in the order tools/refcore lists them
+/// (tools/refcore/src/record.cpp, `IoList` and `CollectIO`).
+namespace judged;
+
+struct Value {
+    name: str,
+    value: u32,
+}
+
+/// The registers that are read through the console's own read path. A read of any of them
+/// changes nothing. `cpu` is 9 or 7.
+struct Register {
+    cpu: u32,
+    width: u32,
+    addr: u32,
+}
+
+fn registers() -> Vec<Register> {
+    let out: Vec<Register> = Vec.new()
+    for base in [0x0400_0000u32, 0x0400_1000u32] {
+        out.push(Register { cpu: 9u32, width: 32u32, addr: base })                 // DISPCNT
+        for at in [0x08u32, 0x0A, 0x0C, 0x0E, 0x48, 0x4A, 0x50, 0x52, 0x6C] {      // BGxCNT, windows, blending, brightness
+            out.push(Register { cpu: 9u32, width: 16u32, addr: base + at })
+        }
+    }
+    for at in [0x04u32, 0x06, 0x60] { out.push(Register { cpu: 9u32, width: 16u32, addr: 0x0400_0000u32 + at }) }   // DISPSTAT, VCOUNT, DISP3DCNT
+    out.push(Register { cpu: 9u32, width: 32u32, addr: 0x0400_0064u32 })           // DISPCAPCNT
+    for cpu in [9u32, 7u32] {
+        for i in 0u32..12u32 { out.push(Register { cpu: cpu, width: 32u32, addr: 0x0400_00B0u32 + i * 4u32 }) }     // DMA 0 to 3
+        for at in [0x132u32, 0x180, 0x184, 0x204, 0x300, 0x304] {                  // KEYCNT, IPCSYNC, IPCFIFOCNT, EXMEMCNT, POSTFLG, POWCNT
+            out.push(Register { cpu: cpu, width: 16u32, addr: 0x0400_0000u32 + at })
+        }
+    }
+    for i in 0u32..4u32 { out.push(Register { cpu: 9u32, width: 32u32, addr: 0x0400_00E0u32 + i * 4u32 }) }         // DMA fill
+    for i in 0u32..5u32 { out.push(Register { cpu: 9u32, width: 16u32, addr: 0x0400_0240u32 + i * 2u32 }) }         // VRAMCNT, WRAMCNT
+    out.push(Register { cpu: 9u32, width: 16u32, addr: 0x0400_0280u32 })           // DIVCNT
+    for i in 0u32..8u32 { out.push(Register { cpu: 9u32, width: 32u32, addr: 0x0400_0290u32 + i * 4u32 }) }         // DIV operands and results
+    out.push(Register { cpu: 9u32, width: 16u32, addr: 0x0400_02B0u32 })           // SQRTCNT
+    for i in 0u32..3u32 { out.push(Register { cpu: 9u32, width: 32u32, addr: 0x0400_02B4u32 + i * 4u32 }) }         // SQRT_RESULT, SQRT_PARAM
+    for at in [0x004u32, 0x134] { out.push(Register { cpu: 7u32, width: 16u32, addr: 0x0400_0000u32 + at }) }       // DISPSTAT, RCNT
+    for i in 0u32..16u32 { out.push(Register { cpu: 7u32, width: 32u32, addr: 0x0400_0400u32 + i * 16u32 }) }       // SOUNDxCNT
+    for at in [0x500u32, 0x504, 0x508] { out.push(Register { cpu: 7u32, width: 16u32, addr: 0x0400_0000u32 + at }) }
+    out
+}
+
+/// The registers above, then those whose read would change the console, from its fields.
+fn io_values(mut sys: nds.Sys, mut ar: nds.Arena) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    for r in registers() {
+        let num: u32 = if r.cpu == 9u32 { nds.ARM9 } else { nds.ARM7 }
+        let v: u32 = nds.io_read(mut sys, mut ar, num, r.width, r.addr)
+        out.push(Value { name: "arm${r.cpu}:${hex(r.addr.to_u64(), 8u64, std.enc.Case.Upper)}", value: v })
+    }
+    for n in 0u64..2u64 {
+        let cpu: str = if n == 0u64 { "arm9" } else { "arm7" }
+        out.push(Value { name: "$cpu:IME", value: sys.guest.irq.ime[n] })
+        out.push(Value { name: "$cpu:IE", value: sys.guest.irq.ie[n] })
+        out.push(Value { name: "$cpu:IF", value: sys.guest.irq.flags[n] })
+    }
+    out.push(Value { name: "KEYINPUT", value: sys.guest.keys.input })
+    out.push(Value { name: "CPUSTOP", value: sys.guest.conductor.cpu_stop })
+    for t in 0u64..8u64 {
+        out.push(Value { name: "TIMER$t:RELOAD", value: sys.guest.timers.reload[t] })
+        out.push(Value { name: "TIMER$t:CNT", value: sys.guest.timers.cnt[t] })
+        out.push(Value { name: "TIMER$t:COUNTER", value: sys.guest.timers.counter[t] })
+    }
+    out
+}
+
+fn hex(v: u64, digits: u64, case: std.enc.Case) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_hex(v, digits, case)
+    out.into_str_lossy()
+}
+
+/// The hash of the state that savestates leave out and a later frame can read.
+fn unsaved_hash(sys: nds.Sys, ar: nds.Arena) -> u64 {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [sys.guest.math.numer, sys.guest.math.denom, sys.guest.math.result, sys.guest.math.remainder, sys.guest.math.sqrt_param] {
+        b.push_u64_le(v)
+    }
+    b.push_u32_le(sys.guest.math.sqrt_result)
+    b.push_u32_le(sys.guest.keys.input)
+    for i in 0u64..4u64 { b.push_u32_le(sys.guest.gx.geometry.spec_recip[i].to_u32()) }
+    b.push_bytes(firmware(sys, ar))
+    nds.xxh64(b.view_of())
+}
+
+/// The same state in words, but for the firmware.
+fn unsaved_text(sys: nds.Sys) -> str {
+    let m: nds.MathUnit = sys.guest.math
+    let s: [i32; 4] = sys.guest.gx.geometry.spec_recip
+    let lower: std.enc.Case = std.enc.Case.Lower
+    "div_numer=${hex(m.numer, 16u64, lower)} div_denom=${hex(m.denom, 16u64, lower)} div_quot=${hex(m.result, 16u64, lower)} div_rem=${hex(m.remainder, 16u64, lower)} sqrt_val=${hex(m.sqrt_param, 16u64, lower)} sqrt_res=${hex(m.sqrt_result.to_u64(), 8u64, lower)} key_input=${hex(sys.guest.keys.input.to_u64(), 8u64, lower)} spec_recip=${s[0u64]},${s[1u64]},${s[2u64]},${s[3u64]}"
+}
+
+fn firmware(sys: nds.Sys, ar: nds.Arena) -> [u8] {
+    ar.b[nds.FIRMWARE..nds.FIRMWARE + sys.guest.spi.flash.image_len.to_u64()]
+}
+
+fn sha256_text(data: [u8]) -> str {
+    let sum: [u8; 32] = std.crypto.sha256(data)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0u64..32u64 { out.push_hex(sum[i].to_u64(), 2u64, std.enc.Case.Lower) }
+    out.into_str_lossy()
+}

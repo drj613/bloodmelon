@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The same capture reader on the command line and over MCP. No process is started
+/// and no word is interpreted by a shell.
+namespace bloodmelon;
+
+fn inspect_help() -> Reply {
+    let w: std.json.Writer = begin_reply()
+    let names: Vec<str> = std.text.split(capture.COMMANDS, ", ")
+    w.key("commands")
+    w.begin_object()
+    for i in 0..names.len() {
+        w.field_str(names[i], std.text.strip_prefix(capture.usage(names[i]), "capture ") ?? "")
+    }
+    w.end_object()
+    w.field_str("command", "Give each word as a separate string, including numbers. Use info for watch numbers and table names. Exports need a new output path.")
+    w.field_str("ranges", "SEQ starts at zero. The range includes --from and stops before --to. When cut is true, next gives the options to continue.")
+    w.field_str("options", "When the capture gives options_bytes and options_sha256, read options FILE and join the text from each page. Its --from counts UTF-8 bytes.")
+    w.field_str("where", "OP is eq, ne, lt, le, gt or ge. VALUE is decimal or starts with 0x. Use --field 0:u8 to read one byte of a watch. PEAK is the largest distance from 0 in either channel of a frame or sample.")
+    end_reply(move w)
+}
+
+fn inspect_error(e: capture.Error) -> observe.Fail {
+    match e {
+        capture.Error.Io { what } => observe.failure("io", what, "check the file name and permissions"),
+        capture.Error.Damaged { offset, what } => observe.failure("damaged_capture", "byte $offset: $what", "use inspect with verify to count intact frames"),
+        capture.Error.Invalid { what } => observe.failure("capture", what, "check the command with [\"help\"], and the capture with verify"),
+    }
+}
+
+/// Even a failed verification reports the intact prefix.
+fn inspect_result(command: capture.Command, file: str) -> Reply needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail } {
+    let output: capture.Json = capture.Json.bounded(REPLY_LIMIT - 512u64)
+    let whole: bool = match try capture.execute(command, file, mut output) {
+        Result.Ok { value } => value,
+        Result.Err { error } => fail inspect_error(error),
+    }
+    let header: str = if whole { "{\"ok\":true}" } else {
+        error_text(observe.failure("damaged_capture", "the capture did not verify", "see result.fault and result.frames for the last intact prefix"))
+    }
+    Reply { ok: whole, text: joined_objects(header, "{\"result\":${output.text()}}") }
+}
+
+fn inspect(args: std.json.Value) -> Reply needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let items: Vec<std.json.Value> = observe.list_items("command", observe.required("", args, "command")?)?
+    let words: Vec<str> = []
+    for i in 0..items.len() { words.push(observe.string("command[$i]", items[i])?) }
+    if words.len() == 1u64 && words[0u64] == "help" { return inspect_help() }
+    let command: capture.Command = match try capture.parse_command(words.view_of()) {
+        Result.Ok { value } => value,
+        Result.Err { error } => fail observe.bad("command", error.message(), "give [\"help\"] for the list of commands"),
+    }
+    let file: str = capture.output_path(command)
+    if file == "" { return inspect_result(command, "")? }
+    // Reserve our own name beside the destination. The hard link publishes the finished
+    // export only if the destination is still free, even with two clients racing.
+    let part: str = "$file.part-${std.os.current_pid()}"
+    let fd: std.os.Fd = std.sys.Fs.open(part.clone(), std.sys.OpenHow.CreateNew)?
+    defer remove_if_there(part)
+    std.sys.Fs.close(move fd)?
+    let reply: Reply = inspect_result(command, part)?
+    publish_export(part, file)?
+    reply
+}
+
+fn publish_export(part: str, file: str) needs { std.os.Libc } fails { observe.Fail } {
+    try { std.os.link_bytes(std.bytes.of_str(part), std.bytes.of_str(file))? } catch {
+        std.os.Errno { code } => {
+            if code == EEXIST { fail observe.failure("file_exists", "$file already exists", "choose a new output file") }
+            fail observe.failure("io", "cannot publish $file: error $code", "choose a writable directory with hard link support")
+        },
+    }
+}

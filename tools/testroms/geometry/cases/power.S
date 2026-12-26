@@ -23,6 +23,17 @@
     strb r0, [r12, #1]
     .endm
 
+    @ 0x3C0 to 0x3FF holds no register but follows the rendering power
+    .macro unused
+    widths REG + 0xC0, 0x55AA55AA
+    widths REG + 0xFC, 0x33CC33CC
+    read32 REG + 0xC0
+    read16 REG + 0xC2
+    ldr r12, =REG + 0xFC
+    ldrb r0, [r12, #3]
+    read32 REG + 0xFC
+    .endm
+
     .macro power value
     poke16 POWCNT1, \value
     stat
@@ -70,6 +81,7 @@ main9:
     widths REG + 0x60, 0x7F3F1F0F
     widths REG + 0x80, 0x7C1F03E0
     widths DISP3DCNT, 0x3FFF
+    unused
     idle
     bl results
     power BOTH_OFF
@@ -96,7 +108,7 @@ main9:
     widths REG + 0x7C, 0x8899AABB
     widths REG + 0x80, 0x001F03E0
     widths REG + 0xBC, 0x7C00FFFF
-    widths REG + 0xC0, 0x55AA55AA   @ no register
+    unused
     widths REG + 0x310, 0x7FFF
     read16 DISP3DCNT
     read32 DISP3DCNT

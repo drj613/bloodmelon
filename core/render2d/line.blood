@@ -65,7 +65,7 @@ fn window_range(coords: [u8; 4], state: u8, inside: u8, mut mask: [u32; 256]) ->
 }
 
 /// Repeats the first sprite pixel of each mosaic block over the block.
-fn sprite_mosaic(e: Engine, mut objects: SpriteLine) {
+pub fn sprite_mosaic(e: Engine, mut objects: SpriteLine) {
     let size: u32 = e.obj_mosaic_size[0].to_u32()
     if size == 0 { return }
     let run: u32 = 0

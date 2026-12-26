@@ -694,18 +694,252 @@ fn unpacked(png: Vec<u8>) -> Vec<u8> fails { std.compress.deflate.Error } {
     std.compress.deflate.inflate_zlib(png.view_of()[41u64..41u64 + n], std.compress.deflate.Options.default())?
 }
 
+/// What the program prints for `line` on `c`, or its error.
+fn answer(c: Capture, line: str) -> str needs { std.sys.Stdio, std.sys.Fs } {
+    let words: Vec<str> = line.split(" ")
+    let out: Json = Json.memory()
+    let command: Command = match try parse_command(words) {
+        Result.Ok { value } => value,
+        Result.Err { error } => return error.message(),
+    }
+    match try run_on(c, command, "", mut out) {
+        Result.Ok { value: _ } => out.text(),
+        Result.Err { error } => error.message(),
+    }
+}
+
+/// The text of `t` between `from` and the next `to`, or nothing.
+fn between(t: str, from: str, to: str) -> str {
+    let parts: Vec<str> = t.split(from)
+    if parts.len() < 2u64 { return "" }
+    let rest: Vec<str> = parts[1u64].split(to)
+    rest[0u64].clone()
+}
+
+/// The rows `line` gives when each answer holds `limit` of them and its `next` is added to
+/// the command.
+fn paged(c: Capture, line: str, limit: u64) -> str needs { std.sys.Stdio, std.sys.Fs } {
+    let rows: Vec<str> = []
+    let command: str = "$line --limit $limit"
+    let next: str = "first"
+    while next != "" {
+        let page: str = answer(c, command)
+        rows.push(between(page, "\"rows\":[", "],\"cut\""))
+        next = between(page, "\"next\":\"", "\"")
+        command = "$command $next"
+    }
+    std.text.join(rows, ",")
+}
+
+/// The sprites a list of rows names, in order.
+fn sprites_in(rows: str) -> str {
+    let parts: Vec<str> = rows.split("\"sprite\":")
+    let names: Vec<str> = []
+    for i in 1..parts.len() { names.push(parts[i].split(",")[0u64].clone()) }
+    std.text.join(names, " ")
+}
+
+/// Sets halfword `part` of entry `i`: three attributes, then an affine parameter.
+fn set_oam(mut oam: Vec<u8>, i: u64, part: u64, value: u32) {
+    oam[i * 8u64 + part * 2u64] = value.to_u8()
+    oam[i * 8u64 + part * 2u64 + 1u64] = (value >> 8u32).to_u8()
+}
+
+/// Both engines' sprite memory after frame `n`. Entries not set are parked below the screen.
+fn sprite_memory(n: u64) -> Vec<u8> {
+    let oam: Vec<u8> = Vec.filled(2048u64, 0u8)
+    for i in 0..256u64 { set_oam(mut oam, i, 0u64, 192u32) }
+    let used: [(u64, u32, u32, u32); 11] = [
+        (0u64, 0x74C8u32, 0xD1FBu32, 0x9BFFu32),      // 64 x 32 at -5, 200, every flag set
+        (1u64, 0x83F0u32, 0x45F4u32, 0u32),           // affine, on screen only at double size
+        (2u64, 0x0A0Au32, 0x2014u32, 5u32),           // disabled
+        (3u64, 0x0CBFu32, 0x40FFu32, 0x7040u32),      // bitmap in the last column and line
+        // One column or line off the screen, and one on it.
+        (16u64, 0u32, 0x1F8u32, 0u32),
+        (17u64, 0u32, 0x1F9u32, 0u32),
+        (18u64, 0u32, 0x100u32, 0u32),
+        (19u64, 248u32, 0u32, 0u32),
+        (20u64, 249u32, 0u32, 0u32),
+        (21u64, 0x03F1u32, 0u32, 0u32),
+        (133u64, 0x0110u32, 0x0220u32, 0x0C01u32),    // sprite 5 of engine B
+    ]
+    for i in 0..11u64 {
+        set_oam(mut oam, used[i].0, 0u64, used[i].1)
+        set_oam(mut oam, used[i].0, 1u64, used[i].2)
+        set_oam(mut oam, used[i].0, 2u64, used[i].3)
+    }
+    let matrix: [u32; 4] = [if n >= 2u64 { 0x200u32 } else { 0x100u32 }, 0xFFFFu32, 0x8000u32, 0x7FFFu32]
+    for i in 0..4u64 { set_oam(mut oam, 8u64 + i, 3u64, matrix[i]) }
+    if n >= 2u64 {
+        set_oam(mut oam, 0u64, 2u64, 0x9BFEu32)       // off the screen
+        set_oam(mut oam, 2u64, 1u64, 0x2214u32)       // a bit with no meaning here
+        set_oam(mut oam, 3u64, 1u64, 0x40FEu32)
+    }
+    if n >= 3u64 { set_oam(mut oam, 1u64, 0u64, 0x80F0u32) }
+    if n >= 64u64 {
+        set_oam(mut oam, 3u64, 0u64, 0x0CC0u32)
+        set_oam(mut oam, 22u64, 0u64, 10u32)
+    }
+    oam
+}
+
+/// Watches of engine A's sprites but for a byte of the last, and of sprite 5 and most of
+/// sprite 4 of engine B, which frame 4 lacks. Two watches that do not count come first.
+fn sprite_capture() -> Capture fails { Error } {
+    let setup: Setup = declarations(false)
+    setup.watches.truncate(1u64)
+    let hop: Vec<u32> = [0u32]
+    let none: Vec<u32> = []
+    setup.watches.push(Watch { address: 0x0700_0000u32, offsets: move hop, offset: 0u32, length: 4u32, optional: false })
+    setup.watches.push(Watch { address: 0x06FF_FFF0u32, offsets: none.clone(), offset: 16u32, length: 1021u32, optional: false })
+    setup.watches.push(Watch { address: 0x0700_0422u32, offsets: none.clone(), offset: 0u32, length: 14u32, optional: true })
+    let w: Writer = Writer.new(setup)?
+    let f: Frame = Frame.new()
+    let four: [u8; 4] = [0xFFu8; 4]
+    let pixels: [u32] = []
+    for n in 0..66u64 {
+        let oam: Vec<u8> = sprite_memory(n)
+        f.clear()
+        f.number = 1000u64 + n
+        f.watch(0x0200_0000u32, four)
+        f.hop(0x0700_0000u32, 0x0200_0000u32)
+        f.watch(0x0200_0000u32, four)
+        f.watch(0x0700_0000u32, oam.view_of()[0u64..1021u64])
+        if n == 4u64 { f.unreachable(14u32) } else { f.watch(0x0700_0422u32, oam.view_of()[1058u64..1072u64]) }
+        w.add(f, pixels, pixels)?
+    }
+    w.finish("")
+    opened(std.slice.to_vec(w.out))?
+}
+
+const B5: str = "\"engine\":\"B\",\"sprite\":5,\"disabled\":false,\"onscreen\":true,\"x\":32,\"y\":16,\"width\":8,\"height\":8,\"tile\":1,\"priority\":3,\"mode\":\"normal\",\"colors\":16,\"palette\":0,\"mosaic\":false,\"affine\":{\"group\":1,\"double\":false,\"matrix\":null}}"
+
+test "sprites decode from the watches that hold them, and the rest are named as missing" {
+    provide { std.sys.Host } {
+        let c: Capture = sprite_capture()?
+        defer { c.close() }
+        let first: str = answer(c, "sprites run.cap --engine A --to 1 --limit 4")
+        assert first.contains("\"watches\":[{\"watch\":2,\"address\":117440512,\"length\":1021}],\"missing\":[{\"engine\":\"A\",\"first\":127,\"last\":127}],\"rows\":[")
+        assert first.contains("[{\"seq\":0,\"frame\":1000,\"engine\":\"A\",\"sprite\":0,\"disabled\":false,\"onscreen\":false,\"x\":-5,\"y\":200,\"width\":64,\"height\":32,\"tile\":1023,\"priority\":2,\"mode\":\"semi-transparent\",\"colors\":256,\"palette\":9,\"mosaic\":true,\"hflip\":true,\"vflip\":false},")
+        assert first.contains("\"sprite\":1,\"disabled\":false,\"onscreen\":true,\"x\":-12,\"y\":240,\"width\":8,\"height\":32,\"tile\":0,\"priority\":0,\"mode\":\"normal\",\"colors\":16,\"palette\":0,\"mosaic\":false,\"affine\":{\"group\":2,\"double\":true,\"matrix\":[256,-1,-32768,32767]}},")
+        assert first.contains("\"sprite\":2,\"disabled\":true,\"onscreen\":false,\"x\":20,\"y\":10,\"width\":8,\"height\":8,\"tile\":5,\"priority\":0,\"mode\":\"window\",\"colors\":16,\"palette\":0,\"mosaic\":false,\"hflip\":false,\"vflip\":true},")
+        assert first.contains("\"sprite\":3,\"disabled\":false,\"onscreen\":true,\"x\":255,\"y\":191,\"width\":16,\"height\":16,\"tile\":64,\"priority\":0,\"mode\":\"bitmap\",\"alpha\":7,\"mosaic\":false,\"hflip\":false,\"vflip\":false}],\"cut\":true,\"next\":\"--from 0 --skip 4\"")
+        assert sprites_in(answer(c, "sprites run.cap --engine A --to 1 --onscreen")) == "1 3 17 20 21"
+        let b: str = answer(c, "sprites run.cap --engine B --from 3 --to 5")
+        assert b.contains("\"watches\":[{\"watch\":3,\"address\":117441570,\"length\":14}],\"missing\":[{\"engine\":\"B\",\"first\":0,\"last\":4},{\"engine\":\"B\",\"first\":6,\"last\":127}],")
+        assert b.contains("\"rows\":[{\"seq\":3,\"frame\":1003,$B5,{\"seq\":4,\"frame\":1004,\"engine\":\"B\",\"sprite\":5,\"present\":false}],\"cut\":false")
+        assert answer(c, "sprites run.cap --limit 1").contains("\"missing\":[{\"engine\":\"A\",\"first\":127,\"last\":127},{\"engine\":\"B\",\"first\":0,\"last\":4},")
+        assert answer(c, "sprites run.cap --sprite 4 --to 1").contains("\"missing\":[{\"engine\":\"B\",\"first\":4,\"last\":4}],\"rows\":[{\"seq\":0,\"frame\":1000,\"engine\":\"A\",\"sprite\":4,")
+        assert answer(c, "sprites run.cap --engine B --sprite 4") == "no watch of test holds sprite 4 of engine B: engine A's sprites are the 1024 bytes at 0x07000000, engine B's those at 0x07000400"
+        let other: Capture = opened(record(1u64, false, unchanged())?)?
+        defer { other.close() }
+        assert answer(other, "sprites run.cap").starts_with("no watch of test holds sprites: ")
+    }
+}
+
+test "sprite changes list what changed, and pages join into the whole answer" {
+    provide { std.sys.Host } {
+        let c: Capture = sprite_capture()?
+        defer { c.close() }
+        let changes: str = between(answer(c, "sprites run.cap --changes --limit 1000"), "\"rows\":[", "],\"cut\":false")
+        assert changes.contains("\"sprite\":126,\"disabled\":false,\"onscreen\":false,") && changes.contains("{\"seq\":0,\"frame\":1000,$B5,")
+        // 127 of engine A and one of engine B, then the changes.
+        assert changes.split("{\"seq\":").len() == 1u64 + 128u64 + 8u64 && changes.ends_with(CHANGES)
+        let shown: str = between(answer(c, "sprites run.cap --changes --onscreen --limit 1000"), "\"rows\":[", "],\"cut\":false")
+        assert sprites_in(shown) == "1 3 17 20 21 5 1 3 1 5 5 3 22"
+        assert shown.contains("{\"seq\":64,\"frame\":1064,\"engine\":\"A\",\"sprite\":22,\"disabled\":false,\"onscreen\":true,\"x\":0,\"y\":10,\"width\":8,")
+        let limits: [u64; 4] = [1u64, 2u64, 5u64, 130u64]
+        for i in 0..4u64 {
+            assert paged(c, "sprites run.cap --changes", limits[i]) == changes
+            assert paged(c, "sprites run.cap --changes --onscreen", limits[i]) == shown
+        }
+        let all: str = between(answer(c, "sprites run.cap --from 63 --limit 1000"), "\"rows\":[", "],\"cut\":false")
+        // The second page ends with its frame, after a page that ended inside it.
+        assert paged(c, "sprites run.cap --from 63", 64u64) == all
+    }
+}
+
+const CHANGES: str = ",{\"seq\":2,\"frame\":1002,\"engine\":\"A\",\"sprite\":0,\"tile\":1022},{\"seq\":2,\"frame\":1002,\"engine\":\"A\",\"sprite\":1,\"affine\":{\"group\":2,\"double\":true,\"matrix\":[512,-1,-32768,32767]}},{\"seq\":2,\"frame\":1002,\"engine\":\"A\",\"sprite\":3,\"x\":254},{\"seq\":3,\"frame\":1003,\"engine\":\"A\",\"sprite\":1,\"onscreen\":false,\"hflip\":false,\"vflip\":false,\"affine\":null},{\"seq\":4,\"frame\":1004,\"engine\":\"B\",\"sprite\":5,\"present\":false},{\"seq\":5,\"frame\":1005,${B5},{\"seq\":64,\"frame\":1064,\"engine\":\"A\",\"sprite\":3,\"onscreen\":false,\"y\":192},{\"seq\":64,\"frame\":1064,\"engine\":\"A\",\"sprite\":22,\"onscreen\":true,\"y\":10}"
+
+/// No sound in frame 0, silence in frame 1, the loudest values and two rates in frame 2.
+fn sound_capture() -> Capture fails { Error } {
+    let setup: Setup = declarations(false)
+    setup.watches.clear()
+    let w: Writer = Writer.new(setup)?
+    let f: Frame = Frame.new()
+    let pixels: [u32] = []
+    for n in 0..3u64 {
+        f.clear()
+        f.number = 1000u64 + n
+        if n == 1u64 {
+            f.sample(100u64, 1024u32, 0u16, 0u16)
+            f.sample(1124u64, 1024u32, 0u16, 0u16)
+        }
+        if n == 2u64 {
+            f.sample(2148u64, 1024u32, 0u16, 0u16)
+            f.sample(3172u64, 1024u32, 0x8000u16, 5u16)
+            f.sample(3876u64, 704u32, 0u16, 0x7FFFu16)
+        }
+        w.add(f, pixels, pixels)?
+    }
+    w.finish("")
+    opened(std.slice.to_vec(w.out))?
+}
+
+test "sound is listed by frame with its peak, and by sample" {
+    provide { std.sys.Host } {
+        let c: Capture = sound_capture()?
+        defer { c.close() }
+        let silent: str = "{\"seq\":1,\"frame\":1001,\"offset\":0,\"samples\":2,\"first_clock\":100,\"last_clock\":1124,\"period\":1024,\"left\":[0,0],\"right\":[0,0],\"peak\":0}"
+        let loud: str = "{\"seq\":2,\"frame\":1002,\"offset\":2,\"samples\":3,\"first_clock\":2148,\"last_clock\":3876,\"period\":null,\"left\":[-32768,0],\"right\":[0,32767],\"peak\":32768}"
+        assert answer(c, "audio run.cap").contains("\"rows\":[{\"seq\":0,\"frame\":1000,\"offset\":0,\"samples\":0,\"first_clock\":null,\"last_clock\":null,\"period\":null,\"left\":null,\"right\":null,\"peak\":null},$silent,$loud],\"cut\":false")
+        assert answer(c, "audio run.cap --where eq 0").contains("\"rows\":[$silent],\"cut\":false")
+        assert answer(c, "audio run.cap --where gt 0").contains("\"rows\":[$loud],\"cut\":false")
+        let onset: str = "\"rows\":[{\"seq\":2,\"frame\":1002,\"index\":1,\"clock\":3172,\"period\":1024,\"left\":-32768,\"right\":5}],\"cut\":true,\"next\":\"--from 2 --skip"
+        assert answer(c, "audio run.cap --samples --where gt 0 --limit 1").contains("$onset 1\"")
+        // Two samples of frame 1 and one of frame 2 come first.
+        assert answer(c, "audio run.cap --samples --from 1 --skip 3 --limit 1").contains("$onset 2\"")
+        let all: str = between(answer(c, "audio run.cap --samples"), "\"rows\":[", "],\"cut\":false")
+        assert all.contains("\"index\":2,\"clock\":3876,\"period\":704,\"left\":0,\"right\":32767}")
+        assert paged(c, "audio run.cap --samples", 2u64) == all
+        let long: Capture = opened(record(70u64, false, unchanged())?)?
+        defer { long.close() }
+        assert answer(long, "audio run.cap --from 65 --limit 1").contains("\"rows\":[{\"seq\":65,\"frame\":1065,\"offset\":195,\"samples\":3,\"first_clock\":11530,\"last_clock\":11590,\"period\":1024,\"left\":[650,652],\"right\":[-1,-1],\"peak\":652}],\"cut\":true,\"next\":\"--from 66 --skip 0\"")
+    }
+}
+
 test "a command line that is not understood says what to do" {
-    let bad: [(str, str); 4] = [
+    let bad: [(str, str); 7] = [
         ("watch run.cap", "usage: capture watch FILE WATCH [--from SEQ] [--to SEQ] [--field OFFSET:TYPE] [--changes] [--where OP VALUE] [--limit N]"),
         ("rows run.cap calls --where pc 4", "--where takes COLUMN OP VALUE"),
         ("info run.cap --fast", "info does not take --fast"),
         ("frames run.cap", "there is no command frames"),
+        ("sprites run.cap --engine C", "--engine takes A or B, not C"),
+        ("sprites run.cap --sprite 128", "--sprite takes a number from 0 to 127, not 128"),
+        ("audio run.cap out.wav", "usage: capture audio FILE [--from SEQ]"),
     ]
-    for i in 0..4u64 {
+    for i in 0..7u64 {
         let words: Vec<str> = bad[i].0.split(" ")
         match try parse_command(words) {
             Result.Ok { value: _ } => assert false,
             Result.Err { error } => assert error.message().starts_with(bad[i].1),
         }
+    }
+}
+
+test "a bounded answer fits exactly or reports overflow without retaining the rest" {
+    provide { std.sys.Host } {
+        let out: Json = Json.bounded(3u64)
+        out.uint(123u64)
+        out.finish()?
+        assert out.text() == "123"
+        out.clear()
+        out.hex([1u8, 2u8, 3u8, 4u8])
+        assert refusal(try out.drain()) != "accepted"
+        assert out.buf.len() <= 4u64
+        out.clear()
+        out.string("a")
+        out.finish()?
+        assert out.text() == "\"a\""
     }
 }

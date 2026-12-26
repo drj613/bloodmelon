@@ -1,0 +1,102 @@
+/// Reading and rearranging the JSON object of an operation's arguments.
+namespace bloodmelon;
+
+fn pick_keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, values: _ } {
+        for i in 0u64..keys.len() { out.push(keys.get(i).clone()) }
+    }
+    out
+}
+
+fn no_arguments() -> std.json.Value {
+    std.json.Value.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+/// The member `key` of `v`, when it is a string.
+fn string_member(v: std.json.Value, key: str) -> Option<str> {
+    let Option.Some(x) = observe.member(v, key) else { return Option.None }
+    if x is .Str { value } { return Option.Some(value.clone()) }
+    Option.None
+}
+
+fn listed(key: str, names: [str]) -> bool {
+    for i in 0..names.len() {
+        if names[i] == key { return true }
+    }
+    false
+}
+
+/// The object `v` without the members named in `drop`.
+fn object_without(v: std.json.Value, drop: [str]) -> std.json.Value {
+    let keys: buf<str> = std.buf.new<str>()
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    let all: Vec<str> = pick_keys(v)
+    for i in 0..all.len() {
+        if listed(all[i], drop) { continue }
+        let Option.Some(x) = observe.member(v, all[i]) else { continue }
+        keys.push(all[i].clone())
+        values.push(x)
+    }
+    std.json.Value.Object { keys, values }
+}
+
+/// The members of `over`, and those of `base` that `over` does not have.
+fn object_over(base: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let replaced: Vec<str> = pick_keys(over)
+    let kept: std.json.Value = object_without(base, replaced.view_of())
+    let keys: buf<str> = std.buf.new<str>()
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for i in 0u64..2u64 {
+        let from: std.json.Value = if i == 0u64 { kept.clone() } else { over.clone() }
+        let all: Vec<str> = pick_keys(from)
+        for k in 0..all.len() {
+            let Option.Some(x) = observe.member(from, all[k]) else { continue }
+            keys.push(all[k].clone())
+            values.push(x)
+        }
+    }
+    std.json.Value.Object { keys, values }
+}
+
+fn text_of(args: std.json.Value, key: str) -> str fails { observe.Fail } {
+    match observe.member(args, key) {
+        Option.Some(x) => observe.string(key, x)?,
+        Option.None => "",
+    }
+}
+
+fn flag_of(args: std.json.Value, key: str) -> bool fails { observe.Fail } {
+    match observe.member(args, key) {
+        Option.Some(x) => observe.boolean(key, x)?,
+        Option.None => false,
+    }
+}
+
+fn number_of(args: std.json.Value, key: str, low: u32, high: u32, otherwise: u32) -> u32 fails { observe.Fail } {
+    match observe.member(args, key) {
+        Option.Some(x) => observe.u32_value(key, x, low, high)?,
+        Option.None => otherwise,
+    }
+}
+
+/// A session's or point's name: it becomes part of a file name.
+fn check_label(field: str, name: str) fails { observe.Fail } {
+    let b: [u8] = std.bytes.of_str(name)
+    let ok: bool = b.len() > 0u64 && b.len() <= 64u64 && b[0u64] != 46u8 && b[0u64] != 45u8
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        let plain: bool = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8)
+            || c == 95u8 || c == 46u8 || c == 45u8
+        if !plain { ok = false }
+    }
+    if !ok {
+        fail observe.bad(field, "$name is not a name: use 1 to 64 letters, digits, _ . and -, not starting with . or -", "rename it")
+    }
+}
+
+fn parse_json(what: str, text: str) -> std.json.Value fails { observe.Fail } {
+    try { std.json.decode<std.json.Value>(text)? } catch {
+        e => fail observe.failure("bad_json", "$what is not JSON: ${std.json.Bad.format_in(e, std.bytes.of_str(text))}", "give one JSON object"),
+    }
+}

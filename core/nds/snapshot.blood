@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// A copy of everything that can change: the two CPUs, `Sys.guest`, the parts of the
-/// arena the guest writes, the renderers' views and, in a console that draws, the picture
-/// block. Restoring rebuilds the derived state.
+/// arena the guest writes, the renderers' views and, where the console has them, the
+/// picture block and the rasteriser's buffers. Restoring rebuilds the derived state.
 namespace nds;
 
 pub struct Snapshot {
@@ -13,6 +13,15 @@ pub struct Snapshot {
     memory: Vec<u8> = Vec.new(),
     /// The console's picture block, or none if it had none or a stale one.
     picture: Vec<Picture> = Vec.new(),
+    /// The console's rasteriser, or none if it had none or a stale one.
+    renderer: Vec<Renderer> = Vec.new(),
+}
+
+/// Bytes of console state held by a snapshot, excluding the allocator's overhead.
+pub fn snapshot_bytes(s: Snapshot) -> u64 {
+    let screens: u64 = s.picture.len() * std.mem.size_of<Picture>()
+    let raster: u64 = s.renderer.len() * std.mem.size_of<Renderer>()
+    std.mem.size_of<Snapshot>() + s.memory.len() + screens + raster
 }
 
 /// The arena's regions a snapshot holds, as start and length. Save memory and firmware are
@@ -51,11 +60,17 @@ pub fn take_snapshot(mut s: Snapshot, c9: Cpu, c7: Cpu, sys: Sys, ar: Arena) {
         at += len
     }
     save_views(ar, mut s.memory[at..size])
-    if sys.host.picture.len() != 0u64 && !sys.host.picture[0u64].stale {
+    if sys.host.picture.len() != 0u64 && !stale(sys.host.picture[0u64]) {
         if s.picture.len() == 0u64 { s.picture.push(Picture {}) }
         copy_picture(mut s.picture[0u64], sys.host.picture[0u64])
     } else {
         s.picture = Vec.new()
+    }
+    if sys.host.renderer.len() != 0u64 && !renderer_stale(sys) {
+        if s.renderer.len() == 0u64 { s.renderer.push(Renderer {}) }
+        copy_renderer(mut s.renderer[0u64], sys.host.renderer[0u64])
+    } else {
+        s.renderer = Vec.new()
     }
 }
 
@@ -72,6 +87,7 @@ pub fn restore_snapshot(s: Snapshot, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut
     }
     restore_views(mut ar, s.memory[at..at + VIEWS_LEN])
     restore_picture(s, mut sys)
+    restore_renderer(s, mut sys)
     forget_stop(mut sys.host.hooks[0u64])
     forget_stop(mut sys.host.hooks[1u64])
     rederive(mut c9, mut sys, mut ar)
@@ -87,7 +103,18 @@ fn restore_picture(s: Snapshot, mut sys: Sys) {
     if s.picture.len() != 0u64 {
         copy_picture(mut sys.host.picture[0u64], s.picture[0u64])
     } else {
-        sys.host.picture[0u64].stale = true
-        sys.guest.gx.carry_over.lower_stale = true
+        mark_missing(mut sys.host.picture[0u64])
     }
+}
+
+/// Any console gets the snapshot's rasteriser, because its buffers reach later pictures. If
+/// the snapshot holds none, the console's own is of another moment, and the next picture
+/// starts a new one.
+fn restore_renderer(s: Snapshot, mut sys: Sys) {
+    if s.renderer.len() == 0u64 {
+        sys.host.renderer.clear()
+        return
+    }
+    need_renderer(mut sys)
+    copy_renderer(mut sys.host.renderer[0u64], s.renderer[0u64])
 }

@@ -149,4 +149,3 @@ error.
   covered, and `conductor_tests.blood` checks that an interrupt `IE` leaves off does not.
 - No program here exercises a timer cascade or a control write to a running timer. The
   `timer-cascade`, `timer-prescalers` and `timer-reloads` streams of `refcore cases` do.
-- The 2D and 3D engines, which the core does not have, are answered by the stream.

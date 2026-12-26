@@ -45,6 +45,7 @@ fn spi_raise_irq(mut sys: Sys, mut ar: Arena) { set_irq(mut sys, mut ar, ARM7, I
 /// runs still finishes, then the frame ends.
 fn spi_power_off(mut sys: Sys) {
     sys.guest.conductor.off = true
+    black_screens(mut sys)
     sound_stop(mut sys)
     mic_stop_all(mut sys)
 }

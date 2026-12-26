@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Line 215, the lines read of its picture, and pictures that a frame not drawn leaves to
+/// be made later. The polygons go straight into polygon RAM.
+namespace nds;
+
+extern service RendererTest {
+    @c_symbol("core_renderer_drawn") fn drawn() -> std.ffi.CFn<u64>;
+    @c_symbol("core_renderer_late") fn late() -> std.ffi.CFn<u64>;
+    @c_symbol("core_renderer_stencil") fn stencil() -> std.ffi.CFn<u64>;
+    @c_symbol("core_renderer_refusals") fn refusals() -> std.ffi.CFn<u64>;
+    @c_symbol("core_renderer_headless") fn headless() -> std.ffi.CFn<u64>;
+    @c_symbol("core_renderer_composed") fn composed() -> std.ffi.CFn<u64>;
+    @c_symbol("core_renderer_chain") fn chain() -> std.ffi.CFn<u64>;
+    @c_symbol("core_renderer_restored") fn restored() -> std.ffi.CFn<u64>;
+}
+
+fn with_renderer_arena(entry: std.ffi.CFn<u64>) needs { std.sys.Host, std.os.Libc, Os, Call, std.Unsafe } {
+    std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
+    let at: i64 = Os.mmap(0u64, std.mem.size_of<Arena>(), 3i32, 34i32, -1i32, 0i64)
+    assert at > 0i64
+    assert Call.enter(std.ffi.CFn.raw(entry), at.to_u64()) == 1u32
+}
+
+// clear colour blue at alpha 31, and the two polygon colours, as a line holds them
+const BLUE: u32 = 0x1F3F_0000
+const RED: u32 = 0x1F00_003F
+const WHITE: u32 = 0x1F3F_3F3F
+
+const OPAQUE: u32 = 0x011F_0000      // polygon ID 1, alpha 31
+const MASK: u32 = 0x001F_0030        // shadow mode with polygon ID 0
+const SHADOW: u32 = 0x0210_0830      // shadow mode, polygon ID 2, alpha 16, writes depth
+const GLASS: u32 = 0x0310_0800       // polygon ID 3, alpha 16, writes depth
+
+/// A rectangle facing the viewer, in polygon RAM slot `slot`.
+fn quad(mut g: Gx, slot: u64, x0: i32, y0: i32, x1: i32, y1: i32, z: i32, red_only: bool, attr: u32) {
+    let corners: [[i32; 2]; 4] = [[x0, y0], [x0, y1], [x1, y1], [x1, y0]]
+    let mask: bool = attr == MASK
+    let shadow: bool = attr == SHADOW
+    let level: i32 = if shadow { 0i32 } else { 0x1FFi32 }
+    let other: i32 = if red_only { 0i32 } else { level }
+    let first: u64 = slot * 4u64
+    for i in 0u64..4u64 {
+        g.ram.vertices[first + i] = render3d.Vertex { final_position: corners[i], final_color: [level, other, other] }
+    }
+    let at: u16 = first.to_u16()
+    g.ram.polygons[slot] = render3d.Polygon {
+        vertices: [at, at + 1u16, at + 2u16, at + 3u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16],
+        num_vertices: 4u32,
+        final_z: [z; 10],
+        final_w: [0x1000i32; 10],
+        attr,
+        facing_view: true,
+        is_shadow_mask: mask,
+        is_shadow: shadow,
+        v_bottom: 2u32,
+        y_top: y0,
+        y_bottom: y1,
+    }
+}
+
+/// Slot 0 is a red rectangle. Slot 1 is a white floor, 2 a mask behind its left part, 3 a
+/// shadow over all of it and 4 a mask behind its right part, on the lower lines.
+fn scene(mut g: Gx) {
+    quad(mut g, 0u64, 10i32, 10i32, 100i32, 50i32, 0x80_0000i32, true, OPAQUE)
+    quad(mut g, 1u64, 0i32, 0i32, 200i32, 100i32, 0x80_0000i32, false, OPAQUE)
+    quad(mut g, 2u64, 20i32, 0i32, 60i32, 100i32, 0x90_0000i32, false, MASK)
+    quad(mut g, 3u64, 0i32, 0i32, 200i32, 100i32, 0x70_0000i32, false, SHADOW)
+    quad(mut g, 4u64, 100i32, 60i32, 140i32, 100i32, 0x90_0000i32, false, MASK)
+    g.geometry_enabled = true
+    g.rendering_enabled = true
+    g.render.disp_cnt = 8u32
+    g.render.clear_attr1 = 0x001F_7C00u32
+    g.render.clear_attr2 = 0x7FFFu32
+}
+
+/// What a VBlank and the line 215 after it do, in a frame that is drawn or not.
+fn frame(mut sys: Sys, mut ar: Arena, drawn: bool, list: [u16]) {
+    sys.guest.video.drawing = drawn
+    for i in 0u64..list.len() { sys.guest.gx.ram.render_list[i] = list[i] }
+    sys.guest.gx.ram.render_count = list.len().to_u32()
+    sys.guest.gx.render_frame_identical = false
+    render_frame(mut sys, mut ar)
+}
+
+/// The line `y` the 2D engine reads in a drawn frame.
+fn read(mut sys: Sys, ar: Arena, y: u32) -> [u32; 256] {
+    sys.guest.video.drawing = true
+    let out: [u32; 256] = [7u32; 256]
+    let _: bool = line_3d(mut sys, ar, y, mut out)
+    out
+}
+
+fn is_zero(line: [u32; 256]) -> bool {
+    for x in 0u64..256u64 { if line[x] != 0u32 { return false } }
+    true
+}
+
+fn assert_red_box(line: [u32; 256]) {
+    assert line[10u64] == RED && line[99u64] == RED
+    assert line[9u64] == BLUE && line[100u64] == BLUE && line[255u64] == BLUE
+}
+
+@c_fn("core_renderer_drawn")
+fn renderer_drawn_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    draw_pictures(mut sys)
+    scene(mut sys.guest.gx)
+    // nothing was rendered yet
+    assert is_zero(read(mut sys, ar, 20u32))
+
+    frame(mut sys, mut ar, true, [0u16])
+    assert sys.host.renderer[0u64].holds == 1u64 && sys.guest.gx.pictures == 1u64
+    assert_red_box(read(mut sys, ar, 20u32))
+
+    // BG0HOFS as it is when the line is read: columns past 511 come round again
+    sys.guest.gx.render_xpos = 5u16
+    let line: [u32; 256] = read(mut sys, ar, 20u32)
+    assert line[5u64] == RED && line[4u64] == BLUE && line[251u64] == 0u32
+    sys.guest.gx.render_xpos = 0x1F6u16
+    line = read(mut sys, ar, 20u32)
+    assert line[0u64] == 0u32 && line[9u64] == 0u32 && line[10u64] == BLUE && line[20u64] == RED
+    sys.guest.gx.render_xpos = 0u16
+
+    sys.guest.gx.abort_frame = true
+    assert is_zero(read(mut sys, ar, 20u32))
+    sys.guest.gx.abort_frame = false
+
+    // nothing moved: line 215 draws nothing and copies no texture
+    ar.textures.texels[0u64] = 9u8
+    sys.guest.video.drawing = true
+    sys.guest.gx.render_frame_identical = true
+    render_frame(mut sys, mut ar)
+    assert sys.guest.gx.pictures == 1u64 && ar.textures.texels[0u64] == 9u8
+    assert_red_box(read(mut sys, ar, 20u32))
+
+    // a reset leaves the rasteriser as a new process has it
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    console_reset(mut c9, mut c7, mut sys, mut ar)
+    assert sys.guest.gx.pictures == 0u64 && sys.host.renderer[0u64].holds == 0u64
+    assert sys.host.renderer[0u64].raster.pixels.color[(render3d.FIRST_PIXEL + 20u64 * render3d.STRIDE + 10u64)] == 0u32
+    assert is_zero(read(mut sys, ar, 20u32))
+    assert sys.guest.conductor.error == 0u32
+    1u32
+}
+
+@c_fn("core_renderer_late")
+fn renderer_late_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    draw_pictures(mut sys)
+    scene(mut sys.guest.gx)
+
+    frame(mut sys, mut ar, false, [0u16])
+    assert sys.host.renderer[0u64].holds == 0u64 && sys.guest.gx.pictures == 1u64
+    assert_red_box(read(mut sys, ar, 20u32))
+    assert sys.host.renderer[0u64].holds == 1u64
+
+    // a kept picture after a frame that was not drawn
+    frame(mut sys, mut ar, false, [1u16])
+    sys.guest.gx.render_frame_identical = true
+    render_frame(mut sys, mut ar)
+    assert sys.guest.gx.pictures == 2u64 && sys.host.renderer[0u64].holds == 1u64
+    let line: [u32; 256] = read(mut sys, ar, 20u32)
+    assert line[0u64] == WHITE && line[199u64] == WHITE && line[200u64] == BLUE
+
+    // a VBlank that latches what was latched before changes nothing
+    frame(mut sys, mut ar, false, [0u16])
+    sys.guest.gx.geometry.disp_cnt = 8u32
+    sys.guest.gx.clear_attr1 = 0x001F_7C00u32
+    sys.guest.gx.clear_attr2 = 0x7FFFu32
+    gx_vblank(mut sys)
+    assert sys.guest.gx.render_frame_identical && sys.guest.gx.inputs is .Kept
+    assert_red_box(read(mut sys, ar, 20u32))
+
+    // a picture already made outlives its inputs
+    gx_enable(mut sys, 1u32, 0u32)
+    assert_red_box(read(mut sys, ar, 20u32))
+
+    // buffers joining late start from the black of a new one, and are told apart from it
+    sys.host.renderer.clear()
+    gx_enable(mut sys, 1u32, 1u32)
+    sys.guest.gx.render.clear_attr1 = 0x001F_7C00u32
+    frame(mut sys, mut ar, false, [0u16])
+    assert sys.host.renderer.len() == 0u64
+    assert_red_box(read(mut sys, ar, 20u32))
+    assert sys.guest.conductor.error == 0u32
+    1u32
+}
+
+/// Engine A on, in display mode 1 with BG0 from the 3D engine, at the HBlank of line 20.
+fn compose_line_20(mut sys: Sys, mut ar: Arena) {
+    sys.guest.video.screens_enabled = true
+    sys.guest.video.engine[0u64].enabled = true
+    sys.guest.video.engine[0u64].disp_cnt = 0x0001_0108u32
+    for i in 0u64..3u64 { sys.guest.video.engine[0u64].disp_cnt_latch[i] = 0x0001_0108u32 }
+    sys.guest.video.drawing = true
+    sys.guest.lcd.vcount = 20u32
+    lcd_event(mut sys, mut ar, EVENT_LCD, LCD_START_HBLANK, 20u32)
+}
+
+/// The compositor asks for the line, and only a line that shows the 3D layer makes a
+/// picture that was left out.
+@c_fn("core_renderer_composed")
+fn renderer_composed_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    owing(mut sys, mut ar)
+    lcd_event(mut sys, mut ar, EVENT_LCD, LCD_START_HBLANK, 20u32)
+    assert sys.host.renderer[0u64].holds == 0u64
+    compose_line_20(mut sys, mut ar)
+    assert sys.host.renderer[0u64].holds == 1u64
+    // engine A has the bottom screen
+    let row: u64 = 20u64 * 256u64 + 49152u64
+    let back: u64 = sys.guest.video.back.to_u64()
+    assert sys.host.picture[0u64].buffers[back][row + 10u64] == 0xFFFF_0000u32
+    assert sys.host.picture[0u64].buffers[back][row + 9u64] == 0xFF00_00FFu32
+    assert sys.guest.conductor.error == 0u32
+    1u32
+}
+
+/// Every line of a picture, one after another.
+fn read_all(mut sys: Sys, ar: Arena) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for y in 0u32..192u32 {
+        let line: [u32; 256] = read(mut sys, ar, y)
+        for x in 0u64..256u64 { out.push(line[x]) }
+    }
+    out
+}
+
+/// The second picture's shadow is over the first one's mask until its own mask reaches the
+/// stencil. Nobody reads the first one, and its stencil is needed all the same.
+fn two_shadow_pictures(mut sys: Sys, mut ar: Arena, drawn: bool) -> Vec<u32> {
+    draw_pictures(mut sys)
+    scene(mut sys.guest.gx)
+    frame(mut sys, mut ar, drawn, [1u16, 2u16])
+    frame(mut sys, mut ar, drawn, [1u16, 3u16, 4u16])
+    read_all(mut sys, ar)
+}
+
+@c_fn("core_renderer_stencil")
+fn renderer_stencil_entry(mut ar: Arena) -> u32 {
+    let every: Sys = Sys.new()
+    let eager: Vec<u32> = two_shadow_pictures(mut every, mut ar, true)
+    // the shadow is over the first mask's columns, not the second's
+    assert eager[20u64 * 256u64 + 30u64] != WHITE && eager[20u64 * 256u64 + 30u64] != BLUE
+    assert eager[20u64 * 256u64 + 120u64] == WHITE && eager[20u64 * 256u64 + 80u64] == WHITE
+
+    let none: Sys = Sys.new()
+    let late: Vec<u32> = two_shadow_pictures(mut none, mut ar, false)
+    for i in 0u64..49152u64 { assert late[i] == eager[i] }
+    // and what is carried on is the same
+    for i in 0u64..512u64 {
+        assert none.guest.gx.carry_over.shadows.stencil[i] == every.guest.gx.carry_over.shadows.stencil[i]
+    }
+    assert none.guest.gx.carry_over.shadows.prev_is_mask == every.guest.gx.carry_over.shadows.prev_is_mask
+    assert none.guest.conductor.error == 0u32 && every.guest.conductor.error == 0u32
+    1u32
+}
+
+/// Picture `n` of four that hand the lower pixel layer on. A blends its edges with the clear
+/// plane and leaves that plane below them. B puts glass there. C's mask reads the glass into
+/// the stencil, and D's shadow, drawn before any mask, shows the stencil on blended edges.
+fn chained(mut sys: Sys, mut ar: Arena, n: u32, drawn: bool) {
+    sys.guest.gx.render.disp_cnt = if n == 0u32 || n == 3u32 { 0x18u32 } else { 8u32 }
+    match n {
+        0u32 => frame(mut sys, mut ar, drawn, [0u16]),
+        1u32 => frame(mut sys, mut ar, drawn, [0u16, 1u16, 2u16, 3u16]),
+        2u32 => frame(mut sys, mut ar, drawn, [0u16, 4u16]),
+        _ => frame(mut sys, mut ar, drawn, [0u16, 5u16]),
+    }
+}
+
+/// The polygons of `chained`. The box all others lie over has a slanted left edge, because
+/// the coverage of a vertical one is full.
+fn chained_scene(mut g: Gx) {
+    scene(mut g)
+    quad(mut g, 0u64, 60i32, 10i32, 200i32, 100i32, 0x80_0000i32, false, OPAQUE)
+    g.ram.vertices[1u64].final_position[0u64] = 10i32
+    quad(mut g, 1u64, 0i32, 0i32, 250i32, 150i32, 0x90_0000i32, false, MASK)
+    quad(mut g, 2u64, 0i32, 0i32, 250i32, 150i32, 0x88_0000i32, false, GLASS)
+    quad(mut g, 3u64, 0i32, 0i32, 250i32, 150i32, 0x84_0000i32, false, SHADOW)
+    quad(mut g, 4u64, 0i32, 0i32, 250i32, 150i32, 0x86_0000i32, false, MASK)
+    quad(mut g, 5u64, 0i32, 0i32, 250i32, 150i32, 0x70_0000i32, false, SHADOW)
+}
+
+/// A mask makes the rasteriser draw B even if nobody wants the picture. Without the
+/// mask it can wait until the first read, keeping A's lower layer until then.
+priv fn picture_b(mut sys: Sys, mut ar: Arena, drawn: bool, masked: bool) {
+    if masked {
+        chained(mut sys, mut ar, 1u32, drawn)
+    } else {
+        sys.guest.gx.render.disp_cnt = 8u32
+        frame(mut sys, mut ar, drawn, [0u16, 2u16])
+    }
+}
+
+/// All four, each read before the next one's line 215. Bit n of `late`: n is not requested there.
+fn chained_pictures(mut ar: Arena, late: u32, masked: bool) -> Vec<u32> {
+    let sys: Sys = Sys.new()
+    draw_pictures(mut sys)
+    chained_scene(mut sys.guest.gx)
+    let out: Vec<u32> = Vec.new()
+    for n in 0u32..4u32 {
+        let drawn: bool = (late >> n) & 1u32 == 0u32
+        if n == 1u32 { picture_b(mut sys, mut ar, drawn, masked) }
+        else { chained(mut sys, mut ar, n, drawn) }
+        out.append_copy(read_all(mut sys, ar))
+    }
+    assert sys.guest.conductor.error == 0u32
+    out
+}
+
+@c_fn("core_renderer_chain")
+fn renderer_chain_entry(mut ar: Arena) -> u32 {
+    for masked in [false, true] {
+        let eager: Vec<u32> = chained_pictures(mut ar, 0u32, masked)
+        for late in 1u32..16u32 {
+            let some: Vec<u32> = chained_pictures(mut ar, late, masked)
+            for i in 0u64..eager.len() { assert some[i] == eager[i] }
+        }
+    }
+    1u32
+}
+
+/// Restore both an already rasterised B and a pending B into fresh and used consoles.
+@c_fn("core_renderer_restored")
+fn renderer_restored_entry(mut ar: Arena) -> u32 {
+    for masked in [false, true] { restore_chain(mut ar, masked) }
+    1u32
+}
+
+fn restore_chain(mut ar: Arena, masked: bool) {
+    let eager: Vec<u32> = chained_pictures(mut ar, 0u32, masked)
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    let sys: Sys = Sys.new()
+    draw_pictures(mut sys)
+    chained_scene(mut sys.guest.gx)
+    chained(mut sys, mut ar, 0u32, true)
+    picture_b(mut sys, mut ar, false, masked)
+    assert (sys.host.renderer[0u64].holds == sys.guest.gx.pictures) == masked
+    assert !sys.guest.gx.lower_was_stale
+    let s: Vec<Snapshot> = one_snapshot()
+    take_snapshot(mut s[0u64], c9, c7, sys, ar)
+    assert s[0u64].renderer.len() == 1u64
+
+    for used in [false, true] {
+        let other: Sys = Sys.new()
+        if used {
+            draw_pictures(mut other)
+            chained_scene(mut other.guest.gx)
+            chained(mut other, mut ar, 3u32, true)
+        }
+        restore_snapshot(s[0u64], mut c9, mut c7, mut other, mut ar)
+        for n in 1u32..4u32 {
+            if n != 1u32 { chained(mut other, mut ar, n, true) }
+            let picture: Vec<u32> = read_all(mut other, ar)
+            for i in 0u64..49152u64 { assert picture[i] == eager[n.to_u64() * 49152u64 + i] }
+        }
+        assert other.guest.conductor.error == 0u32
+    }
+}
+
+/// A console with the red rectangle's picture left out.
+fn owing(mut sys: Sys, mut ar: Arena) {
+    draw_pictures(mut sys)
+    scene(mut sys.guest.gx)
+    frame(mut sys, mut ar, false, [0u16])
+}
+
+fn assert_stops(mut sys: Sys, ar: Arena, why: u32) {
+    assert is_zero(read(mut sys, ar, 20u32))
+    assert sys.guest.conductor.error == why
+}
+
+@c_fn("core_renderer_refusals")
+fn late_refusals_entry(mut ar: Arena) -> u32 {
+    // POWCNT1 bit 2 goes off and empties the list
+    let off: Sys = Sys.new()
+    owing(mut off, mut ar)
+    gx_enable(mut off, 1u32, 0u32)
+    assert_stops(mut off, ar, ERROR_PICTURE_POWERED_OFF)
+
+    // VCOUNT skips line 215 after a VBlank that latched something else
+    let skipped: Sys = Sys.new()
+    owing(mut skipped, mut ar)
+    skipped.guest.gx.clear_attr1 = 0x001F_001Fu32
+    gx_vblank(mut skipped)
+    assert_stops(mut skipped, ar, ERROR_PICTURE_NO_LINE_215)
+
+    // a mask without antialiasing reads the lower layer that a picture never made should have
+    // left. Making the one after it late does not help, and the first line read stops the run
+    for drawn in [true, false] {
+        let read_on: Sys = Sys.new()
+        owing(mut read_on, mut ar)
+        frame(mut read_on, mut ar, false, [0u16])
+        assert_red_box(read(mut read_on, ar, 20u32))
+        frame(mut read_on, mut ar, drawn, [1u16, 2u16])
+        assert read_on.guest.conductor.error == 0u32
+        assert_stops(mut read_on, ar, ERROR_PICTURE_INEXACT)
+    }
+
+    // with a stream, whose next records are a drawn picture's lines, line 215 stops it
+    for drawn in [true, false] {
+        let told: [Expect; 4] = [
+            Expect { kind: K_PICTURES, from: TAG_HOST, to: TAG_HOST },
+            Expect { kind: K_VRAM_FLAT, from: TAG_SCHED, to: TAG_VIEWS, a: VIEW_TEXTURE },
+            Expect { kind: K_VRAM_FLAT, from: TAG_SCHED, to: TAG_VIEWS, a: VIEW_TEX_PAL },
+            Expect { kind: K_RENDER_FRAME, from: TAG_SCHED, to: TAG_RASTER },
+        ]
+        let checked: Sys = expecting(told)
+        checked.host.stream.on = false
+        owing(mut checked, mut ar)
+        checked.host.stream.on = true
+        frame(mut checked, mut ar, drawn, [1u16, 2u16])
+        assert checked.guest.conductor.error == if drawn { ERROR_PICTURE_INEXACT } else { 0u32 }
+        assert made_all(checked, 4u64)
+    }
+
+    // A stream without pictures does not read the raster at line 215 either.
+    let bare: Sys = expecting([Expect { kind: K_KEYS, from: TAG_HOST, to: TAG_KEYS }])
+    bare.host.stream.on = false
+    owing(mut bare, mut ar)
+    bare.host.stream.on = true
+    frame(mut bare, mut ar, true, [1u16, 2u16])
+    assert made_all(bare, 0u64) && bare.guest.conductor.error == 0u32
+    assert_stops(mut bare, ar, ERROR_PICTURE_INEXACT)
+
+    // a mask below the last line reads nothing
+    let below: Sys = Sys.new()
+    owing(mut below, mut ar)
+    quad(mut below.guest.gx, 2u64, 20i32, 192i32, 60i32, 192i32, 0x90_0000i32, false, MASK)
+    frame(mut below, mut ar, true, [0u16, 2u16])
+    assert_red_box(read(mut below, ar, 20u32))
+    assert below.guest.conductor.error == 0u32
+    1u32
+}
+
+@c_fn("core_renderer_headless")
+fn renderer_headless_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    scene(mut sys.guest.gx)
+
+    frame(mut sys, mut ar, true, [0u16])
+    assert sys.host.renderer.len() == 0u64 && sys.guest.gx.carry_over.lower_stale
+
+    // only a shadow mask needs the rasteriser, for the stencil
+    frame(mut sys, mut ar, true, [1u16, 2u16])
+    assert sys.host.renderer.len() == 1u64 && sys.host.picture.len() == 0u64
+    assert sys.guest.gx.carry_over.shadows.stencil[30u64] == 1u8
+    assert sys.guest.gx.carry_over.inexact
+    // skipping never stops a run
+    assert sys.guest.conductor.error == 0u32
+    1u32
+}
+
+test "renderer: line 215 makes a picture that the lines of the next frame read" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.drawn()) }
+    }
+}
+
+test "renderer: a picture a frame not drawn left out is made when a line needs it" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.late()) }
+    }
+}
+
+test "renderer: a composed line takes its 3D layer from the rasteriser" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.composed()) }
+    }
+}
+
+test "renderer: a picture made late starts from the stencil it found" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.stencil()) }
+    }
+}
+
+test "renderer: pictures drawn at line 215 and made late hand on the same lower layer" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.chain()) }
+    }
+}
+
+test "renderer: a snapshot takes the rasteriser's buffers along" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.restored()) }
+    }
+}
+
+test "renderer: a picture that cannot be made late stops the run with its reason" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.refusals()) }
+    }
+}
+
+test "renderer: a console that draws nothing follows the stencil" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, RendererTest, Call } { with_renderer_arena(RendererTest.headless()) }
+    }
+}

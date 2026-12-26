@@ -1,35 +1,59 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from melonDS (GPU_Soft.cpp). Copyright 2016-2026 melonDS team.
 
-/// Display capture's writes to VRAM (`SoftRenderer::DoCapture`). Where a line goes is here.
-/// Its pixels are those the 2D engines compose, which is not written: they come from the
-/// stream.
+/// Display capture in the console (`SoftRenderer::DoCapture`, which is `render2d.capture`).
+/// Programs read what it wrote, so a frame that is not drawn captures too.
 namespace nds;
 
-/// Line `line`, 0 to 191, of a frame that captures.
-@overflow(wrap)
-pub fn capture_line(mut sys: Sys, mut ar: Arena, line: u32) {
+/// What the capture of a line reads of the picture.
+@derive(Copy)
+enum CaptureReads {
+    /// The line is not captured or source A contributes nothing.
+    Nothing,
+    /// Engine A's line, before its display mode and master brightness.
+    LineA,
+    Layer3d,
+}
+
+fn capture_reads(sys: Sys, vcount: u32) -> CaptureReads {
+    if !sys.guest.lcd.capture_enable { return .Nothing }
     let cnt: u32 = sys.guest.lcd.capture_cnt
     let size: u32 = (cnt >> 20u32) & 3u32
-    let width: u32 = if size == 0u32 { 128u32 } else { 256u32 }
     let height: u32 = if size == 0u32 { 128u32 } else { 64u32 * size }
-    if line >= height { return }
     let bank: u32 = (cnt >> 16u32) & 3u32
-    if (sys.guest.vram.maps[MAP_LCDC.to_u64()] & (1u32 << bank)) == 0u32 { return }
-    if !recording(sys) {
-        unwritten(mut sys, TAG_LINES2D)
-        return
-    }
-    // in pixels from the start of the bank; the line stays inside it
-    let pixel: u32 = (((cnt >> 18u32) & 3u32) << 14u32) + line * width
-    let first: u32 = bank * 0x2_0000u32 + (pixel & 0xFFFFu32) * 2u32
-    // the reference does not wrap this at the bank's end, so it can mark the next banks
-    let block: u32 = bank * 256u32 + pixel * 2u32 / 512u32
-    vram_mark_capture(mut sys.guest.vram, block)
-    for i in 0u32..(width / 4u32) {
-        let at: u32 = first + i * 8u32
-        let (low, high) = record_capture(mut sys, at, block)
-        std.bytes.store_u32_le_slice(mut ar.b[VRAM..VRAM + VRAM_LEN], at.to_u64(), low)
-        std.bytes.store_u32_le_slice(mut ar.b[VRAM..VRAM + VRAM_LEN], at.to_u64() + 4u64, high)
+    let mode: u32 = (cnt >> 29u32) & 3u32
+    // In a blend with EVA zero, neither the colour nor the alpha uses source A.
+    if vcount >= height || (sys.guest.vram.maps[MAP_LCDC.to_u64()] & (1u32 << bank)) == 0u32
+        || mode == 1u32 || (mode >= 2u32 && (cnt & 31u32) == 0u32) { return .Nothing }
+    if (cnt & 0x0100_0000u32) != 0u32 { .Layer3d } else { .LineA }
+}
+
+/// Row `row` of a frame that captures and is not drawn: what the capture of line `vcount`
+/// reads is made, and the rest is skipped as in any other such frame.
+@inline(never)
+fn capture_row(mut sys: Sys, mut ar: Arena, row: u32, vcount: u32) {
+    let reads: CaptureReads = capture_reads(sys, vcount)
+    let composes: bool = reads is .LineA
+    let layer: [u32; 256] = [0u32; 256]
+    let line_a: [u32; 256] = [0u32; 256]
+    if (reads is .Layer3d || (composes && shows_3d(sys.guest.video.engine[0u64])))
+        && !line_3d(mut sys, ar, vcount, mut layer) { return }
+    if composes { compose(mut sys, mut ar, 0u64, vcount, layer, mut line_a) }
+    else { skip_composing(mut sys, mut ar, 0u64, row) }
+    skip_composing(mut sys, mut ar, 1u64, row)
+    let block: Option<u32> = render2d.capture(
+        sys.guest.video.engine[0u64].disp_cnt, output_control(sys), vcount, line_a, layer,
+        sys.guest.video.disp_fifo_buffer, mut ar.b[VRAM..VRAM + 0x8_0000u64])
+    captured(mut sys, ar, vcount, block)
+}
+
+/// Line `vcount` went to video memory, unless there is no `block`, and marks that block.
+fn captured(mut sys: Sys, ar: Arena, vcount: u32, block: Option<u32>) {
+    match block {
+        .Some(b) => {
+            vram_mark_capture(mut sys.guest.vram, b)
+            if recording(sys) { record_capture(mut sys, ar, vcount, b) }
+        },
+        .None => {},
     }
 }

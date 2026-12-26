@@ -25,6 +25,8 @@ pub fn Series.new() -> Series {
 }
 
 pub struct Hit {
+    /// The hit's place among all hits and watch writes of the run, from 0.
+    pub seq: u64,
     pub frame: u32,
     /// System clocks (33.51 MHz) on the hitting CPU's clock.
     pub clock: u64,
@@ -34,17 +36,23 @@ pub struct Hit {
     pub r: [u32; 16],
 }
 
-/// Times a side of a condition had no value, so that it could not hold, and the first reason.
-pub struct NullSide {
+/// Times something could not be done, and the first reason.
+pub struct Tally {
     pub count: u64,
     pub why: str,
 }
 
-const NEVER_NULL: NullSide = NullSide { count: 0u64, why: "" }
+const NEVER: Tally = Tally { count: 0u64, why: "" }
 
-fn NullSide.note(mut n: NullSide, c: Condition, at: Env, sys: nds.Sys, ar: nds.Arena) {
-    if n.count == 0u64 { n.why = null_side(c, at, sys, ar) }
-    n.count += 1u64
+fn Tally.note(mut t: Tally, move why: str) {
+    if t.count == 0u64 { t.why = move why }
+    t.count += 1u64
+}
+
+/// Notes a condition that could not hold because a side of it has no value.
+fn Tally.note_null(mut t: Tally, c: Condition, at: Env, sys: nds.Sys, ar: nds.Arena) {
+    if t.count == 0u64 { t.why = null_side(c, at, sys, ar) }
+    t.count += 1u64
 }
 
 pub struct BreakLog {
@@ -52,10 +60,17 @@ pub struct BreakLog {
     pub reached: u64,
     /// `when` was false.
     pub skipped: u64,
-    pub null_when: NullSide,
+    pub null_when: Tally,
     pub wrong_opcode: u64,
     pub hits: u64,
+    /// Writes of the break that were made, the frames before `from` included.
+    pub written: u64,
+    pub not_written: Tally,
     pub opcode_at_load: Option<u32>,
+    /// Rows a recorder has taken.
+    pub recorded: u64,
+    /// Rows in fully written capture segments.
+    pub in_file: u64 = 0,
     pub rows: Vec<Hit>,
     /// The captured values of every row, row after row.
     pub values: Vec<Val>,
@@ -63,6 +78,7 @@ pub struct BreakLog {
 }
 
 pub struct WriteRow {
+    pub seq: u64,
     pub frame: u32,
     pub write: nds.WriteHit,
 }
@@ -76,6 +92,9 @@ pub struct Writer {
 
 pub struct WatchLog {
     pub writes: u64,
+    /// Rows a recorder has taken.
+    pub recorded: u64,
+    pub in_file: u64 = 0,
     pub rows: Vec<WriteRow>,
     pub writers: Vec<Writer>,
 }
@@ -112,6 +131,8 @@ pub const STOP_FRAMES: u32 = 0
 pub const STOP_UNTIL: u32 = 1
 pub const STOP_MEMORY: u32 = 2
 pub const STOP_ERROR: u32 = 3
+/// Another client of the session asked it to stop.
+pub const STOP_ASKED: u32 = 4
 
 pub struct Results {
     /// Frames run, the unobserved ones included.
@@ -119,11 +140,19 @@ pub struct Results {
     pub stopped: u32,
     /// Why, when `stopped` is `STOP_ERROR`.
     pub failed: Option<Fail>,
-    pub null_until: NullSide,
-    /// System clock at the end of each observed frame.
+    pub null_until: Tally,
+    /// The console's own frame count (`NumFrames`) when the run started.
+    pub console_frame: u32,
+    /// The number of the next hit or watch write.
+    pub seq: u64,
+    /// End clocks, or only the last one when recording to a file.
     pub clocks: Vec<u64>,
-    /// 1 where the game did not read the keys.
-    pub lag: Vec<u8>,
+    /// The frames that did not read the keys. A recorder retains only the reply's prefix.
+    pub lag: Vec<u32>,
+    pub lag_count: u64,
+    /// Frames begun in the recording and frames in fully written segments.
+    pub recording: u64 = 0,
+    pub in_file: u64 = 0,
     pub at_load: Vec<Series>,
     pub trace: Vec<Series>,
     pub walks: Vec<WalkLog>,
@@ -144,14 +173,83 @@ pub fn Results.new(q: Request) -> Results {
     for _ in 0..q.walks.len() { walks.push(WalkLog { snapshots: [], nodes: [], values: [], pool: [] }) }
     let breaks: Vec<BreakLog> = []
     for _ in 0..q.breaks.len() {
-        breaks.push(BreakLog { reached: 0u64, skipped: 0u64, null_when: NEVER_NULL, wrong_opcode: 0u64, hits: 0u64, opcode_at_load: Option.None, rows: [], values: [], pool: [] })
+        breaks.push(BreakLog { reached: 0u64, skipped: 0u64, null_when: NEVER, wrong_opcode: 0u64, hits: 0u64, written: 0u64, not_written: NEVER, opcode_at_load: Option.None, recorded: 0u64, rows: [], values: [], pool: [] })
     }
     let watches: Vec<WatchLog> = []
-    for _ in 0..q.watches.len() { watches.push(WatchLog { writes: 0u64, rows: [], writers: [] }) }
+    for _ in 0..q.watches.len() { watches.push(WatchLog { writes: 0u64, recorded: 0u64, rows: [], writers: [] }) }
     Results {
-        frames: 0u32, stopped: STOP_FRAMES, failed: Option.None, null_until: NEVER_NULL, clocks: [], lag: [], at_load: move at_load, trace: move trace,
+        frames: 0u32, stopped: STOP_FRAMES, failed: Option.None, null_until: NEVER, console_frame: 0u32, seq: 0u64, clocks: [], lag: [], lag_count: 0u64, at_load: move at_load, trace: move trace,
         walks: move walks, breaks: move breaks, watches: move watches, bytes: 0u64, lost_in: Option.None,
     }
+}
+
+/// Number of completed frames observed in the run, even after their rows went to disk.
+pub fn Results.observed_frames(out: Results, q: Request) -> u64 {
+    if out.frames <= q.from { return 0u64 }
+    (out.frames - q.from).to_u64()
+}
+
+/// Update counts only after a whole segment reaches the file. A tile dictionary
+/// reset can flush the previous frames while leaving the current frame pending.
+pub fn Results.commit_rows(mut out: Results, frames: u64) {
+    if frames <= out.in_file { return }
+    out.in_file = frames
+    let last: bool = frames == out.recording
+    for i in 0..out.breaks.len() {
+        out.breaks[i].in_file = out.breaks[i].recorded
+        if last { out.breaks[i].in_file += out.breaks[i].rows.len() }
+    }
+    for i in 0..out.watches.len() {
+        out.watches[i].in_file = out.watches[i].recorded
+        if last { out.watches[i].in_file += out.watches[i].rows.len() }
+    }
+}
+
+/// The inline rows describe the last frame even if writing it failed.
+pub fn Results.also_stored(out: Results, shown: u64) -> u64 {
+    if out.recording == out.in_file { shown } else { 0u64 }
+}
+
+/// A recorder keeps the last complete samples until the next frame finishes.
+/// A stop inside that frame still leaves these values for the batch table.
+fn Results.clear_samples(mut out: Results) {
+    out.clocks.clear()
+    for i in 0..out.trace.len() {
+        out.trace[i].frames.clear()
+        out.trace[i].values.clear()
+        out.trace[i].pool.clear()
+    }
+    for i in 0..out.walks.len() {
+        out.walks[i].snapshots.clear()
+        out.walks[i].nodes.clear()
+        out.walks[i].values.clear()
+        out.walks[i].pool.clear()
+    }
+}
+
+/// The previous frame's events are now with the writer. Charge the new
+/// frame for its own rows and samples. The earlier samples get replaced.
+pub fn Results.clear_rows(mut out: Results) {
+    let kept: u64 = out.lag.len() * 4u64
+    for i in 0..out.at_load.len() { kept += 32u64 + out.at_load[i].pool.len() }
+    for i in 0..out.breaks.len() {
+        out.breaks[i].recorded += out.breaks[i].rows.len()
+        out.breaks[i].rows.clear()
+        out.breaks[i].values.clear()
+        out.breaks[i].pool.clear()
+    }
+    for i in 0..out.watches.len() {
+        out.watches[i].recorded += out.watches[i].rows.len()
+        out.watches[i].rows.clear()
+        kept += out.watches[i].writers.len() * 16u64
+    }
+    out.bytes = kept
+}
+
+fn Results.number(mut out: Results) -> u64 {
+    let n: u64 = out.seq
+    out.seq += 1u64
+    n
 }
 
 /// Whether one more hit or write is stored, next to the `stored` of its break or watch.

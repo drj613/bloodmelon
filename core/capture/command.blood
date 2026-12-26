@@ -4,9 +4,12 @@ namespace capture;
 
 pub enum Command {
     Info { path: str },
+    Options { path: str, from: u64 },
     Verify { path: str },
     Watch { path: str, query: WatchQuery },
     Rows { path: str, query: RowQuery },
+    Sprites { path: str, query: SpriteQuery },
+    Audio { path: str, query: AudioQuery },
     Png { path: str, seq: u64, out: str, crop: Option<Crop> },
     Changed { path: str, a: u64, b: u64 },
     Sheet { path: str, out: str, seqs: Vec<u64>, columns: u64, crop: Option<Crop> },
@@ -14,14 +17,17 @@ pub enum Command {
     Wav { path: str, out: str, from: u64, to: Option<u64> },
 }
 
-pub const COMMANDS: str = "info, verify, watch, rows, png, changed, sheet, diff, wav"
+pub const COMMANDS: str = "info, options, verify, watch, rows, sprites, audio, png, changed, sheet, diff, wav"
 
-fn usage(command: str) -> str {
+pub fn usage(command: str) -> str {
     match command {
         "info" => "capture info FILE",
+        "options" => "capture options FILE [--from BYTE]",
         "verify" => "capture verify FILE",
         "watch" => "capture watch FILE WATCH [--from SEQ] [--to SEQ] [--field OFFSET:TYPE] [--changes] [--where OP VALUE] [--limit N]",
         "rows" => "capture rows FILE TABLE [--from SEQ] [--to SEQ] [--skip N] [--where COLUMN OP VALUE] [--limit N]",
+        "sprites" => "capture sprites FILE [--engine A|B] [--sprite N] [--from SEQ] [--to SEQ] [--onscreen] [--changes] [--skip N] [--limit N]",
+        "audio" => "capture audio FILE [--from SEQ] [--to SEQ] [--samples] [--where OP PEAK] [--skip N] [--limit N]",
         "png" => "capture png FILE SEQ OUT [--crop X,Y,WIDTH,HEIGHT]",
         "changed" => "capture changed FILE SEQ SEQ",
         "sheet" => "capture sheet FILE OUT SEQ... [--columns N] [--crop X,Y,WIDTH,HEIGHT]",
@@ -178,6 +184,61 @@ fn rows_command(mut w: Words) -> Command fails { Error } {
     Command.Rows { path: w.plain[0u64].clone(), query: move query }
 }
 
+fn sprites_command(mut w: Words) -> Command fails { Error } {
+    let query: SpriteQuery = SpriteQuery.new()
+    while w.more() {
+        let word: str = w.next()
+        match word {
+            "--engine" => {
+                let name: str = w.value("--engine", "A or B")?
+                query.engine = match name {
+                    "A" => Option.Some(0u64),
+                    "B" => Option.Some(1u64),
+                    _ => fail invalid("--engine takes A or B, not $name"),
+                }
+            }
+            "--sprite" => {
+                let n: u64 = w.number("--sprite")?
+                if n >= SPRITES { fail invalid("--sprite takes a number from 0 to ${SPRITES - 1u64}, not $n") }
+                query.sprite = Option.Some(n)
+            }
+            "--from" => query.from = w.number("--from")?,
+            "--to" => query.to = Option.Some(w.number("--to")?),
+            "--onscreen" => query.onscreen = true,
+            "--changes" => query.changes = true,
+            "--skip" => query.skip = w.number("--skip")?,
+            "--limit" => query.limit = w.limit()?,
+            _ => {
+                if word.starts_with("--") { fail w.unknown(word) }
+                w.plain.push(move word)
+            }
+        }
+    }
+    w.exactly(1u64)?
+    Command.Sprites { path: w.plain[0u64].clone(), query: move query }
+}
+
+fn audio_command(mut w: Words) -> Command fails { Error } {
+    let query: AudioQuery = AudioQuery.new()
+    while w.more() {
+        let word: str = w.next()
+        match word {
+            "--from" => query.from = w.number("--from")?,
+            "--to" => query.to = Option.Some(w.number("--to")?),
+            "--samples" => query.samples = true,
+            "--where" => query.condition = Option.Some(w.condition("OP PEAK")?),
+            "--skip" => query.skip = w.number("--skip")?,
+            "--limit" => query.limit = w.limit()?,
+            _ => {
+                if word.starts_with("--") { fail w.unknown(word) }
+                w.plain.push(move word)
+            }
+        }
+    }
+    w.exactly(1u64)?
+    Command.Audio { path: w.plain[0u64].clone(), query: move query }
+}
+
 fn diff_command(mut w: Words) -> Command fails { Error } {
     let query: CompareQuery = CompareQuery.new()
     while w.more() {
@@ -228,7 +289,7 @@ fn file_command(mut w: Words) -> Command fails { Error } {
     let to: Option<u64> = Option.None
     while w.more() {
         let word: str = w.next()
-        if word == "--from" && w.command == "wav" {
+        if word == "--from" && (w.command == "wav" || w.command == "options") {
             from = w.number("--from")?
         } else if word == "--to" && w.command == "wav" {
             to = Option.Some(w.number("--to")?)
@@ -243,6 +304,7 @@ fn file_command(mut w: Words) -> Command fails { Error } {
     }
     w.exactly(1u64)?
     let path: str = w.plain[0u64].clone()
+    if w.command == "options" { return Command.Options { path: move path, from } }
     if w.command == "info" { Command.Info { path: move path } } else { Command.Verify { path: move path } }
 }
 
@@ -250,13 +312,21 @@ fn file_command(mut w: Words) -> Command fails { Error } {
 pub fn parse_command(words: [str]) -> Command fails { Error } {
     if words.len() == 0u64 { fail invalid("usage: capture COMMAND ...; the commands are $COMMANDS") }
     let all: Vec<str> = []
-    for i in 1..words.len() { all.push(words[i].clone()) }
+    for i in 1..words.len() {
+        if words[i] == "" { fail invalid("argument $i is empty") }
+        for k in 0..words[i].len() {
+            if words[i].byte(k) == 0u8 { fail invalid("argument $i contains a zero byte") }
+        }
+        all.push(words[i].clone())
+    }
     let command: str = words[0u64].clone()
     let w: Words = Words { command: command.clone(), all: move all, at: 0u64, plain: [] }
     match command {
-        "info" | "verify" | "wav" => file_command(mut w)?,
+        "info" | "options" | "verify" | "wav" => file_command(mut w)?,
         "watch" => watch_command(mut w)?,
         "rows" => rows_command(mut w)?,
+        "sprites" => sprites_command(mut w)?,
+        "audio" => audio_command(mut w)?,
         "png" | "changed" | "sheet" => picture_command(mut w)?,
         "diff" => diff_command(mut w)?,
         _ => fail invalid("there is no command $command; the commands are $COMMANDS"),

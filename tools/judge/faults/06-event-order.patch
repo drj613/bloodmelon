@@ -2,10 +2,10 @@ Two scheduler events due at the same time run in the opposite order once.
 
 --- a/src/NDS.cpp
 +++ b/src/NDS.cpp
-@@ -844,6 +844,23 @@
-     SysTimestamp = timestamp;
+@@ -845,6 +845,24 @@
  
      u32 mask = SchedListMask;
+     REFCORE_NOTE(Pass, Sched, mask, 0, (u32)timestamp, (u32)(timestamp >> 32));
 +    u32 due = 0;
 +    for (int i = 0; i < Event_MAX; i++)
 +        if ((mask & (1<<i)) && SchedList[i].Timestamp <= SysTimestamp) due |= 1<<i;
@@ -19,6 +19,7 @@ Two scheduler events due at the same time run in the opposite order once.
 +            SchedEvent& evt = SchedList[i];
 +            SchedListMask &= ~(1<<i);
 +            REFCORE_EVENT(Event_Scheduler, i, evt.FuncID, evt.Param, 0);
++            refcore_hooks::Call refcoreCall(refcore_hooks::Kind_Fire, refcore_hooks::EventTag(i), i, evt.FuncID, evt.Param);
 +            evt.Funcs[evt.FuncID](evt.That, evt.Param);
 +        }
 +        return;

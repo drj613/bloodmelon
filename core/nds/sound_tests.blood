@@ -134,6 +134,31 @@ fn harness_gives_the_ram_value(mut ar: Arena) {
     assert made_all(sys, 1u64)
 }
 
+/// A host that logs mixes gets each with the clock of its event, which is before the clock
+/// the system has reached, and with the clocks until the next.
+fn mixes_are_logged_when_asked(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.guest.sound.mute = false
+    sys.guest.sound.bias = 0x210u16
+    sys.guest.events.list[EVENT_SPU.to_u64()].time = 100u64
+    sys.guest.events.mask = 1u32 << EVENT_SPU
+    run_system(mut sys, mut ar, 150u64)
+    assert sys.host.mix_log.len() == 0u64
+    sys.host.log_mixes = true
+    sys.guest.sound.mix_interval = 704u32
+    run_system(mut sys, mut ar, 1200u64)
+    run_system(mut sys, mut ar, 1900u64)
+    assert sys.host.mix_log.len() == 2u64
+    for i in 0u64..2u64 {
+        let s: MixSample = sys.host.mix_log[i]
+        assert s.clock == 1124u64 + i * 704u64
+        assert s.period == 704u32
+        assert s.left == 0x400i16 && s.right == 0x400i16
+    }
+    sound_sample(mut sys, 3i16, -4i16)
+    assert sys.host.mix_log[2u64].left == 3i16 && sys.host.mix_log[2u64].right == -4i16
+}
+
 /// A frame's end moves the finished samples to the host, also in sleep mode, where no mix
 /// runs.
 fn frame_end_gives_the_host_its_samples(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
@@ -157,6 +182,7 @@ fn sound_test(mut ar: Arena) -> u32 {
     bios_answers_by_the_pc(mut ar)
     harness_gives_the_ram_value(mut ar)
     closed_microphone_drops_its_cycles()
+    mixes_are_logged_when_asked(mut ar)
     frame_end_gives_the_host_its_samples(mut c9, mut c7, mut ar)
     1u32
 }

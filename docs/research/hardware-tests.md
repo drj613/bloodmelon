@@ -1,6 +1,6 @@
 # Hardware test ROMs and hardware behaviour
 
-melonDS passes 142 of these tests and fails 3. A port has to give the same results from the same
+melonDS passes 221 of these tests and fails 3. A port has to give the same results from the same
 start.
 
 [hardware-tests.json](hardware-tests.json) has one record per test, 242 in all: `rom`, `test`,
@@ -23,18 +23,18 @@ software renderer and the RTC at 2000-01-01 00:00:00.
 |---|---|---|---|---|---|
 | rockwrestler | 25 | 20 | 3 | 2 | 0 |
 | armwrestler-fixed (ARM9) | 77 | 77 | 0 | 0 | 0 |
-| arm7wrestler (ARM7) | 87 | 0 | 0 | 0 | 87 |
+| arm7wrestler (ARM7) | 87 | 79 | 0 | 0 | 8 |
 | GBE+ Math | 9 | 9 | 0 | 0 | 0 |
 | GBE+ Memory | 12 | 11 | 0 | 1 | 0 |
 | GBE+ DMA | 8 | 8 | 0 | 0 | 0 |
 | GBE+ IRQ | 11 | 11 | 0 | 0 | 0 |
 | GBE+ THUMB | 6 | 6 | 0 | 0 | 0 |
 | GBE+ Timer | 7 | 0 | 0 | 0 | 7 |
-| Total | 242 | 142 | 3 | 3 | 94 |
+| Total | 242 | 221 | 3 | 3 | 15 |
 
 The `readout` field says how to read each result, with PC addresses for an emulator that has
-hooks. The GBE+ ROMs are built with clang. [tools/testroms](../../tools/testroms/README.md#not-covered)
-says why two ROMs are not run.
+hooks. The GBE+ ROMs are built with clang and arm7wrestler with GNU binutils.
+[tools/testroms](../../tools/testroms/README.md#not-covered) says why 15 tests are not run.
 
 ### The three failures
 
@@ -50,9 +50,8 @@ give no result on the reference.
 ## Sources and licences
 
 [tools/testroms](../../tools/testroms/README.md#roms) lists where to get the ROMs it runs. The
-others are [arm7wrestler](https://github.com/Arisotura/arm7wrestler) `05137604887e` (needs
-devkitARM) and the original [armwrestler](https://github.com/mic-/armwrestler) `9702182be3d3`
-(its font file is missing; armwrestler-fixed changes only its startup file).
+original [armwrestler](https://github.com/mic-/armwrestler) `9702182be3d3` is not run: its font
+file is missing, and armwrestler-fixed changes only its startup file.
 
 Only the GBE+ tests state a licence (GPL-2.0-or-later) and can be redistributed. Fetch the others
 at test time and keep them out of the repository.

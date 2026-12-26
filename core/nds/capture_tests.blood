@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Display capture in the console: whose pixels a captured line holds in a frame that is
+/// drawn and in one that is not, the records it is held against, and the runs it stops.
+namespace nds;
+
+extern service CaptureTest {
+    @c_symbol("core_capture_lines") fn lines() -> std.ffi.CFn<u64>;
+    @c_symbol("core_capture_records") fn records() -> std.ffi.CFn<u64>;
+    @c_symbol("core_capture_stops") fn stops() -> std.ffi.CFn<u64>;
+    @c_symbol("core_capture_snapshot") fn snapshot() -> std.ffi.CFn<u64>;
+}
+
+// DISPCAPCNT: 256 x 192 into bank A, of engine A's line and of the 3D layer alone
+const CAPTURE_A: u32 = 0x8030_0000
+const CAPTURE_3D: u32 = 0x8130_0000
+
+// the test pictures' colours as capture stores them
+const BLUE16: u32 = 0xFC00
+const RED16: u32 = 0x801F
+
+/// Halfword `index` of video memory, counted from the start of bank A.
+fn vram16(ar: Arena, index: u32) -> u32 { load(ar.b[VRAM..VRAM + VRAM_LEN], index.to_u64() * 2u64, 2u32) }
+
+/// Bank A on the LCDC bus and a frame that captures as `cnt` says. Engine A is on, in
+/// display mode 1, and shows its backdrop.
+fn capturing(mut sys: Sys, mut ar: Arena, cnt: u32) {
+    vram_cnt_write(mut sys, 0u32, 0x80u32)
+    std.slice.fill(mut ar.b[VRAM..VRAM + VRAM_LEN], 0u8)
+    sys.guest.lcd.capture_cnt = cnt
+    sys.guest.lcd.capture_enable = true
+    show(mut sys, 0x0001_0000u32)
+}
+
+fn show(mut sys: Sys, disp_cnt: u32) {
+    sys.guest.video.engine[0u64].enabled = true
+    sys.guest.video.engine[0u64].disp_cnt = disp_cnt
+    for i in 0u64..3u64 { sys.guest.video.engine[0u64].disp_cnt_latch[i] = disp_cnt }
+}
+
+fn hblank(mut sys: Sys, mut ar: Arena, line: u32) {
+    sys.guest.lcd.vcount = line
+    lcd_event(mut sys, mut ar, EVENT_LCD, LCD_START_HBLANK, line)
+}
+
+fn marked(sys: Sys, block: u32) -> bool {
+    (sys.guest.vram.dirty[(block >> 6u32).to_u64()] >> (block & 63u32)) & 1u64 != 0u64
+}
+
+/// A line of the frame is captured with nothing recorded, whether the console never draws,
+/// skips the frame or draws it.
+@c_fn("core_capture_lines")
+fn capture_lines_entry(mut ar: Arena) -> u32 {
+    for wish in 0u32..3u32 {
+        let sys: Sys = Sys.new()
+        if wish != 0u32 { draw_pictures(mut sys) }
+        sys.guest.video.drawing = wish == 2u32
+        capturing(mut sys, mut ar, CAPTURE_A)
+        for line in [0u32, 1u32, 191u32] {
+            store(mut ar.b[PALETTE..PALETTE + PALETTE_LEN], 0u64, 2u32, 0x1200u32 + line)
+            hblank(mut sys, mut ar, line)
+            assert sys.guest.conductor.error == 0u32
+            assert vram16(ar, line * 256u32) == 0x9200u32 + line
+            assert vram16(ar, line * 256u32 + 255u32) == 0x9200u32 + line
+            assert marked(sys, line) && !marked(sys, line + 1u32)
+        }
+        assert vram16(ar, 512u32) == 0u32
+        // the 3D layer alone, with the engine off
+        scene(mut sys.guest.gx)
+        frame(mut sys, mut ar, wish == 2u32, [0u16])
+        sys.guest.video.engine[0u64].enabled = false
+        sys.guest.lcd.capture_cnt = CAPTURE_3D
+        hblank(mut sys, mut ar, 20u32)
+        assert sys.guest.conductor.error == 0u32
+        assert vram16(ar, 20u32 * 256u32 + 9u32) == BLUE16 && vram16(ar, 20u32 * 256u32 + 10u32) == RED16
+    }
+    1u32
+}
+
+/// Captures a line while the stream holds its 64 records, number `wrong` of them with `a`,
+/// `b`, `c` and `d` changed by `by`. Returns the number of the first record refused, which
+/// is 64 if none of them is: the stream ends there.
+fn refused_at(mut ar: Arena, wrong: u64, by: [u32; 4]) -> u64 {
+    // At offset 0x18000 line 65 lies past the end of bank A. Its address wraps, and the
+    // block marked is bank B's.
+    let records: [Expect; 64] = [Expect { kind: K_CAPTURE, from: TAG_SCHED, to: TAG_VRAM }; 64]
+    for i in 0u64..64u64 {
+        records[i].a = 0x200u32 + i.to_u32() * 8u32
+        records[i].b = 0x101u32
+        records[i].c = 0x9234_9234u32
+        records[i].d = 0x9234_9234u32
+    }
+    records[wrong].a ^= by[0u64]
+    records[wrong].b ^= by[1u64]
+    records[wrong].c ^= by[2u64]
+    records[wrong].d ^= by[3u64]
+    let sys: Sys = expecting(records)
+    capturing(mut sys, mut ar, CAPTURE_A | 0x000C_0000u32)
+    store(mut ar.b[PALETTE..PALETTE + PALETTE_LEN], 0u64, 2u32, 0x1234u32)
+    hblank(mut sys, mut ar, 65u32)
+    sys.host.stream.failed_at
+}
+
+/// What the core wrote is held against the stream: the place, the block marked and both
+/// words of the pixels.
+@c_fn("core_capture_records")
+fn capture_records_entry(mut ar: Arena) -> u32 {
+    assert refused_at(mut ar, 0u64, [0u32; 4]) == 64u64
+    for k in 0u64..4u64 {
+        let by: [u32; 4] = [0u32; 4]
+        by[k] = 8u32
+        assert refused_at(mut ar, 5u64, by) == 5u64
+    }
+    1u32
+}
+
+/// A picture that cannot be had stops the run with its reason, and the line that asked for
+/// it does not reach video memory. A line that needs no picture stops nothing.
+@c_fn("core_capture_stops")
+fn capture_stops_entry(mut ar: Arena) -> u32 {
+    for drawn in [false, true] {
+        for cnt in [CAPTURE_3D, CAPTURE_A] {
+            for why in [ERROR_PICTURE_POWERED_OFF, ERROR_PICTURE_NO_LINE_215, ERROR_PICTURE_INEXACT] {
+                let sys: Sys = Sys.new()
+                owing(mut sys, mut ar)
+                if why == ERROR_PICTURE_POWERED_OFF {
+                    gx_enable(mut sys, 1u32, 0u32)
+                } else if why == ERROR_PICTURE_INEXACT {
+                    frame(mut sys, mut ar, false, [1u16, 2u16])
+                } else {
+                    sys.guest.gx.clear_attr1 = 0x001F_001Fu32
+                    gx_vblank(mut sys)
+                }
+                capturing(mut sys, mut ar, cnt)
+                if cnt == CAPTURE_A { show(mut sys, 0x0001_0108u32) }
+                sys.guest.video.drawing = drawn
+                hblank(mut sys, mut ar, 20u32)
+                assert sys.guest.conductor.error == why
+                assert vram16(ar, 20u32 * 256u32) == 0u32 && !marked(sys, 20u32)
+            }
+        }
+    }
+    // a line below the captured picture, one whose bank is not on the LCDC bus and one that
+    // takes source B alone and blends with zero weight for A ask for no picture
+    for (line, bank, cnt) in [(128u32, 0x80u32, 0x8100_0000u32), (20u32, 0x81u32, CAPTURE_3D),
+                              (20u32, 0x80u32, CAPTURE_3D | 0x2000_0000u32),
+                              (20u32, 0x80u32, CAPTURE_3D | 0x4000_1000u32),
+                              (20u32, 0x80u32, CAPTURE_A | 0x6000_1000u32)] {
+        let sys: Sys = Sys.new()
+        owing(mut sys, mut ar)
+        gx_enable(mut sys, 1u32, 0u32)
+        capturing(mut sys, mut ar, cnt)
+        show(mut sys, 0x0001_0108u32)
+        vram_cnt_write(mut sys, 0u32, bank)
+        hblank(mut sys, mut ar, line)
+        assert sys.guest.conductor.error == 0u32
+    }
+    1u32
+}
+
+/// A snapshot taken in the middle of a capture whose picture could not be made again.
+/// Whoever restores it goes on with the same pixels.
+@c_fn("core_capture_snapshot")
+fn capture_snapshot_entry(mut ar: Arena) -> u32 {
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    let sys: Sys = Sys.new()
+    scene(mut sys.guest.gx)
+    frame(mut sys, mut ar, false, [0u16])
+    capturing(mut sys, mut ar, CAPTURE_3D)
+    hblank(mut sys, mut ar, 20u32)
+    gx_enable(mut sys, 1u32, 0u32)
+    let kept: Vec<Snapshot> = one_snapshot()
+    take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+
+    let other: Sys = Sys.new()
+    std.slice.fill(mut ar.b[VRAM..VRAM + VRAM_LEN], 0u8)
+    restore_snapshot(kept[0u64], mut c9, mut c7, mut other, mut ar)
+    assert vram16(ar, 20u32 * 256u32 + 10u32) == RED16
+    hblank(mut other, mut ar, 21u32)
+    assert other.guest.conductor.error == 0u32
+    assert vram16(ar, 21u32 * 256u32 + 9u32) == BLUE16 && vram16(ar, 21u32 * 256u32 + 10u32) == RED16
+    1u32
+}
+
+test "capture: a line holds the core's own pixels, drawn or not" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, CaptureTest, Call } { with_renderer_arena(CaptureTest.lines()) }
+    }
+}
+
+test "capture: what a line wrote is held against the stream's records" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, CaptureTest, Call } { with_renderer_arena(CaptureTest.records()) }
+    }
+}
+
+test "capture: a picture that cannot be had stops the run before the line is written" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, CaptureTest, Call } { with_renderer_arena(CaptureTest.stops()) }
+    }
+}
+
+test "capture: a snapshot taken in mid-capture goes on with the same pixels" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, CaptureTest, Call } { with_renderer_arena(CaptureTest.snapshot()) }
+    }
+}

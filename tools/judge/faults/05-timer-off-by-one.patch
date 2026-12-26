@@ -2,9 +2,9 @@ The ARM7 tick timer gains one count, once.
 
 --- a/src/NDS.cpp
 +++ b/src/NDS.cpp
-@@ -1658,6 +1658,12 @@
-     Timer* timer = &Timers[tid];
+@@ -1697,6 +1697,12 @@
  
+     REFCORE_NOTE(TimerOverflow, Timer, tid, timer->Counter >> timer->CycleShift);
      timer->Counter += (timer->Reload << 10);
 +    static u32 n = 0;
 +    if (tid == 4 && ++n == 20)

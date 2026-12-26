@@ -206,6 +206,7 @@ fn enter_exception(mut c: Cpu, clear: u32, mode: u32) -> u32 {
 @overflow(wrap)
 pub fn trigger_irq(num: u32, mut c: Cpu, mut sys: Sys, mut ar: Arena) {
     if (c.cpsr & FLAG_I) != 0u32 { return }
+    if sys.host.log_events { trace_event(mut sys, TRACE_IRQ_TAKEN, num, c.r[15u64], 0u32, 0u32) }
     let old: u32 = enter_exception(mut c, 0xFFu32, 0xD2u32)
     c.r_irq[2u64] = old
     c.r[14u64] = c.r[15u64] + (if (old & FLAG_T) != 0u32 { 2u32 } else { 0u32 })

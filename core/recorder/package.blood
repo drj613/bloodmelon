@@ -1,0 +1,11 @@
+Package {
+    name: "recorder"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "capture", source: .Path { path: "../capture" } },
+        Dep { name: "nds", source: .Path { path: "../nds" }, allow_ffi: true },
+        Dep { name: "observe", source: .Path { path: "../observe" }, allow_ffi: true },
+    ]
+    // For the tests, which map the console the way a program's main does.
+    ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect"] }
+}

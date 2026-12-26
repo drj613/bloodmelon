@@ -25,6 +25,7 @@ pub struct AudioOut {
     on: bool = true,
     read: u32 = 0,
     write: u32 = 0,
+    overflow: bool = false,
     ring: [i16; 4096] = [0i16; 4096],
 }
 
@@ -117,6 +118,7 @@ fn Blip.end_frame(mut b: Blip, time: u32, mut audio: AudioOut) {
 fn AudioOut.clear(mut a: AudioOut) {
     a.read = 0
     a.write = 0
+    a.overflow = false
 }
 
 /// A full ring drops its oldest frame.
@@ -125,7 +127,10 @@ fn AudioOut.push(mut a: AudioOut, left: i16, right: i16) {
     a.ring[at] = left
     a.ring[at + 1] = right
     a.write = a.write.wrapping_add(2) & 4095
-    if a.write == a.read { a.read = a.read.wrapping_add(2) & 4095 }
+    if a.write == a.read {
+        a.read = a.read.wrapping_add(2) & 4095
+        a.overflow = true
+    }
 }
 
 /// Resamples what the mixer has made since the last call into the ring.

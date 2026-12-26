@@ -1,0 +1,9 @@
+Package {
+    name: "judged"
+    version: "0.1.0"
+    entry: "judged.main"
+    deps: [
+        Dep { name: "nds", source: .Path { path: "../nds" }, allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["syscall", "read", "mmap", "core_*", "@indirect"] }
+}

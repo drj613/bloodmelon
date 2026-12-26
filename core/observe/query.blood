@@ -173,13 +173,18 @@ fn condition_of(path: str, v: std.json.Value) -> Where fails { Fail } {
     Where { column: move column, op, value: move value }
 }
 
+/// Tables that have one value per observed frame, even when a run starts observing late.
+fn by_frame_number(source: str) -> bool {
+    source == "rows" || source == "media" || source == "hashes"
+}
+
 fn check_source(source: str) fails { Fail } {
-    if source == "rows" { return }
+    if by_frame_number(source) { return }
     let kinds: [str; 3] = ["hits:", "writes:", "walk:"]
     for i in 0u64..3u64 {
         if std.text.starts_with(source, kinds[i]) && source.len() > kinds[i].len() { return }
     }
-    fail bad("source", "$source is not a table", "use rows, hits:NAME, writes:NAME or walk:NAME")
+    fail bad("source", "$source is not a table", "use rows, hashes, media, hits:NAME, writes:NAME or walk:NAME")
 }
 
 fn source_of(v: std.json.Value) -> str fails { Fail } {
@@ -428,7 +433,7 @@ pub struct Table {
     lag: Vec<bool>,
     traces: Vec<Traced>,
     walks: Vec<Snapshots>,
-    /// The object of each row of hits or writes, or each entry a walk kept.
+    /// One value per hit, write, hash, media row or entry a walk kept.
     objects: Vec<std.json.Value>,
     /// For each row of a walk, its object and its entry number.
     entry: Vec<(u64, u64)>,
@@ -441,16 +446,40 @@ const TABLE_ROWS: u32 = 0
 const TABLE_HITS: u32 = 1
 const TABLE_WRITES: u32 = 2
 const TABLE_WALK: u32 = 3
+const TABLE_MEDIA: u32 = 4
+const TABLE_HASHES: u32 = 5
 
 fn empty_table(kind: u32) -> Table {
     Table { names: [], frames: [], clocks: [], lag: [], traces: [], walks: [], objects: [], entry: [], kind, dropped: "" }
 }
 
+/// The first frame with a row and the one after the last. The row of a run without frames is
+/// the console as it was, under frame 0.
 fn observed_frames(run: std.json.Value) -> (u32, u32) fails { Fail } {
     let frames: u32 = frame_of(part(run, "frames")?)?
     let from: u32 = frame_of(part(run, "from")?)?
+    if frames == 0u32 && items_of(run, "clocks")?.len() == 1u64 { return (0u32, 1u32) }
     // a run can stop before the first observed frame
     (from, std.num.max(from, frames))
+}
+
+fn hashes_table(run: std.json.Value) -> Table fails { Fail } {
+    if member(run, "hashes") is .None {
+        fail bad("source", "the run has no hashes", "request hashes and keep the run")
+    }
+    let (from, frames) = observed_frames(run)?
+    let hashes: Vec<std.json.Value> = items_of(run, "hashes")?
+    if member(run, "more_hashes") is .Some(_) || hashes.len() != (frames - from).to_u64() {
+        fail not_kept("the hashes do not cover the observed frames")
+    }
+    let out: Table = empty_table(TABLE_HASHES)
+    out.names.push("hash")
+    for i in 0..hashes.len() {
+        check_hash(hashes[i], "hashes")?
+        out.frames.push(from + i.to_u32())
+    }
+    out.objects = move hashes
+    out
 }
 
 fn rows_table(run: std.json.Value, wanted: [Column]) -> Table fails { Fail } {
@@ -507,6 +536,7 @@ fn listed_table(run: std.json.Value, kind: u32, section: str, name: str, source:
         out.frames.push(frame)
         out.objects.push(rows[i].clone())
     }
+    out.names.push("seq")
     out.names.push("clock")
     if kind == TABLE_HITS {
         out.names.push("ran")
@@ -552,7 +582,7 @@ fn walk_table(run: std.json.Value, name: str, source: str, first_frame: u32, las
 /// outside `first..=last` may be left out.
 pub fn table(run: std.json.Value, source: str, wanted: [Column], first: u32, last: u32) -> Table fails { Fail } {
     if !(member(run, "kept") is .Some(_)) { fail not_kept("it has no kept member") }
-    // `check_source` let through "rows" and a kind, a colon and a name
+    // Frame tables have no name. The other tables are a kind, a colon and a name.
     let pair: std.text.Pair = try { std.text.split_once(source, ":")? } catch {
         std.NotFound {} => std.text.Pair { before: "", after: "" },
     }
@@ -561,7 +591,11 @@ pub fn table(run: std.json.Value, source: str, wanted: [Column], first: u32, las
         "hits" => listed_table(run, TABLE_HITS, "breaks", name, source)?,
         "writes" => listed_table(run, TABLE_WRITES, "watches", name, source)?,
         "walk" => walk_table(run, name, source, first, last)?,
-        _ => rows_table(run, wanted)?,
+        _ => match source {
+            "media" => media_table(run)?,
+            "hashes" => hashes_table(run)?,
+            _ => rows_table(run, wanted)?,
+        },
     }
     for i in 0..wanted.len() { t.check(wanted[i])? }
     t
@@ -598,6 +632,7 @@ pub fn Table.len(t: Table) -> u64 { t.frames.len() }
 fn Table.raw(t: Table, row: u64, c: Column) -> Cell {
     let frame: u32 = t.frames[row]
     if c.name == "frame" && c.field == "" { return Cell.Num { v: frame.to_i64() } }
+    if t.kind == TABLE_HASHES { return cell(t.objects[row]) }
     if t.kind == TABLE_ROWS {
         if c.field != "" {
             for i in 0..t.walks.len() {
@@ -759,10 +794,10 @@ fn copy_column(c: Column) -> Column {
     Column { path: c.path.clone(), text: c.text.clone(), name: c.name.clone(), index: c.index, field: c.field.clone(), mask: c.mask, shift: c.shift }
 }
 
-/// Whether the column is a frame number or a clock, which is new in every row.
+/// Whether the column is a frame number, a clock or `seq`, which is new in every row.
 fn is_time(c: Column) -> bool {
     if c.field != "" || c.mask is .Some(_) || c.shift != 0u32 { return false }
-    c.name == "frame" || c.name == "clock" || c.name == "arm9_clock" || c.name == "arm7_clock"
+    c.name == "frame" || c.name == "seq" || c.name == "clock" || c.name == "arm9_clock" || c.name == "arm7_clock"
 }
 
 /// `next_offset`, when there is more past this page.
@@ -777,6 +812,7 @@ fn write_rows(mut w: std.json.Writer, q: Query, t: Table, shown: [Column], picke
         if !q.changes { kept.push(picked[i]); continue }
         let now: Vec<Cell> = []
         for c in 0..shown.len() {
+            if t.kind == TABLE_MEDIA && shown[c].name == "console_frame" { continue }
             if !is_time(shown[c]) { now.push(t.get(picked[i], shown[c])) }
         }
         let same: bool = kept.len() != 0u64
@@ -926,30 +962,30 @@ fn only_in(mut w: std.json.Writer, key: str, a: Table, b: Table) -> bool {
     true
 }
 
-/// Compares two kept runs column by column, row by row: `rows` by frame, the other tables
+/// Compares kept runs column by column. Rows, hashes and media pair by frame, the other tables
 /// by row number. `identical` is null when nothing compared differs but something was not
 /// compared: rows that a run did not store, or a column that only one run has.
 pub fn write_comparison(mut w: std.json.Writer, c: Comparison, a: std.json.Value, b: std.json.Value) fails { Fail } {
     let ta: Table = table(a, c.source, c.fields.view_of(), 0u32, MAX_FRAMES)?
     let tb: Table = table(b, c.source, c.fields.view_of(), 0u32, MAX_FRAMES)?
+    let by_frame: bool = by_frame_number(c.source)
     let shared: Vec<Column> = []
     if c.fields.len() != 0u64 {
         for i in 0..c.fields.len() { shared.push(copy_column(c.fields[i])) }
     } else {
-        // `rows` pairs the runs by frame
-        if c.source != "rows" { shared.push(column("frame")) }
+        if !by_frame { shared.push(column("frame")) }
         for i in 0..ta.names.len() {
-            // frame clocks can differ where every value agrees; they are compared when asked for
-            if c.source == "rows" && ta.names[i] == "clock" { continue }
+            // frame clocks can differ where every value agrees, and so can `seq` between runs
+            // that ask for other breaks: both are compared when asked for
+            if ta.names[i] == "seq" || (c.source == "rows" && ta.names[i] == "clock") { continue }
             for k in 0..tb.names.len() {
                 if ta.names[i] == tb.names[k] { shared.push(column(ta.names[i])) }
             }
         }
     }
 
-    // the rows that pair up: the same frame of `rows`, the same place in another table
     let pairs: Vec<(u64, u64)> = []
-    if c.source == "rows" {
+    if by_frame {
         let i: u64 = 0u64
         let k: u64 = 0u64
         while i < ta.len() && k < tb.len() {
@@ -960,7 +996,7 @@ pub fn write_comparison(mut w: std.json.Writer, c: Comparison, a: std.json.Value
     } else {
         for i in 0u64..std.num.min(ta.len(), tb.len()) { pairs.push((i, i)) }
     }
-    if pairs.len() == 0u64 && (ta.len() != 0u64 || tb.len() != 0u64) && c.source == "rows" {
+    if pairs.len() == 0u64 && (ta.len() != 0u64 || tb.len() != 0u64) && by_frame {
         fail failure("nothing_to_compare", "the runs share no frame", "run both over the same frames")
     }
 

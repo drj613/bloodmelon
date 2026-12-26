@@ -71,8 +71,15 @@ pub struct Gx {
         render_list: [0xFFFFu16; 2048],
     },
     /// What the rasteriser hands from one picture to the next. Not in a savestate. The
-    /// pictures themselves are in `Host.picture`.
+    /// pictures themselves are in `Host.renderer`.
     carry_over: render3d.CarryOver = render3d.CarryOver {},
+    /// The pictures line 215 has called for since power on or a load. 0: none, and the
+    /// rasteriser's colour buffer is all zeros. Not in a savestate, as the two below.
+    pictures: u64 = 0,
+    /// `carry_over.lower_stale` as the last of them found it.
+    lower_was_stale: bool = false,
+    /// Whether the registers and polygons are still those of the last of them.
+    inputs: Inputs = .Kept,
 }
 
 /// melonDS `ResetRenderingState`.
@@ -135,6 +142,7 @@ fn mark_degenerate(mut ram: render3d.PolygonRam) {
 /// Where a savestate holds what the 3D code uses as an index or a count, as offsets into
 /// the file, with the values already read.
 struct PolygonFields {
+    vertices_at: u64,
     polygons_at: u64,
     bank: u32,
     count: u32,
@@ -151,18 +159,41 @@ const POLYGON_NUM_VERTICES: u64 = 40
 const POLYGON_TRANSLUCENT: u64 = 144
 const POLYGON_V_TOP: u64 = 160
 const POLYGON_V_BOTTOM: u64 = 164
+const POLYGON_Y_TOP: u64 = 168
+const POLYGON_Y_BOTTOM: u64 = 172
+const VERTEX_LEN: u64 = 64
+const VERTEX_FINAL_POSITION: u64 = 36
 
-/// Refuses a polygon the 3D code would index out of bounds with or walk round for ever.
-fn check_polygon(mut c: Codec, polygons_at: u64, i: u64) {
+/// Refuses a polygon the 3D code would index out of bounds with, walk round for ever or
+/// place off the screen.
+fn check_polygon(mut c: Codec, vertices_at: u64, polygons_at: u64, i: u64) {
     let at: u64 = polygons_at + i * POLYGON_LEN
     let n: u32 = c.word_at(at + POLYGON_NUM_VERTICES)
     if n == 0u32 {
         c.fail_at(at + POLYGON_NUM_VERTICES, "polygon $i is in use and has no vertices")
         return
     }
+    // a flat polygon is drawn from two of its vertices
+    if n == 1u32 {
+        c.fail_at(at + POLYGON_NUM_VERTICES, "polygon $i is in use and has 1 vertex, too few to draw")
+        return
+    }
     for j in 0u64..n.to_u64() {
-        if c.word_at(at + j * 4u64) == 0xFFFF_FFFFu32 {
+        let v: u32 = c.word_at(at + j * 4u64)
+        if v == 0xFFFF_FFFFu32 {
             c.fail_at(at + j * 4u64, "polygon $i is in use and vertex $j of $n is missing")
+            return
+        }
+        // the edges are stepped between screen positions, which the viewport keeps in range
+        let position_at: u64 = vertices_at + v.to_u64() * VERTEX_LEN + VERTEX_FINAL_POSITION
+        let x: u32 = c.word_at(position_at)
+        let y: u32 = c.word_at(position_at + 4u64)
+        if x > 511u32 {
+            c.fail_at(position_at, "polygon $i: vertex $j is at x = $x, off the screen (limit 511)")
+            return
+        }
+        if y > 255u32 {
+            c.fail_at(position_at + 4u64, "polygon $i: vertex $j is at y = $y, off the screen (limit 255)")
             return
         }
     }
@@ -174,6 +205,21 @@ fn check_polygon(mut c: Codec, polygons_at: u64, i: u64) {
             return
         }
     }
+    // a polygon reaching below line 192 is not drawn. In any other, an edge that does not
+    // start on the line of its vertex is stepped past its ends
+    if c.word_at(at + POLYGON_Y_BOTTOM).to_i32() > 192i32 { return }
+    for field in [POLYGON_Y_TOP, POLYGON_Y_BOTTOM] {
+        let top: bool = field == POLYGON_Y_TOP
+        let end: str = if top { "Top" } else { "Bottom" }
+        let corner: u64 = c.word_at(at + if top { POLYGON_V_TOP } else { POLYGON_V_BOTTOM }).to_u64()
+        let v: u64 = c.word_at(at + corner * 4u64).to_u64()
+        let y: u32 = c.word_at(vertices_at + v * VERTEX_LEN + VERTEX_FINAL_POSITION + 4u64)
+        let line: i32 = c.word_at(at + field).to_i32()
+        if line != y.to_i32() {
+            c.fail_at(at + field, "polygon $i: Y$end = $line, but its vertex V$end is at y = $y")
+            return
+        }
+    }
 }
 
 /// The polygons in use: those of the current bank, the last one of a strip and those in
@@ -182,7 +228,7 @@ fn check_polygons(mut c: Codec, f: PolygonFields) {
     let first: u64 = f.bank.to_u64() * 2048u64
     let opaque: u32 = 0u32
     for i in first..first + f.count.to_u64() {
-        check_polygon(mut c, f.polygons_at, i)
+        check_polygon(mut c, f.vertices_at, f.polygons_at, i)
         if c.failed { return }
         if c.word_at(f.polygons_at + i * POLYGON_LEN + POLYGON_TRANSLUCENT) == 0u32 { opaque += 1u32 }
     }
@@ -190,7 +236,7 @@ fn check_polygons(mut c: Codec, f: PolygonFields) {
         c.fail_at(f.opaque_at, "NumOpaquePolygons = ${f.opaque}, but $opaque of the ${f.count} polygons are opaque")
         return
     }
-    if f.last_strip != geometry.NO_POLYGON { check_polygon(mut c, f.polygons_at, f.last_strip.to_u64()) }
+    if f.last_strip != geometry.NO_POLYGON { check_polygon(mut c, f.vertices_at, f.polygons_at, f.last_strip.to_u64()) }
     for i in 0u64..f.render_count.to_u64() {
         if c.failed { return }
         let index: u32 = c.word_at(f.render_list_at + i * 4u64)
@@ -198,7 +244,7 @@ fn check_polygons(mut c: Codec, f: PolygonFields) {
             c.fail_at(f.render_list_at + i * 4u64, "RenderPolygonRAM[$i] of ${f.render_count} is missing")
             return
         }
-        check_polygon(mut c, f.polygons_at, index.to_u64())
+        check_polygon(mut c, f.vertices_at, f.polygons_at, index.to_u64())
     }
 }
 
@@ -233,11 +279,11 @@ fn walk_gp3d(mut c: Codec, mut g: Gx) {
     c.u16s(mut g.render.edge_table)
     c.u32(mut g.render.fog_color)
     c.u32(mut g.render.fog_offset)
-    c.u32(mut g.render.fog_shift)
+    c.u32_max("RenderFogShift", mut g.render.fog_shift, 15u32)
     c.u8s(mut g.render.fog_density)
     c.u32(mut g.render.clear_attr1)
     c.u32(mut g.render.clear_attr2)
-    c.u16(mut g.render_xpos)
+    c.u16_max("RenderXPos", mut g.render_xpos, 511u16)
     c.u32(mut g.geometry.zero_dot_limit)
     c.u32(mut g.geometry.gx_stat)
     c.u32s(mut g.geometry.exec_params)
@@ -275,6 +321,7 @@ fn walk_gp3d(mut c: Codec, mut g: Gx) {
     c.u32_max("NumOpaquePolygons", mut g.geometry.num_opaque_polygons, 2048u32)
     c.u32(mut g.geometry.flush_request)
     c.u32(mut g.geometry.flush_attributes)
+    let vertices_at: u64 = c.pos
     for i in 0u64..12288u64 { walk_vertex(mut c, mut g.ram.vertices[i]) }
     let polygons_at: u64 = c.pos
     for i in 0u64..4096u64 { walk_polygon(mut c, mut g.ram.polygons[i]) }
@@ -321,7 +368,7 @@ fn walk_gp3d(mut c: Codec, mut g: Gx) {
             return
         }
         check_polygons(mut c, PolygonFields {
-            polygons_at, bank, count, opaque_at, opaque: c.word_at(opaque_at), last_strip,
+            vertices_at, polygons_at, bank, count, opaque_at, opaque: c.word_at(opaque_at), last_strip,
             render_count, render_list_at,
         })
     }

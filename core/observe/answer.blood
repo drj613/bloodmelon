@@ -21,7 +21,7 @@ pub struct Identity {
     pub rom: str,
     pub save: str,
     pub state: str,
-    /// The recording that answered for missing devices, or nothing.
+    /// The recording the run was held against, or nothing.
     pub stream: str,
 }
 
@@ -46,18 +46,37 @@ fn value(mut w: std.json.Writer, v: Val, pool: [u8]) {
     }
 }
 
+/// A batch table needs only the last sample, including a null read.
+pub fn Series.write_last(s: Series, mut w: std.json.Writer) {
+    if s.values.len() == 0u64 { w.null(); return }
+    value(mut w, s.values[s.values.len() - 1u64], s.pool.view_of())
+}
+
+pub fn Results.stop_reason(r: Results) -> str {
+    match r.stopped {
+        STOP_UNTIL => "until",
+        STOP_MEMORY => "memory",
+        STOP_ERROR => "error",
+        STOP_ASKED => "stop",
+        _ => "frames",
+    }
+}
+
 fn hex_field(mut w: std.json.Writer, name: str, v: u32) {
     w.field_str(name, hex8(v))
 }
 
 /// Says how many rows are left out, and how to see them.
-fn more(mut w: std.json.Writer, total: u64, shown: u64, source: str, kept: bool) {
+fn more(mut w: std.json.Writer, q: Request, total: u64, shown: u64, source: str, kept: bool) {
     if total <= shown { return }
-    let how: str = if kept { "query the kept run with \"source\": \"$source\"" } else { "run again with \"keep\" and query \"$source\"" }
+    let how: str = if q.record is .Some(to) {
+        "inspect reads them from ${to.file}"
+    } else if kept { "query the kept run with \"source\": \"$source\"" } else { "run again with \"keep\" and query \"$source\"" }
     w.field_str("more", "${total - shown} more; $how")
 }
 
 fn clock_at(q: Request, r: Results, frame: u32) -> u64 {
+    if q.record is .Some(_) { return r.clocks[0u64] }
     r.clocks[(frame - q.from).to_u64()]
 }
 
@@ -77,7 +96,9 @@ fn series(mut w: std.json.Writer, q: Request, r: Results, n: Named, s: Series, l
         w.end_array()
     }
     w.end_array()
-    more(mut w, s.values.len(), shown, "rows", kept)
+    let total: u64 = if q.record is .None { s.values.len() } else { r.in_file }
+    let included: u64 = if r.observed_frames(q) <= r.in_file || q.record is .None { shown } else { 0u64 }
+    more(mut w, q, total, included, "rows", kept)
     w.end_object()
 }
 
@@ -160,11 +181,17 @@ fn walks(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: b
             let some: u64 = cut(s.count, limits.entries)
             for e in 0..some { entry(mut w, q.walks[i], r.walks[i], s.first + e) }
             w.end_array()
-            more(mut w, s.count, some, "walk:${q.walks[i].name}", kept)
+            if q.record is .None || r.observed_frames(q) <= r.in_file {
+                more(mut w, q, s.count, some, "walk:${q.walks[i].name}", kept)
+            } else if some < s.count {
+                w.field_str("omitted", "${s.count - some} entries from an unrecorded frame")
+            }
             w.end_object()
         }
         w.end_array()
-        more(mut w, total, shown, "walk:${q.walks[i].name}", kept)
+        let saved: u64 = if q.record is .None { total } else { cut(r.in_file, r.observed_frames(q)) }
+        let included: u64 = if r.observed_frames(q) <= r.in_file || q.record is .None { shown } else { 0u64 }
+        more(mut w, q, saved, included, "walk:${q.walks[i].name}", kept)
         w.end_object()
     }
     w.end_object()
@@ -179,11 +206,16 @@ fn breaks(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: 
         hex_field(mut w, "pc", q.breaks[i].pc)
         w.field_u64("cpu", if q.breaks[i].num == nds.ARM9 { 9u64 } else { 7u64 })
         w.field_u64("reached", r.breaks[i].reached)
-        if q.breaks[i].when is .Some(_) { w.field_u64("skipped_by_when", r.breaks[i].skipped) }
-        null_note(mut w, "null_in_when", r.breaks[i].null_when)
+        if q.breaks[i].when.len() != 0u64 { w.field_u64("skipped_by_when", r.breaks[i].skipped) }
+        tally(mut w, "null_in_when", r.breaks[i].null_when)
         if q.breaks[i].opcode is .Some(_) { w.field_u64("skipped_by_opcode", r.breaks[i].wrong_opcode) }
         w.field_u64("hits", r.breaks[i].hits)
-        w.field_u64("stored", r.breaks[i].rows.len())
+        let stored: u64 = if q.record is .None { r.breaks[i].rows.len() } else { r.breaks[i].in_file }
+        w.field_u64("stored", stored)
+        if q.breaks[i].writes.len() != 0u64 {
+            w.field_u64("written", r.breaks[i].written)
+            tally(mut w, "not_written", r.breaks[i].not_written)
+        }
         match r.breaks[i].opcode_at_load {
             Option.Some(op) => hex_field(mut w, "word_at_load", op),
             Option.None => w.field_null("word_at_load"),
@@ -201,6 +233,7 @@ fn breaks(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: 
         for k in 0..shown {
             let h: Hit = r.breaks[i].rows[k]
             w.begin_object()
+            w.field_u64("seq", h.seq)
             w.field_u64("frame", h.frame.to_u64())
             w.field_u64("clock", h.clock)
             w.field_bool("ran", h.ran)
@@ -228,11 +261,11 @@ fn breaks(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: 
             w.end_object()
         }
         w.end_array()
-        if r.breaks[i].hits > r.breaks[i].rows.len() {
+        if r.breaks[i].hits > stored {
             let n: u64 = r.breaks[i].rows.len()
-            dropped(mut w, r.breaks[i].hits - n, "hits", n, if n == 0u64 { 0u32 } else { r.breaks[i].rows[n - 1u64].frame }, q, r)
+            dropped(mut w, r.breaks[i].hits - stored, "hits", stored, if n == 0u64 { 0u32 } else { r.breaks[i].rows[n - 1u64].frame }, q, r)
         }
-        more(mut w, r.breaks[i].rows.len(), shown, "hits:${q.breaks[i].name}", kept)
+        more(mut w, q, stored, r.also_stored(shown), "hits:${q.breaks[i].name}", kept)
         w.end_object()
     }
     w.end_object()
@@ -240,6 +273,10 @@ fn breaks(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: 
 
 /// `last` is the frame of the last of the `stored` rows.
 fn dropped(mut w: std.json.Writer, n: u64, what: str, stored: u64, last: u32, q: Request, r: Results) {
+    if q.record is .Some(_) {
+        w.field_str("dropped", "$n $what counted but missing from the recording. See the run error and record again.")
+        return
+    }
     let full: bool = stored < q.max_hits.to_u64()       // it was the run's memory that ran out
     let next: u32 = if full { r.lost_in ?? last } else { last }
     let on: str = if next > q.from { ", or run again with \"from\": $next" } else { "" }
@@ -247,7 +284,7 @@ fn dropped(mut w: std.json.Writer, n: u64, what: str, stored: u64, last: u32, q:
     w.field_str("dropped", "$n $what counted and not stored: $how$on")
 }
 
-fn null_note(mut w: std.json.Writer, name: str, n: NullSide) {
+fn tally(mut w: std.json.Writer, name: str, n: Tally) {
     if n.count == 0u64 { return }
     w.key(name)
     w.begin_object()
@@ -264,11 +301,11 @@ pub fn writer_name(writer: u32) -> str {
 }
 
 /// Whether the writer runs on the ARM7's clock.
-fn on_arm7(writer: u32) -> bool {
+pub fn on_arm7(writer: u32) -> bool {
     writer == nds.WRITER_ARM7 || writer == nds.WRITER_CAPTURE || (writer >= nds.WRITER_DMA + 4u32 && writer < nds.WRITER_DMA + 8u32)
 }
 
-fn cpu_writer(writer: u32) -> bool { writer == nds.WRITER_ARM9 || writer == nds.WRITER_ARM7 }
+pub fn cpu_writer(writer: u32) -> bool { writer == nds.WRITER_ARM9 || writer == nds.WRITER_ARM7 }
 
 fn watches(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept: bool) {
     w.key("watches")
@@ -277,7 +314,8 @@ fn watches(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept:
         w.key(q.watches[i].name)
         w.begin_object()
         w.field_u64("writes", r.watches[i].writes)
-        w.field_u64("stored", r.watches[i].rows.len())
+        let stored: u64 = if q.record is .None { r.watches[i].rows.len() } else { r.watches[i].in_file }
+        w.field_u64("stored", stored)
         w.key("writers")
         w.begin_array()
         let some: u64 = cut(r.watches[i].writers.len(), limits.rows)
@@ -297,6 +335,7 @@ fn watches(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept:
             let frame: u32 = r.watches[i].rows[k].frame
             let h: nds.WriteHit = r.watches[i].rows[k].write
             w.begin_object()
+            w.field_u64("seq", r.watches[i].rows[k].seq)
             w.field_u64("frame", frame.to_u64())
             w.field_u64("clock", if on_arm7(h.writer) { h.ts7 } else { h.ts9 >> 1u64 })
             w.field_u64("arm9_clock", h.ts9)
@@ -313,11 +352,11 @@ fn watches(mut w: std.json.Writer, q: Request, r: Results, limits: Limits, kept:
             w.end_object()
         }
         w.end_array()
-        if r.watches[i].writes > r.watches[i].rows.len() {
+        if r.watches[i].writes > stored {
             let n: u64 = r.watches[i].rows.len()
-            dropped(mut w, r.watches[i].writes - n, "writes", n, if n == 0u64 { 0u32 } else { r.watches[i].rows[n - 1u64].frame }, q, r)
+            dropped(mut w, r.watches[i].writes - stored, "writes", stored, if n == 0u64 { 0u32 } else { r.watches[i].rows[n - 1u64].frame }, q, r)
         }
-        more(mut w, r.watches[i].rows.len(), shown, "writes:${q.watches[i].name}", kept)
+        more(mut w, q, stored, r.also_stored(shown), "writes:${q.watches[i].name}", kept)
         w.end_object()
     }
     w.end_object()
@@ -351,29 +390,21 @@ pub fn write_answer(mut w: std.json.Writer, id: Identity, q: Request, r: Results
     w.end_object()
     w.field_u64("frames", r.frames.to_u64())
     w.field_u64("from", q.from.to_u64())
-    w.field_str("stopped", match r.stopped {
-        STOP_UNTIL => "until",
-        STOP_MEMORY => "memory",
-        STOP_ERROR => "error",
-        _ => "frames",
-    })
-    null_note(mut w, "null_in_until", r.null_until)
+    w.field_u64("console_frame", r.console_frame.to_u64())
+    w.field_str("stopped", r.stop_reason())
+    tally(mut w, "null_in_until", r.null_until)
     if r.stopped == STOP_MEMORY {
         let next: u32 = r.lost_in ?? r.frames
         let on: str = if next > q.from { ", or go on with \"from\": $next" } else { "" }
         w.field_str("next", "the run stopped after frame ${r.frames - 1u32} with $MAX_BYTES bytes kept: ask for fewer or smaller values$on")
     }
-    if q.keep != "" && !whole { w.field_str("kept_in", q.keep) }
-    let lag: u64 = 0u64
+    if kept && q.keep != "" && !whole { w.field_str("kept_in", q.keep) }
     w.key("lag_frames")
     w.begin_array()
-    for i in 0..r.lag.len() {
-        if r.lag[i] == 0u8 { continue }
-        lag += 1u64
-        if lag <= limits.changes { w.u64(q.from.to_u64() + i) }
-    }
+    let shown_lag: u64 = cut(r.lag.len(), limits.changes)
+    for i in 0..shown_lag { w.u64(r.lag[i].to_u64()) }
     w.end_array()
-    if lag > limits.changes { w.field_u64("lag_count", lag) }
+    if r.lag_count > shown_lag { w.field_u64("lag_count", r.lag_count) }
     if whole {
         w.key("clocks")
         w.begin_array()

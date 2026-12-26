@@ -1,0 +1,412 @@
+/// `bloodmelon mcp`: the operations as tools of the Model Context Protocol over stdin and
+/// stdout, one JSON message a line. It speaks revision 2026-07-28, where each request says
+/// its version, and the earlier ones that begin with `initialize`. A call runs in a child,
+/// so that `stop` and `ping` are answered during a long one.
+namespace bloodmelon;
+
+const MODERN: str = "2026-07-28"
+/// Not 2025-03-26, which asks for batches of messages.
+const LEGACY: [str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"]
+const META_VERSION: str = "io.modelcontextprotocol/protocolVersion"
+const META_CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
+/// Calls run side by side; the rest wait. One `poll` takes 16 descriptors: theirs, stdin and
+/// stdout.
+const MAX_CALLS: u64 = 14
+/// How many seconds the calls may go on after the end of stdin.
+const LAST_CALLS_S: u64 = 10
+
+const INSTRUCTIONS: str = "A Nintendo DS emulator that agents drive. run does one run from files; open keeps a console in a session, where time moves only during a run. help says how every operation and expression works."
+
+struct ToolCall {
+    id: std.json.Value,
+    name: str,
+    args: std.json.Value,
+    /// Whether the request was one of revision 2026-07-28.
+    modern: bool,
+    pid: i32 = 0,
+    fd: i32 = -1i32,
+    out: Vec<u8> = Vec.new(),
+}
+
+struct Mcp {
+    /// Set by `initialize`: the client speaks an earlier revision.
+    legacy: bool = false,
+    /// Set by the first request that says revision 2026-07-28.
+    modern: bool = false,
+    inbox: Vec<u8> = Vec.new(),
+    discarding: bool = false,
+    running: Vec<ToolCall> = Vec.new(),
+    waiting: Vec<ToolCall> = Vec.new(),
+}
+
+fn write_line(text: str) -> bool needs { std.os.Libc } {
+    write_all_raw(1i32, std.bytes.of_str("$text\n"))
+}
+
+fn answer(id: std.json.Value, result: str) -> bool needs { std.os.Libc } {
+    write_line("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"result\":$result}")
+}
+
+fn refuse(id: std.json.Value, code: i64, message: str, data: str) -> bool needs { std.os.Libc } {
+    let more: str = if data == "" { "" } else { ",\"data\":$data" }
+    write_line("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},\"error\":{\"code\":$code,\"message\":${quoted(message)}$more}}")
+}
+
+fn server_info(mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("name", "bloodmelon")
+    w.field_str("version", "0.1.0")
+    w.end_object()
+}
+
+fn discover_result() -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("resultType", "complete")
+    w.key("supportedVersions")
+    w.begin_array()
+    w.str(MODERN)
+    w.end_array()
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.field_str("instructions", INSTRUCTIONS)
+    w.field_u64("ttlMs", 3_600_000u64)
+    w.field_str("cacheScope", "public")
+    w.key("_meta")
+    w.begin_object()
+    w.key("io.modelcontextprotocol/serverInfo")
+    server_info(mut w)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+fn initialize_result(asked: str) -> str {
+    let version: str = LEGACY[0u64].clone()
+    for i in 0u64..3u64 {
+        if LEGACY[i] == asked { version = asked.clone() }
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("protocolVersion", version)
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.key("serverInfo")
+    server_info(mut w)
+    w.field_str("instructions", INSTRUCTIONS)
+    w.end_object()
+    w.finish()
+}
+
+fn tools_result(modern: bool) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if modern { w.field_str("resultType", "complete") }
+    w.key("tools")
+    w.begin_array()
+    let all: Vec<Operation> = operations()
+    for i in 0..all.len() {
+        w.begin_object()
+        w.field_str("name", all[i].name)
+        w.field_str("description", all[i].about)
+        w.key("inputSchema")
+        input_schema(mut w, all[i])
+        w.end_object()
+    }
+    w.end_array()
+    if modern {
+        w.field_u64("ttlMs", 3_600_000u64)
+        w.field_str("cacheScope", "public")
+    }
+    w.end_object()
+    w.finish()
+}
+
+fn call_result(reply: Reply, modern: bool) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if modern { w.field_str("resultType", "complete") }
+    w.key("content")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("type", "text")
+    w.field_str("text", reply.text)
+    w.end_object()
+    w.end_array()
+    w.field_bool("isError", !reply.ok)
+    w.end_object()
+    w.finish()
+}
+
+fn has_object(v: std.json.Value, key: str) -> bool {
+    let Option.Some(x) = observe.member(v, key) else { return false }
+    x is .Object { .. }
+}
+
+/// Whether `v` can name a request: a string or an integer.
+fn is_id(v: std.json.Value) -> bool {
+    match v {
+        .Str { .. } => true,
+        .Number { value } => !(std.text.contains(value.text, ".") || std.text.contains(value.text, "e") || std.text.contains(value.text, "E")),
+        _ => false,
+    }
+}
+
+/// JSON numbers retain their spelling. Numeric zero has two spellings while
+/// strings such as "0" and "-0" must remain distinct.
+fn call_id(id: std.json.Value) -> str {
+    let text: str = std.json.encode(id)
+    if text == "-0" { "0" } else { text }
+}
+
+/// Whether a call with this id has no answer yet.
+fn Mcp.in_flight(m: Mcp, id: std.json.Value) -> bool {
+    let wanted: str = call_id(id)
+    for i in 0..m.waiting.len() {
+        if call_id(m.waiting[i].id) == wanted { return true }
+    }
+    for i in 0..m.running.len() {
+        if call_id(m.running[i].id) == wanted { return true }
+    }
+    false
+}
+
+/// One line from the client. False when its answer cannot be written.
+fn Mcp.message(mut m: Mcp, line: [u8]) -> bool needs { std.sys.Process, Posix, std.os.Libc } {
+    let null: std.json.Value = std.json.Value.Null
+    let text: str = try { std.text.from_utf8_slice(line)? } catch {
+        _ => return refuse(null, -32700i64, "Parse error: a message is UTF-8 text", ""),
+    }
+    if std.text.trim(text) == "" { return true }
+    let v: std.json.Value = try { std.json.decode<std.json.Value>(text)? } catch {
+        _ => return refuse(null, -32700i64, "Parse error", ""),
+    }
+    let answered: bool = observe.member(v, "id") is .Some(_)
+    let id: std.json.Value = observe.member(v, "id") ?? null
+    if (string_member(v, "jsonrpc") ?? "") != "2.0" { return refuse(id, -32600i64, "Invalid Request: jsonrpc is not \"2.0\"", "") }
+    let Option.Some(method) = string_member(v, "method") else {
+        // an answer to a request this server did not send
+        if observe.member(v, "result") is .Some(_) || observe.member(v, "error") is .Some(_) { return true }
+        return refuse(id, -32600i64, "Invalid Request: method is not a string", "")
+    }
+    if answered && !is_id(id) { return refuse(null, -32600i64, "Invalid Request: an id is a string or an integer", "") }
+    let params: std.json.Value = observe.member(v, "params") ?? no_arguments()
+    if !answered {
+        if method == "notifications/cancelled" { m.cancel(params) }
+        return true
+    }
+    if m.in_flight(id) { return refuse(id, -32600i64, "Invalid Request: a call with this id is not answered yet", "") }
+    if !(params is .Object { .. }) { return refuse(id, -32602i64, "params is not an object", "") }
+    m.request(id, method, params)
+}
+
+/// One request: it says revision 2026-07-28, or comes after `initialize`.
+fn Mcp.request(mut m: Mcp, id: std.json.Value, method: str, params: std.json.Value) -> bool needs { std.os.Libc } {
+    let meta: std.json.Value = observe.member(params, "_meta") ?? std.json.Value.Null
+    let version: Option<std.json.Value> = observe.member(meta, META_VERSION)
+    let modern: bool = version is .Some(_)
+    if version is .Some(asked) {
+        if m.legacy { return refuse(id, -32600i64, "initialize has already selected a protocol revision", "") }
+        if (string_member(meta, META_VERSION) ?? "") != MODERN {
+            return refuse(id, -32022i64, "Unsupported protocol version", "{\"supported\":[\"$MODERN\"],\"requested\":${std.json.encode(asked)}}")
+        }
+        if !has_object(meta, META_CAPABILITIES) { return refuse(id, -32602i64, "_meta $META_CAPABILITIES is not an object", "") }
+        m.modern = true
+        if method == "server/discover" { return answer(id, discover_result()) }
+    } else {
+        if method == "ping" {
+            if m.modern { return refuse(id, -32601i64, "Method not found", "") }
+            return answer(id, "{}")
+        }
+        if method == "initialize" { return m.initialize(id, params) }
+        if !m.legacy { return refuse(id, -32602i64, "a request needs _meta $META_VERSION and $META_CAPABILITIES, or initialize first", "") }
+    }
+    if method == "tools/list" {
+        if observe.member(params, "cursor") is .Some(_) { return refuse(id, -32602i64, "unknown cursor: the list has one page", "") }
+        return answer(id, tools_result(modern))
+    }
+    if method == "tools/call" {
+        let name: str = string_member(params, "name") ?? ""
+        let known: bool = false
+        let all: Vec<Operation> = operations()
+        for i in 0..all.len() {
+            if all[i].name == name { known = true }
+        }
+        if !known { return refuse(id, -32602i64, "Unknown tool: $name", "") }
+        let args: std.json.Value = observe.member(params, "arguments") ?? no_arguments()
+        if !(args is .Object { .. }) { return refuse(id, -32602i64, "arguments is not an object", "") }
+        m.waiting.push(ToolCall { id: id.clone(), name, args, modern })
+        return true
+    }
+    refuse(id, -32601i64, "Method not found: $method", "")
+}
+
+/// `initialize`, the first request of the earlier revisions.
+fn Mcp.initialize(mut m: Mcp, id: std.json.Value, params: std.json.Value) -> bool needs { std.os.Libc } {
+    if m.legacy || m.modern { return refuse(id, -32600i64, "Invalid Request: initialize is the first request", "") }
+    let version: str = string_member(params, "protocolVersion") ?? ""
+    let client: std.json.Value = observe.member(params, "clientInfo") ?? std.json.Value.Null
+    if version == "" || !has_object(params, "capabilities") || string_member(client, "name") is .None || string_member(client, "version") is .None {
+        return refuse(id, -32602i64, "initialize needs protocolVersion, capabilities, clientInfo.name and clientInfo.version", "")
+    }
+    m.legacy = true
+    answer(id, initialize_result(version))
+}
+
+/// Ends a call the client no longer wants. It gets no answer.
+fn Mcp.cancel(mut m: Mcp, params: std.json.Value) needs { std.sys.Process, Posix } {
+    let Option.Some(wanted) = observe.member(params, "requestId") else { return }
+    let id: str = call_id(wanted)
+    for i in 0..m.waiting.len() {
+        if call_id(m.waiting[i].id) == id {
+            let _: Option<ToolCall> = m.waiting.try_remove(i)
+            return
+        }
+    }
+    for i in 0..m.running.len() {
+        if call_id(m.running[i].id) != id { continue }
+        let Option.Some(c) = m.running.try_remove(i) else { return }
+        kill_child(c.pid)
+        let _: Option<Ended> = reap(c.pid, true)
+        close_raw(c.fd)
+        return
+    }
+}
+
+/// Starts a waiting call in a child, which has nothing of the client's input and output.
+fn Mcp.start(mut m: Mcp, mut ar: nds.Arena, mut spare: nds.Arena) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, Posix, std.os.Libc } {
+    let Option.Some(c) = m.waiting.try_remove(0u64) else { return true }
+    let Option.Some(pipe) = make_pipe() else {
+        return answer(c.id, call_result(failed(observe.failure("no_process", "cannot make a pipe", "cancel a call and try again")), c.modern))
+    }
+    let parent: u32 = std.os.current_pid()
+    let child: i32 = Posix.fork()
+    if child == 0i32 {
+        die_with(parent)
+        close_raw(pipe.read)
+        for i in 0..m.running.len() { close_raw(m.running[i].fd) }
+        let reply: Reply = try {
+            open_as("/dev/null", std.sys.OpenHow.ReadWrite, 0i32)?
+            call(c.name, c.args, mut ar, mut spare)
+        } catch {
+            std.sys.IoError { path, kind } => failed(io_failure(path, kind)),
+        }
+        let flag: str = if reply.ok { "1" } else { "0" }
+        let _: bool = write_all_raw(pipe.write, std.bytes.of_str("$flag${reply.text}"))
+        Posix.exit_now(0i32)
+    }
+    close_raw(pipe.write)
+    if child < 0i32 {
+        close_raw(pipe.read)
+        return answer(c.id, call_result(failed(observe.failure("no_process", "cannot start a process", "try again")), c.modern))
+    }
+    c.pid = child
+    c.fd = pipe.read
+    m.running.push(move c)
+    true
+}
+
+/// Answers a call whose child has closed its pipe.
+fn Mcp.finish(mut m: Mcp, i: u64) -> bool needs { Posix, std.os.Libc } {
+    let Option.Some(c) = m.running.try_remove(i) else { return true }
+    close_raw(c.fd)
+    let ended: Option<Ended> = reap(c.pid, true)
+    if c.out.len() == 0u64 {
+        let how: str = match ended {
+            Option.Some(e) => if e.code < 0i32 { "signal ${e.signal}" } else { "exit status ${e.code}" },
+            Option.None => "no status",
+        }
+        return answer(c.id, call_result(failed(observe.failure("crashed", "the call's process ended with $how", "run it on the command line to see why")), c.modern))
+    }
+    let reply: Reply = Reply { text: std.text.from_utf8_lossy(c.out.view_of()[1u64..c.out.len()]), ok: c.out[0u64] == 49u8 }
+    answer(c.id, call_result(reply, c.modern))
+}
+
+/// Scan only newly arrived bytes. Discard the remainder of one oversized
+/// message and resume at the next newline, even within the same read.
+fn Mcp.lines(mut m: Mcp, chunk: [u8]) -> bool needs { std.sys.Process, Posix, std.os.Libc } {
+    for i in 0..chunk.len() {
+        if chunk[i] == 10u8 {
+            if m.discarding {
+                m.discarding = false
+                if !refuse(std.json.Value.Null, -32600i64, "a message including its newline may take at most $REQUEST_LIMIT bytes", "") { return false }
+            } else {
+                let line: Vec<u8> = std.mem.replace(mut m.inbox, Vec.new())
+                if !m.message(line.view_of()) { return false }
+            }
+        } else if !m.discarding {
+            if m.inbox.len() + 1u64 >= REQUEST_LIMIT {
+                m.inbox = Vec.new()
+                m.discarding = true
+            } else {
+                m.inbox.push(chunk[i])
+            }
+        }
+    }
+    true
+}
+
+/// Answers a call that outlasts stdin by `LAST_CALLS_S`.
+fn give_up(c: ToolCall) -> bool needs { std.os.Libc } {
+    answer(c.id, call_result(failed(observe.failure("stopped", "stdin ended $LAST_CALLS_S s ago and the call was not done", "keep stdin open until the answer; a session goes on with its run")), c.modern))
+}
+
+/// Serves until stdin has ended and the calls are answered, or until nobody reads stdout.
+fn mcp(mut ar: nds.Arena, mut spare: nds.Arena) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, Posix, std.os.Libc } {
+    let m: Mcp = Mcp {}
+    // whether the client reads its answers
+    let open: bool = true
+    // when the calls have to be done: known once stdin has ended
+    let until: Option<u64> = Option.None
+    while open && (until is .None || m.waiting.len() + m.running.len() != 0u64) {
+        while m.waiting.len() != 0u64 && m.running.len() < MAX_CALLS {
+            if !m.start(mut ar, mut spare) { open = false; break }
+        }
+        if !open { break }
+        let left: i32 = if until is .Some(at) { std.os.remaining_ms(at, std.perf.now_ns()) } else { -1i32 }
+        if left == 0i32 { break }
+        let batch: std.os.PollBatch = std.os.poll_batch(if until is .None { 0i32 } else { -1i32 }, std.os.POLLIN)
+        // without events it reports only that the reader is gone
+        batch.items[1u64] = std.os.PollFd { fd: 1i32, events: 0i16, revents: 0i16 }
+        for i in 0..m.running.len() {
+            batch.items[2u64 + i] = std.os.PollFd { fd: m.running[i].fd, events: std.os.POLLIN, revents: 0i16 }
+        }
+        let count: u64 = 2u64 + m.running.len()
+        if poll_once(mut batch, count, left) <= 0i32 { continue }
+        if batch.items[1u64].revents != 0i16 {
+            open = false
+            break
+        }
+        // from the last, so that taking one out leaves the places of those before
+        let i: u64 = m.running.len()
+        while i > 0u64 {
+            i -= 1u64
+            if batch.items[2u64 + i].revents == 0i16 { continue }
+            if !read_some(m.running[i].fd, mut m.running[i].out) && !m.finish(i) { open = false }
+        }
+        if batch.items[0u64].revents != 0i16 {
+            let chunk: Vec<u8> = []
+            if !read_some(0i32, mut chunk) {
+                until = Option.Some(std.perf.now_ns() + LAST_CALLS_S * 1_000_000_000u64)
+                // the last message may lack its newline
+                chunk.push(10u8)
+            }
+            if !m.lines(chunk.view_of()) { open = false }
+        }
+    }
+    for i in 0..m.running.len() {
+        kill_child(m.running[i].pid)
+        let _: Option<Ended> = reap(m.running[i].pid, true)
+    }
+    for i in 0..m.running.len() { open = open && give_up(m.running[i]) }
+    for i in 0..m.waiting.len() { open = open && give_up(m.waiting[i]) }
+    0u8
+}

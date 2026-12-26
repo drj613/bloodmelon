@@ -4,6 +4,18 @@
 /// of the reference running on from it, and the BIOS images it used (bios9.bin, bios7.bin).
 namespace nds;
 
+/// Which frames are drawn.
+@derive(Copy)
+pub enum Draw {
+    All,
+    /// None, on a console with a picture block.
+    Skip,
+    /// None: the console has no picture block.
+    Never,
+    /// Some, chosen one by one from this state.
+    Random(u64),
+}
+
 pub struct Options {
     state: str,
     stream: str,
@@ -18,13 +30,15 @@ pub struct Options {
     rederive: u64 = 0,
     pause: u64 = 0,
     final_state: str = "",
+    draw: Draw = .All,
+    picture: str = "",
 }
 
 /// Whether `command` has the option `name`. `replay` has them all, and names an unknown one
 /// itself.
 fn takes(command: str, name: str) -> bool {
     if name == "--rom" || name == "--save" { return true }
-    if name == "--hooks" || name == "--rederive" { return command != "follow" }
+    if name == "--hooks" || name == "--rederive" || name == "--draw" { return command != "follow" }
     command == "replay"
 }
 
@@ -38,6 +52,8 @@ pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
     }
     let bios: u64 = if follows { 3u64 } else { 4u64 }
     let o: Options = Options { state: args[1u64].clone(), stream: args[2u64].clone(), frames: frames, bios: args[bios].clone() }
+    // a bench measures the console; drawing is asked for
+    if args[0u64].clone() == "bench" { o.draw = .Never }
     let i: u64 = bios + 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -47,10 +63,21 @@ pub fn parse_options(args: [str]) -> Option<Options> needs { std.sys.Stdio } {
         }
         if a == "--no-trace" { o.trace = false }
         else if a == "--print-hits" { o.print_hits = true }
-        else if (a == "--rom" || a == "--save" || a == "--hooks" || a == "--churn" || a == "--rederive" || a == "--pause" || a == "--final-state")
+        else if (a == "--rom" || a == "--save" || a == "--hooks" || a == "--churn" || a == "--rederive" || a == "--pause" || a == "--final-state" || a == "--draw" || a == "--picture")
             && i + 1u64 < args.len() {
             i += 1u64
-            if a == "--final-state" {
+            if a == "--draw" {
+                let which: str = args[i].clone()
+                o.draw = if which == "all" { .All }
+                    else if which == "skip" { .Skip }
+                    else if which == "none" { .Never }
+                    else {
+                        let Option.Some(seed) = number(which) else { return Option.None }
+                        .Random(seed)
+                    }
+            } else if a == "--picture" {
+                o.picture = args[i].clone()
+            } else if a == "--final-state" {
                 o.final_state = args[i].clone()
             } else if a == "--hooks" {
                 o.hooks = args[i].clone()
@@ -165,41 +192,51 @@ pub fn start_as_recorder(mut sys: Sys, mut ar: Arena) {
 
 /// The rest of `Machine::Setup` for a console that starts from its cartridge: reset, direct
 /// boot, and the clock again.
-fn boot(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<BootError> {
+pub fn boot(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<BootError> {
     console_reset(mut c9, mut c7, mut sys, mut ar)
     if direct_boot(mut c9, mut c7, mut sys, mut ar) is .Some(e) { return Option.Some(e) }
     rtc_set_date_time(mut sys, 2000i32, 1i32, 1i32, 0i32, 0i32, 0i32)
     Option.None
 }
 
-/// Fills the console from the files and opens the stream. Nothing, with a message printed,
-/// when a file is not what it should be.
-/// `rom` and `save` are the files of `--rom` and `--save`.
-fn setup(o: Options, rom: [u8], save: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<Feed> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return Option.None }
-    if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return Option.None }
+/// Fills the console from the files. False, with a message printed, when one is not what it
+/// should be. `rom` and `save` are the files of `--rom` and `--save`.
+fn start_console(o: Options, rom: [u8], save: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !(read_bios("${o.bios}/bios9.bin", mut ar.b[BIOS9..BIOS9 + BIOS9_LEN])?) { return false }
+    if !(read_bios("${o.bios}/bios7.bin", mut ar.b[BIOS7..BIOS7 + BIOS7_LEN])?) { return false }
     start_as_recorder(mut sys, mut ar)
+    // before the boot or the state, so the block holds what the console shows from then on
+    match o.draw {
+        .Never => {},
+        _ => draw_pictures(mut sys),
+    }
     // the cartridge goes in before the boot or the state, as in a new console
     if o.rom != "" {
         if cart_insert(mut sys, mut ar, rom, save) is .Some(e) {
             std.sys.Stdio.eprintln("nds: ${o.rom}: ${cart_error_text(e)}")
-            return Option.None
+            return false
         }
     }
     if o.state == "boot" {
         if boot(mut c9, mut c7, mut sys, mut ar) is .Some(e) {
             std.sys.Stdio.eprintln("nds: ${o.rom}: ${boot_error_text(e)}")
-            return Option.None
+            return false
         }
     } else {
-        let Option.Some(state) = read_state(o.state.clone())? else { return Option.None }
+        let Option.Some(state) = read_state(o.state.clone())? else { return false }
         if load_state(state, mut c9, mut c7, mut sys, mut ar) is .Some(e) {
             std.sys.Stdio.eprintln("nds: ${o.state}: ${load_error_text(e)}")
-            return Option.None
+            return false
         }
     }
     sys.host.rederive_every = o.rederive
-    if o.hooks != "" && !(load_hooks(o.hooks.clone(), mut sys)?) { return Option.None }
+    if o.hooks != "" && !(load_hooks(o.hooks.clone(), mut sys)?) { return false }
+    true
+}
+
+/// `start_console`, then the stream. Nothing, with a message printed, when a file is wrong.
+fn setup(o: Options, rom: [u8], save: [u8], mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) -> Option<Feed> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !(start_console(o, rom, save, mut c9, mut c7, mut sys, mut ar)?) { return Option.None }
     open_stream(o.stream.clone(), mut sys)?
 }
 
@@ -271,6 +308,46 @@ fn actions_of(o: Options) -> StopActions {
     actions
 }
 
+/// The wish for the next frame.
+fn set_draw(mut sys: Sys, mut draw: Draw) {
+    sys.host.draw = match draw {
+        .All => true,
+        .Skip => false,
+        .Never => false,
+        .Random(state) => {
+            let next: u64 = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+            draw = .Random(next)
+            (next >> 63u32) != 0u64
+        },
+    }
+}
+
+/// What the stream's picture records were held against, on stderr.
+fn report_lines(c: LineCounts) needs { std.sys.Stdio } {
+    let text: str = "nds: lines checked/passed over"
+    for (n, name) in [(0u64, "A"), (1u64, "B")] {
+        text = "$text; engine $name composed ${c.composed[n]}, screen ${c.shown[n]}/${c.shown_passed[n]}, sprites ${c.sprites[n]}"
+    }
+    std.sys.Stdio.eprintln(text)
+}
+
+/// Writes the finished picture, 4 bytes a pixel, to `path`. False with a message if the
+/// console has none to give.
+fn write_picture(sys: Sys, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let screens: [u32; 98304] = [0u32; 98304]
+    if finished_picture(sys, mut screens) is .Some(e) {
+        std.sys.Stdio.eprintln("nds: ${picture_error_text(e)}")
+        return false
+    }
+    let bytes: Vec<u8> = Vec.new()
+    for i in 0u64..98304u64 {
+        let v: u32 = screens[i]
+        for k in 0u32..4u32 { bytes.push(((v >> (8u32 * k)) & 0xFFu32).to_u8()) }
+    }
+    std.sys.Fs.write(path.clone(), bytes)?
+    true
+}
+
 /// Runs the frames and prints a line for each, with the columns of `refcore run --hash`.
 pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let c9: Cpu = Cpu {}
@@ -287,7 +364,9 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
     out.push_str(HEADER)
     let done: u64 = 0u64
     let status: u8 = 0u8
+    let draw: Draw = o.draw
     while done < o.frames && stream_has(sys) {
+        set_draw(mut sys, mut draw)
         let frame: u64 = feed.first_frame + done
         trace_reset(mut sys.host.trace[0u64])
         trace_reset(mut sys.host.trace[1u64])
@@ -306,6 +385,7 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
         done += 1u64
     }
     std.sys.Stdio.write_out(out.view_of())?
+    report_lines(sys.host.stream.lines)
     if o.pause != 0u64 { std.sys.Stdio.eprintln("nds: resumed after ${actions.paused} random stops") }
     if status == 0u8 && done < o.frames {
         std.sys.Stdio.eprintln("nds: ${o.stream} holds $done frames, ${o.frames} asked for")
@@ -314,6 +394,7 @@ pub fn replay(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio
     if status == 0u8 && o.final_state != "" {
         std.sys.Fs.write(o.final_state.clone(), save_state(mut c9, mut c7, mut sys, mut ar))?
     }
+    if status == 0u8 && o.picture != "" && !(write_picture(sys, o.picture.clone())?) { status = 5u8 }
     status
 }
 
@@ -328,6 +409,7 @@ pub fn follow_stream(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sy
     let sys: Sys = Sys.new()
     let Option.Some(feed) = setup(o, rom.view_of(), save.view_of(), mut c9, mut c7, mut sys, mut ar)? else { return 1u8 }
     let ok: bool = follow_all(mut feed, mut sys, mut ar)?
+    report_lines(sys.host.stream.lines)
     if !ok { return 4u8 }
     std.sys.Stdio.write_out("records=${sys.host.stream.taken}\n")?
     0u8
@@ -352,7 +434,9 @@ pub fn bench(o: Options, mut ar: Arena) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     let c0: u64 = counter(cycles)
     let b0: u64 = counter(misses)
     let done: u64 = 0u64
+    let draw: Draw = o.draw
     while done < o.frames && stream_has(sys) {
+        set_draw(mut sys, mut draw)
         if !(run_frame(mut actions, mut feed, mut c9, mut c7, mut sys, mut ar, feed.first_frame + done)?) { return 4u8 }
         done += 1u64
     }

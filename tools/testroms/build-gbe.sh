@@ -15,22 +15,12 @@ mkdir -p "$2"
 out=$(realpath -- "$2")
 work=$(mktemp -d)
 trap 'find "$work" -depth -delete' EXIT
+source "$(dirname "${BASH_SOURCE[0]}")/cartridge.sh"
 
 # assemble TARGET CPU SOURCE OBJECT: run from the source's directory for its relative includes
 assemble() {
     (cd "$(dirname "$3")" && clang --target="$1-none-eabi" -mcpu="$2" -c -x assembler "$(basename "$3")" -o "$4")
 }
-
-# 32-bit little-endian words
-words() {
-    local v
-    for v; do
-        printf "\\x$(printf %02x $((v & 255)))\\x$(printf %02x $((v >> 8 & 255)))"
-        printf "\\x$(printf %02x $((v >> 16 & 255)))\\x$(printf %02x $((v >> 24 & 255)))"
-    done
-}
-
-zeros() { head -c "$1" /dev/zero; }
 
 # Stand-in for the part of devkitARM's ARM9 startup code the tests rely on. A direct boot
 # leaves DTCM, and the stacks in it, at 0x03000000, on top of the shared WRAM that
@@ -87,21 +77,6 @@ for name in Math Memory DMA IRQ THUMB; do
         truncate -s %512 "$d/arm$cpu.bin"
     done
 
-    entry9=$(od -An -tu4 -j24 -N4 "$d/arm9.elf" | tr -d ' ')
-    entry7=$(od -An -tu4 -j24 -N4 "$d/arm7.elf" | tr -d ' ')
-    size9=$(stat -c %s "$d/arm9.bin")
-    size7=$(stat -c %s "$d/arm7.bin")
-    # A 0x200-byte cartridge header, then the two binaries. Only the fields a direct boot
-    # reads are filled: title, game code, and offset/entry/address/size for each CPU.
-    {
-        printf 'GBETEST\0\0\0\0\0####'
-        zeros 16
-        words 0x200 "$entry9" 0x02000000 "$size9"
-        words $((0x200 + size9)) "$entry7" 0x02380000 "$size7"
-        zeros 64
-        words $((0x200 + size9 + size7)) 0x200
-        zeros 376
-        cat "$d/arm9.bin" "$d/arm7.bin"
-    } >"$out/gbe-$lower.nds"
+    cartridge GBETEST "$d" 0x02000000 0x02380000 >"$out/gbe-$lower.nds"
     echo "built gbe-$lower.nds"
 done

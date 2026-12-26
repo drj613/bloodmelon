@@ -170,12 +170,17 @@ also made when the renderer that reads the view is in the core, and for a 2D
 engine's view (0 to 7) when the 2D engines' registers are. Every other record
 must match.
 
-A core states for each frame whether it draws it (`draws` in
-`core/nds/stream.blood`), before it runs the frame. In a frame that is drawn,
-every record of a part in the core must match, so a line that is not drawn
-fails at the next record. In a frame that is not drawn, `ScanlineFinalPass`,
-`DrawSprites`, `DrawScanline` and `OutputLine` are passed over. The reader never
-takes a missing call to mean that a frame is not drawn.
+A core states for each frame whether it draws it, before it runs the frame.
+`core/nds` takes `Host.draw` when the frame starts, or at the wake-up when a load
+brought a frame that sleep mode had cut, and draws nothing without a picture
+block. In a frame that is drawn, every record of a part in the core must match,
+so a line that is not drawn fails at the next record. In a frame that is not
+drawn, `ScanlineFinalPass`, `DrawSprites`, `DrawScanline` and `OutputLine` are
+passed over. The reader never takes a missing call to mean that a frame is not
+drawn.
+
+A core takes from the record the hashes of an `OutputLine` row that a frame that
+was not drawn left in the framebuffer.
 
 `DrawSprites` of an engine that is off and `OutputLine` of a line that is not drawn hash what
 the buffers still hold from before.

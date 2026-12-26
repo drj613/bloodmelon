@@ -174,24 +174,26 @@ fn error_of(stopped: Stopped) -> u32 {
     }
 }
 
-/// With the stream off, a pass that captures a line stops the run and names the part that
-/// would compose it.
+/// A pass that captures a line of a 3D picture that is gone stops the run with the reason.
 /// The error is part of the guest's state: whoever restores that state gets it again.
-fn unwritten_part_stops(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
+fn lost_picture_stops(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     let sys: Sys = Sys.new()
     sys.guest.conductor.phase = PHASE_PASS
     sys.guest.conductor.pass_mask = 1u32 << EVENT_LCD
     sys.guest.events.list[EVENT_LCD.to_u64()].func = LCD_START_HBLANK
     sys.guest.lcd.capture_enable = true
+    sys.guest.lcd.capture_cnt = 0x0100_0000u32           // the 3D layer
     vram_cnt_write(mut sys, 0u32, 0x80u32)               // to bank A, on the LCDC bus
+    sys.guest.gx.pictures = 1u64
+    sys.guest.gx.inputs = .PoweredOff
     // ends a run that goes on
     sys.host.pause_in = 100u64
-    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_LINES2D
+    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_PICTURE_POWERED_OFF
     assert sys.guest.conductor.phase == PHASE_PASS
     let restored: Sys = Sys.new()
     restored.guest = sys.guest
     restored.host.pause_in = 100u64
-    assert error_of(run(mut c9, mut c7, mut restored, mut ar)) == ERROR_UNWRITTEN + TAG_LINES2D
+    assert error_of(run(mut c9, mut c7, mut restored, mut ar)) == ERROR_PICTURE_POWERED_OFF
     assert restored.host.pause_in == 100u64         // and nothing ran
 }
 
@@ -216,10 +218,16 @@ fn errors_stop_at_once(mut c9: Cpu, mut c7: Cpu, mut ar: Arena) {
     pass.guest.conductor.pass_mask = 1u32 << EVENT_DIV
     assert error_of(run(mut c9, mut c7, mut pass, mut ar)) == ERROR_STREAM
     assert pass.guest.conductor.phase == PHASE_PASS
-    let sys: Sys = Sys.new()
-    unwritten(mut sys, TAG_KEYS)
+    // the first is kept, whichever kind it is
+    let sys: Sys = expecting([])
+    stop_run(mut sys, ERROR_GBA_MODE)
     stop_run(mut sys, ERROR_BAD_VECTOR)
-    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_UNWRITTEN + TAG_KEYS
+    stream_fail(mut sys, STREAM_ENDED)
+    assert error_of(run(mut c9, mut c7, mut sys, mut ar)) == ERROR_GBA_MODE
+    let parted: Sys = expecting([])
+    stream_fail(mut parted, STREAM_ENDED)
+    stop_run(mut parted, ERROR_GBA_MODE)
+    assert error_of(run(mut c9, mut c7, mut parted, mut ar)) == ERROR_STREAM
 }
 
 /// An error in the step that ends the frame is not reported as a frame.
@@ -246,8 +254,8 @@ fn nothing_there_reads_0(mut ar: Arena) {
     assert sys.guest.conductor.error == 0u32
 }
 
-/// Registers the core holds where `address_tag` names an unwritten part or none: RCNT, the
-/// ARM7's WRAMSTAT, the DMA fill values and NO$GBA's debug registers.
+/// Registers that stand alone: RCNT, the ARM7's WRAMSTAT, the DMA fill values and NO$GBA's
+/// debug registers.
 fn core_registers_answer(mut ar: Arena) {
     let sys: Sys = Sys.new()
     io_write(mut sys, mut ar, ARM7, 16u32, 0x0400_0134u32, 0x8123u32)
@@ -284,11 +292,27 @@ fn units_answer(mut ar: Arena) {
 /// names: RCNT is in no part's.
 fn record_of_a_call_to_rcnt_lands(mut ar: Arena) {
     let records: [Expect; 1] = [
-        Expect { kind: K_WRITE, from: TAG_LINES2D, to: TAG_OTHER, depth: 1u32, a: 0x0400_0134u32, b: 16u32, c: ARM7, d: 0x8100u32 },
+        Expect { kind: K_WRITE, from: TAG_HOST, to: TAG_OTHER, depth: 1u32, a: 0x0400_0134u32, b: 16u32, c: ARM7, d: 0x8100u32 },
     ]
     let sys: Sys = expecting(records)
     assert follow_one(mut sys, mut ar)
     assert made_all(sys, 1u64) && sys.guest.io7.rcnt == 0x8100u32
+}
+
+/// 0x04000060 is the rasteriser's to the stream and no register of the ARM7: its access
+/// is noted as one to an unknown register, with a stream or without.
+fn arm7_has_no_register_at_dispcnt_3d(mut ar: Arena) {
+    let records: [Expect; 1] = [
+        Expect { kind: K_READ, from: TAG_SCHED, to: TAG_RASTER, a: 0x0400_0060u32, b: 16u32, c: ARM7 },
+    ]
+    let sys: Sys = expecting(records)
+    sys.host.unknown.on = true
+    assert follow_one(mut sys, mut ar)
+    assert made_all(sys, 1u64) && sys.host.unknown.accesses.len() == 1u64
+    let bare: Sys = Sys.new()
+    bare.host.unknown.on = true
+    assert io_read(mut bare, mut ar, ARM7, 16u32, 0x0400_0060u32) == 0u32
+    assert bare.host.unknown.accesses.len() == 1u64
 }
 
 /// A touch of the stream holds EXTKEYIN's pen bit at 0 until the release.
@@ -305,18 +329,6 @@ fn touch_moves_the_pen_bit(mut ar: Arena) {
         let _: u32 = io_read(mut sys, mut ar, ARM7, 16u32, 0x0400_0136u32)
     }
     assert made_all(sys, 4u64)
-}
-
-/// Picture records in front of a captured line's pixels are not the pixels.
-fn capture_takes_its_own_record() {
-    let records: [Expect; 3] = [
-        Expect { kind: K_PICTURES, from: TAG_HOST, to: TAG_HOST },
-        Expect { kind: K_DRAW_SCANLINE, from: TAG_SCHED, to: TAG_LINES2D, d: 0x1111_1111u32 },
-        Expect { kind: K_CAPTURE, from: TAG_SCHED, to: TAG_VRAM, a: 8u32, b: 2u32, c: 0x2222_2222u32, d: 0x3333_3333u32 },
-    ]
-    let sys: Sys = expecting(records)
-    assert record_capture(mut sys, 8u32, 2u32) == (0x2222_2222u32, 0x3333_3333u32)
-    assert made_all(sys, 3u64)
 }
 
 /// In a stream without picture records the core's own have nothing to match, at its end too.
@@ -340,6 +352,34 @@ fn own_picture_records(mut ar: Arena) {
 }
 
 fn record_view(mut sys: Sys) { note(mut sys, K_VRAM_FLAT, TAG_VIEWS, VIEW_TEXTURE, 0u32, 0u32, 1u32) }
+
+/// A failed request for the 3D layer must not consume a picture record by
+/// comparing the reference with a row of zeros. The first failure is the useful one.
+fn missing_layer_stops_the_row(mut ar: Arena) {
+    let sys: Sys = expecting([
+        Expect { kind: K_PICTURES, from: TAG_HOST, to: TAG_HOST },
+        Expect { kind: K_DRAW_SCANLINE, from: TAG_SCHED, to: TAG_LINES2D, d: 1u32 },
+    ])
+    draw_pictures(mut sys)
+    sys.guest.gx.pictures = 1u64
+    sys.guest.gx.inputs = .PoweredOff
+    compose_line_20(mut sys, mut ar)
+    assert sys.guest.conductor.error == ERROR_PICTURE_POWERED_OFF
+    assert made_all(sys, 0u64)
+    assert error_of(attend(sys)) == ERROR_PICTURE_POWERED_OFF
+
+    // Following a whole scheduler pass must stop at the same event as stepping it.
+    let pass: Sys = Sys.new()
+    owing(mut pass, mut ar)
+    gx_enable(mut pass, 1u32, 0u32)
+    capturing(mut pass, mut ar, CAPTURE_3D)
+    pass.guest.lcd.vcount = 20u32
+    schedule_event(mut pass, EVENT_LCD, false, 1u32, LCD_START_HBLANK, 20u32)
+    schedule_event(mut pass, EVENT_SQRT, false, 1u32, 0u32, 0u32)
+    run_system(mut pass, mut ar, 1u64)
+    assert pass.guest.conductor.error == ERROR_PICTURE_POWERED_OFF
+    assert (pass.guest.events.mask & (1u32 << EVENT_SQRT)) != 0u32
+}
 
 /// The host's keys reach KEYINPUT.
 fn keys_record_sets_the_keys(mut ar: Arena) {
@@ -462,7 +502,7 @@ fn wrong_value_names_the_read(mut ar: Arena) {
 /// The same for a device that reads other RAM than the stream's.
 fn other_ram_names_the_read(mut ar: Arena) {
     let records: [Expect; 1] = [
-        Expect { kind: K_READ, from: TAG_LINES2D, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, d: 0x1234_5678u32 },
+        Expect { kind: K_READ, from: TAG_HOST, to: TAG_RAM, depth: 1u32, a: 0x0230_0000u32, b: 32u32, d: 0x1234_5678u32 },
     ]
     let sys: Sys = expecting(records)
     assert follow_one(mut sys, mut ar)
@@ -481,12 +521,84 @@ fn fire_outside_a_pass(mut ar: Arena) {
 /// `DMA::Start` drops the burst table and keeps the count, which a savestate holds.
 fn dma_start_keeps_the_burst_count(mut ar: Arena) {
     let sys: Sys = Sys.new()
+    sys.host.log_events = true
+    sys.guest.events.now = 420u64
     sys.guest.dma.channel[3u64].mram_burst_count = 5u32
     sys.guest.dma.channel[3u64].mram_burst_table[0u64] = 9u8
     io_write(mut sys, mut ar, ARM9, 32u32, 0x0400_00DCu32, 0x8000_0001u32)
+    // The write precedes the start it causes, even on the same clock tick.
+    assert sys.host.event_log.len() == 2u64
+    let write: TraceEvent = sys.host.event_log[0u64]
+    let start: TraceEvent = sys.host.event_log[1u64]
+    assert write.kind == TRACE_IO_WRITE && write.values[1u64] == 0x0400_00DCu32
+    assert start.kind == TRACE_DMA_START && start.values[0u64] == 3u32
+    assert write.time == 420u64 && start.time == write.time
     assert sys.guest.dma.channel[3u64].running == 2u32
     assert sys.guest.dma.channel[3u64].mram_burst_count == 5u32
     assert sys.guest.dma.channel[3u64].mram_burst_table[0u64] == 0u8
+}
+
+/// The reference logs each entry to an I/O handler, including the IPC handler's
+/// second call. The ARM7 Wi-Fi bus routes around these handlers.
+fn io_trace_follows_register_dispatch(mut ar: Arena) {
+    let sys: Sys = Sys.new()
+    sys.host.log_events = true
+    io_write(mut sys, mut ar, ARM7, 16u32, 0x0480_80AEu32, 0u32)
+    assert sys.host.event_log.len() == 0u64
+    io_write(mut sys, mut ar, ARM9, 16u32, 0x0480_80AFu32, 0x1234_5678u32)
+    assert sys.host.event_log.len() == 1u64
+    check_io_entry(sys.host.event_log[0u64], ARM9, 16u32, 0x0480_80AEu32, 0x5678u32)
+    for num in [ARM9, ARM7] {
+        sys.host.event_log.clear()
+        io_write(mut sys, mut ar, num, 8u32, 0x0400_0188u32, 0xABCDu32)
+        io_write(mut sys, mut ar, num, 16u32, 0x0400_0189u32, 0xABCD_9876u32)
+        io_write(mut sys, mut ar, num, 32u32, 0x0400_0183u32, 0xFF00_0100u32)
+        io_write(mut sys, mut ar, num, 32u32, 0x0400_0184u32, 0xAA00_0000u32)
+        assert sys.host.event_log.len() == 8u64
+        check_io_entry(sys.host.event_log[0u64], num, 8u32, 0x0400_0188u32, 0xCDu32)
+        check_io_entry(sys.host.event_log[1u64], num, 32u32, 0x0400_0188u32, 0xCDCD_CDCDu32)
+        check_io_entry(sys.host.event_log[2u64], num, 16u32, 0x0400_0188u32, 0x9876u32)
+        check_io_entry(sys.host.event_log[3u64], num, 32u32, 0x0400_0188u32, 0x9876_9876u32)
+        check_io_entry(sys.host.event_log[4u64], num, 32u32, 0x0400_0180u32, 0xFF00_0100u32)
+        check_io_entry(sys.host.event_log[5u64], num, 16u32, 0x0400_0180u32, 0x0100u32)
+        check_io_entry(sys.host.event_log[6u64], num, 32u32, 0x0400_0184u32, 0xAA00_0000u32)
+        check_io_entry(sys.host.event_log[7u64], num, 16u32, 0x0400_0184u32, 0u32)
+    }
+}
+
+fn check_io_entry(e: TraceEvent, num: u32, width: u32, addr: u32, val: u32) {
+    assert e.kind == TRACE_IO_WRITE
+    assert e.values[0u64] == ((num << 8u32) | width) && e.values[1u64] == addr
+    assert e.values[2u64] == val && e.values[3u64] == 0u32
+}
+
+/// The byte stream used to bisect an instruction must hash to the exact value
+/// used by the frame comparison, including when the trace begins mid-run.
+fn trace_has_one_wire_format() {
+    let sys: Sys = Sys.new()
+    let c: Cpu = Cpu {}
+    for num in [ARM9, ARM7] {
+        let i: u64 = num.to_u64()
+        trace_reset(mut sys.host.trace[i])
+        sys.host.trace[i].index = 95u64
+        c.ts = 991u64
+        c.r[15u64] = 0x0200_0008u32
+        c.r[4u64] = 0xFF00_FF00u32
+        c.cpsr = 0x6000_001Fu32
+        sys.host.binary_trace = false
+        record(num, c, mut sys, 0x0200_0000u32, 0xE1A0_0000u32, false)
+        record(num, c, mut sys, 0x0200_0004u32, 0x46C0u32, true)
+        let digest: u64 = trace_hash(sys.host.trace[i])
+        sys.host.trace[i].index = 95u64
+        sys.host.binary_trace = true
+        sys.host.trace_bytes.clear()
+        record(num, c, mut sys, 0x0200_0000u32, 0xE1A0_0000u32, false)
+        record(num, c, mut sys, 0x0200_0004u32, 0x46C0u32, true)
+        assert sys.host.trace[i].index == 97u64
+        assert sys.host.trace_bytes.len() == 192u64
+        assert xxh64(sys.host.trace_bytes.view_of()) == digest
+        assert trace_hash(sys.host.trace[i]) == digest
+    }
 }
 
 @c_fn("core_conductor_test")
@@ -502,10 +614,11 @@ fn conductor_test(mut ar: Arena) -> u32 {
     core_registers_answer(mut ar)
     units_answer(mut ar)
     record_of_a_call_to_rcnt_lands(mut ar)
+    arm7_has_no_register_at_dispcnt_3d(mut ar)
     touch_moves_the_pen_bit(mut ar)
     keys_record_sets_the_keys(mut ar)
     own_picture_records(mut ar)
-    capture_takes_its_own_record()
+    missing_layer_stops_the_row(mut ar)
     frames_count_lag(mut c9, mut c7, mut ar)
     unaligned_read_is_vram(mut ar)
     timers_have_no_bytes(mut ar)
@@ -518,12 +631,14 @@ fn conductor_test(mut ar: Arena) -> u32 {
     sleep_stops_at_until(mut c9, mut c7, mut ar)
     full_fifo_stops_the_arm9(mut ar)
     pause_counts_turn_ends(mut c9, mut c7, mut ar)
-    unwritten_part_stops(mut c9, mut c7, mut ar)
+    lost_picture_stops(mut c9, mut c7, mut ar)
     errors_stop_at_once(mut c9, mut c7, mut ar)
     error_beats_the_frame(mut c9, mut c7, mut ar)
     wrong_value_names_the_read(mut ar)
     other_ram_names_the_read(mut ar)
     dma_start_keeps_the_burst_count(mut ar)
+    io_trace_follows_register_dispatch(mut ar)
+    trace_has_one_wire_format()
     fire_outside_a_pass(mut ar)
     1u32
 }

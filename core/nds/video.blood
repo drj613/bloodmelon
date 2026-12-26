@@ -17,8 +17,16 @@ pub struct Video {
     master_brightness_a: u16 = 0,
     master_brightness_b: u16 = 0,
     engine: [render2d.Engine; 2] = [render2d.Engine { num: 0 }, render2d.Engine { num: 1 }],
-    /// The sprite line each engine drew ahead. Not in a savestate.
+    /// The sprite line each engine drew ahead, and what it still lacks. Not in a savestate.
     sprites: [render2d.SpriteLine; 2] = [render2d.SpriteLine {}; 2],
+    owed: [SpriteDebt; 2] = [SpriteDebt {}; 2],
+    /// `Host.draw` as it was when the frame that runs began, or at the wake-up of one that a
+    /// load brought. Not in a savestate.
+    drawing: bool = false,
+    /// `drawing` has been set since the reset or the load. Not in a savestate.
+    wish_taken: bool = false,
+    /// The framebuffer frames are drawn into, 0 or 1. Not in a savestate.
+    back: u32 = 0,
 }
 
 /// What `SetPowerCnt` does to the video state.
@@ -96,29 +104,28 @@ fn sample_fifo(mut v: Video, offset: u32, count: u32) {
     }
 }
 
-/// What composing a line does to state: each engine looks at its background views and
-/// its extended palettes, and its windows' columns move. Nothing is drawn.
-fn skip_composing(mut sys: Sys, mut ar: Arena) {
-    for n in 0u64..2u64 {
-        if !sys.guest.video.engine[n].enabled || sys.guest.video.engine[n].forced_blank != 0u8 { continue }
-        if n == 0u64 {
-            look_at(mut sys, mut ar, VIEW_ABG)
-            look_at(mut sys, mut ar, VIEW_ABG_EXT_PAL)
-            look_at(mut sys, mut ar, VIEW_AOBJ_EXT_PAL)
-        } else {
-            look_at(mut sys, mut ar, VIEW_BBG)
-            look_at(mut sys, mut ar, VIEW_BBG_EXT_PAL)
-            look_at(mut sys, mut ar, VIEW_BOBJ_EXT_PAL)
-        }
-        render2d.window_columns(mut sys.guest.video.engine[n])
+/// The views engine `n` looks at before it composes a line: its backgrounds and its
+/// extended palettes.
+fn look_to_compose(mut sys: Sys, mut ar: Arena, n: u64) {
+    if n == 0u64 {
+        look_at(mut sys, mut ar, VIEW_ABG)
+        look_at(mut sys, mut ar, VIEW_ABG_EXT_PAL)
+        look_at(mut sys, mut ar, VIEW_AOBJ_EXT_PAL)
+    } else {
+        look_at(mut sys, mut ar, VIEW_BBG)
+        look_at(mut sys, mut ar, VIEW_BBG_EXT_PAL)
+        look_at(mut sys, mut ar, VIEW_BOBJ_EXT_PAL)
     }
 }
 
-/// What drawing the sprites ahead of a line does to state: each engine looks at its
-/// sprite view, whether DISPCNT shows sprites or not.
-fn skip_sprites(mut sys: Sys, mut ar: Arena) {
-    if sys.guest.video.engine[0u64].enabled { look_at(mut sys, mut ar, VIEW_AOBJ) }
-    if sys.guest.video.engine[1u64].enabled { look_at(mut sys, mut ar, VIEW_BOBJ) }
+/// What composing the line of row `row` does to state: engine `n` looks at its views and
+/// its windows' columns move. Nothing is drawn.
+fn skip_composing(mut sys: Sys, mut ar: Arena, n: u64, row: u32) {
+    if !sys.guest.video.engine[n].enabled || sys.guest.video.engine[n].forced_blank != 0u8 { return }
+    look_to_compose(mut sys, mut ar, n)
+    render2d.window_columns(mut sys.guest.video.engine[n])
+    // no sprite draw follows the last row to replace the line composing changed
+    if row == 191u32 { owe_mosaic(mut sys, ar, n) }
 }
 
 /// Brings one of the 2D engines' views up to date, as its reader does before a line.

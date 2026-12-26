@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The start of the console, its input script, and one frame.
+namespace judged;
+
+const STATE_LIMIT: u64 = 0x1000_0000
+
+/// A console as tools/refcore starts one, then the savestate, or a direct boot without one.
+/// Returns the firmware image the console was given.
+fn load(o: Options, rom: [u8], save: [u8], mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) -> Vec<u8> needs { std.sys.Fs } fails { Fail, std.sys.IoError } {
+    read_bios("${o.bios}/bios9.bin", mut ar.b[nds.BIOS9..nds.BIOS9 + nds.BIOS9_LEN])?
+    read_bios("${o.bios}/bios7.bin", mut ar.b[nds.BIOS7..nds.BIOS7 + nds.BIOS7_LEN])?
+    nds.firmware_generate(mut sys, mut ar)
+    nds.firmware_apply(sys, mut ar, nds.UserSettings { language: 1u8, colour: 0u8, birth_month: 1u8, birth_day: 1u8 })
+    // the reset writes the image's touch calibration anew, so this is the last moment to take it
+    let image: Vec<u8> = std.slice.to_vec(firmware(sys, ar))
+    nds.chips_reset(mut sys, mut ar)
+    nds.rtc_set_date_time(mut sys, 2000i32, 1i32, 1i32, 0i32, 0i32, 0i32)
+    // before the start, so the framebuffers hold what the console shows from then on
+    nds.draw_pictures(mut sys)
+    if nds.cart_insert(mut sys, mut ar, rom, save) is .Some(e) { fail refused("${o.rom}: ${nds.cart_error_text(e)}") }
+    if o.state == "" {
+        nds.console_reset(mut c9, mut c7, mut sys, mut ar)
+        if nds.direct_boot(mut c9, mut c7, mut sys, mut ar) is .Some(e) { fail refused("${o.rom}: ${nds.boot_error_text(e)}") }
+        nds.rtc_set_date_time(mut sys, 2000i32, 1i32, 1i32, 0i32, 0i32, 0i32)
+        return image
+    }
+    let raw: Vec<u8> = std.sys.Fs.read(o.state.clone())?
+    let state: Vec<u8> = if raw.len() >= 2u64 && raw[0u64] == 0x1Fu8 && raw[1u64] == 0x8Bu8 { gunzip(o.state, raw.view_of())? } else { raw }
+    if nds.load_state(move state, mut c9, mut c7, mut sys, mut ar) is .Some(e) { fail refused("${o.state}: ${nds.load_error_text(e)}") }
+    image
+}
+
+fn refused(message: str) -> Fail { Fail { status: FAILED, message: message.clone() } }
+
+fn gunzip(path: str, raw: [u8]) -> Vec<u8> fails { Fail } {
+    try { std.compress.gzip.decompress(raw, STATE_LIMIT)? } catch {
+        e => fail refused("cannot decompress $path: $e"),
+    }
+}
+
+fn read_bios(path: str, mut into: [u8]) needs { std.sys.Fs } fails { Fail, std.sys.IoError } {
+    let image: Vec<u8> = std.sys.Fs.read(path.clone())?
+    if image.len() != into.len() { fail refused("$path is ${image.len()} bytes, not ${into.len()}") }
+    let _: u64 = std.slice.copy_bytes(mut into, image.view_of())
+}
+
+/// What the host holds from frame `frame` on: a line of the input script.
+@derive(Copy)
+struct Entry {
+    frame: u64 = 0,
+    keys: u32 = 0xFFF,          // 0 for a pressed key; X and Y in bits 10 and 11
+    touch: bool = false,
+    x: u16 = 0,
+    y: u16 = 0,
+}
+
+/// The input script and how far it has been played.
+struct Player {
+    script: Vec<Entry>,
+    next: u64 = 0,
+    held: Entry = Entry {},
+    frame: u64 = 0,
+}
+
+/// Lines of `frame keymask [touch x y]`; `#` starts a comment.
+fn read_script(path: str) -> Vec<Entry> needs { std.sys.Fs } fails { Fail, std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path.clone())?
+    parse_script(path, std.text.from_utf8_lossy(raw.view_of()))?
+}
+
+fn parse_script(path: str, text: str) -> Vec<Entry> fails { Fail } {
+    let out: Vec<Entry> = Vec.new()
+    let line: u64 = 0u64
+    let last: u64 = 0u64
+    for l in text.split("\n") {
+        line += 1u64
+        let words: Vec<str> = std.text.split_whitespace(l.split("#")[0u64])
+        if words.len() == 0u64 { continue }
+        let Option.Some(e) = parse_entry(words.view_of(), last) else {
+            fail refused("$path:$line: expected `frame keymask [touch x y]`, frames ascending")
+        }
+        last = e.frame
+        out.push(e)
+    }
+    out
+}
+
+fn parse_entry(words: [str], last: u64) -> Option<Entry> {
+    if words.len() != 2u64 && !(words.len() == 5u64 && words[2u64] == "touch") { return Option.None }
+    let Option.Some(frame) = number(words[0u64], 0x7FFF_FFFF_FFFF_FFFFu64) else { return Option.None }
+    let Option.Some(keys) = number(words[1u64], 0xFFFu64) else { return Option.None }
+    if frame < last { return Option.None }
+    let e: Entry = Entry { frame: frame, keys: keys.to_u32() }
+    if words.len() == 5u64 {
+        let Option.Some(x) = number(words[3u64], 255u64) else { return Option.None }
+        let Option.Some(y) = number(words[4u64], 191u64) else { return Option.None }
+        e.touch = true
+        e.x = x.to_u16()
+        e.y = y.to_u16()
+    }
+    Option.Some(e)
+}
+
+/// A number up to `max` as C writes them: 0x for hexadecimal, a leading 0 for octal.
+fn number(word: str, max: u64) -> Option<u64> {
+    let text: str = if std.text.starts_with(word, "+") { word[1u64..word.len()].clone() } else { word.clone() }
+    let digits: str = text.clone()
+    let radix: u8 = 10u8
+    if std.text.starts_with(text, "0x") || std.text.starts_with(text, "0X") {
+        digits = text[2u64..text.len()].clone()
+        radix = 16u8
+    } else if text.len() > 1u64 && std.text.starts_with(text, "0") {
+        radix = 8u8
+    }
+    if digits == "" || std.text.starts_with(digits, "+") || std.text.starts_with(digits, "-") { return Option.None }
+    let v: u64 = try { std.num.parse_u64_radix(digits, radix)? } catch {
+        _ => return Option.None,
+    }
+    if v <= max { Option.Some(v) } else { Option.None }
+}
+
+/// Hands the console the keys and then the pen, as the reference does before each frame.
+fn Player.begin_frame(mut p: Player, mut sys: nds.Sys, mut ar: nds.Arena) {
+    while p.next < p.script.len() && p.script[p.next].frame <= p.frame {
+        p.held = p.script[p.next]
+        p.next += 1u64
+    }
+    p.frame += 1u64
+    nds.set_key_mask(mut sys, mut ar, p.held.keys)
+    if p.held.touch { nds.touch_screen(mut sys, p.held.x, p.held.y) } else { nds.release_screen(mut sys) }
+}
+
+/// Runs the frame that has begun, with no stop on the way.
+fn run_frame(p: Player, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) fails { Fail } {
+    match nds.run(mut c9, mut c7, mut sys, mut ar) {
+        nds.Stopped.Frame { lines: _ } => {},
+        nds.Stopped.Error { why } => fail stopped(p, why),
+        _ => fail refused("frame ${p.frame - 1u64}: the core stopped inside a frame that sets no stop"),
+    }
+}
+
+/// Collect each mix where the sound chip emits it, before resampling.
+/// A rescheduled event during sleep emits nothing.
+fn run_frame_mixing(p: Player, mut mixed: std.bytes.Bytes, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) fails { Fail } {
+    sys.host.mix_log.clear()
+    sys.host.log_mixes = true
+    run_frame(p, mut c9, mut c7, mut sys, mut ar)?
+    sys.host.log_mixes = false
+    for sample in sys.host.mix_log {
+        mixed.push_u16_le(sample.left.to_u16())
+        mixed.push_u16_le(sample.right.to_u16())
+    }
+}
+
+fn stopped(p: Player, why: u32) -> Fail {
+    let what: str = if nds.picture_stop_text(why) is .Some(text) {
+        text
+    } else {
+        "error $why, one of ERROR_* in core/nds/conductor.blood"
+    }
+    refused("frame ${p.frame - 1u64}: $what")
+}
+
+/// The resampled sound the console has made since the last call, 16 bits, left then right.
+fn take_sound(mut sys: nds.Sys) -> Vec<u8> {
+    let samples: [i16; 4096] = [0i16; 4096]
+    let frames: u64 = nds.sound_read_output(mut sys.host.audio, mut samples)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(frames * 4u64)
+    for i in 0u64..frames * 2u64 { out.push_u16_le(samples[i].to_u16()) }
+    out.into_vec()
+}
+
+const SCREEN_BYTES: u64 = 0x3_0000
+
+/// The finished picture, the top screen and then the bottom one, 4 bytes a pixel: B, G, R, A.
+fn take_picture(sys: nds.Sys) -> Vec<u8> fails { Fail } {
+    let screens: [u32; 98304] = [0u32; 98304]
+    if nds.finished_picture(sys, mut screens) is .Some(e) { fail refused(nds.picture_error_text(e)) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64 * SCREEN_BYTES)
+    for i in 0u64..98304u64 { out.push_u32_le(screens[i]) }
+    out.into_vec()
+}
+
+/// Mirror the reference harness's SaveStateToBuffer at save time. A v14
+/// command entry stores a word, a command byte and three bytes the hardware
+/// never sees. The normal loader and the agent's save preserve those bytes.
+fn reference_state(mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) -> Vec<u8> {
+    clear_padding(mut sys.guest.gx.fifo.entries)
+    clear_padding(mut sys.guest.gx.pipe.entries)
+    clear_padding(mut sys.guest.gx.stall_queue.entries)
+    nds.save_state(mut c9, mut c7, mut sys, mut ar)
+}
+
+fn clear_padding(mut entries: [u64]) {
+    for i in 0u64..entries.len() { entries[i] &= 0xFF_FFFF_FFFFu64 }
+}

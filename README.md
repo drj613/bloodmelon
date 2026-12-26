@@ -3,14 +3,16 @@
 A port of the [melonDS](https://github.com/melonDS-emu/melonDS) Nintendo DS emulator core to
 [Blood](https://github.com/anomalyco/blood).
 
-It runs a game without pictures. The CPUs, the main loop, the I/O registers, video memory, the
-sound unit, the cartridge slots, the SPI bus with its firmware and touch screen, the clock chip,
-the Wi-Fi unit and the 3D geometry engine are connected and match melonDS on recorded input. Both
-renderers are written and match it too, but are not connected yet. A console starts from a melonDS
-savestate or straight from a ROM. The `bloodmelon` program runs a savestate and answers in JSON
-with the values, lists, breakpoint hits and writes it was asked for. Only a game that uses display
-capture still needs a recording of the same run from the reference. Runs can be recorded in a
-compact capture format and searched. Next is connecting the renderers.
+[bloodmelon](core/README.md#bloodmelon) runs a DS game from a melonDS savestate.
+A request can press buttons, advance a set number of frames, stop on a condition and
+return observations from both CPUs. The command line and the MCP server use the
+same requests. A session waits between requests. Save a point to revisit it or
+branch into another session.
+
+The console renders both screens, mixes sound and captures display lines into
+video memory. A run can write a [recording](core/recorder/README.md) for later
+[queries](core/capture/README.md). See the [known limits](core/README.md#known-limits)
+and the [comparison with melonDS](core/README.md#judged). There is no window yet.
 
 | Path | What it is |
 |---|---|

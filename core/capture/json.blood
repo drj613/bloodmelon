@@ -7,12 +7,20 @@ pub struct Json {
     buf: std.bytes.Bytes,
     /// False keeps everything in the buffer, for a caller that wants the text.
     stdout: bool,
+    /// Zero allows an unbounded answer, as for the streaming program.
+    limit: u64 = 0,
+    overflow: bool = false,
     /// True if the next item follows another one.
     comma: bool,
 }
 
 pub fn Json.memory() -> Json {
     Json { buf: std.bytes.Bytes.new(), stdout: false, comma: false }
+}
+
+/// Holds a complete reply for a client that cannot accept partial JSON.
+pub fn Json.bounded(limit: u64) -> Json {
+    Json { buf: std.bytes.Bytes.new(), stdout: false, comma: false, limit }
 }
 
 pub fn Json.stdout() -> Json {
@@ -25,7 +33,19 @@ pub fn Json.text(j: Json) -> str {
 
 pub fn Json.clear(mut j: Json) {
     j.buf.clear()
+    j.overflow = false
     j.comma = false
+}
+
+/// A large watch, row or metadata field can exceed the reply budget by itself.
+/// Stop collecting bytes and let the next drain or finish report the failure.
+fn Json.fits(mut j: Json, n: u64) -> bool {
+    if j.limit == 0u64 { return true }
+    if j.overflow || j.buf.len() > j.limit || n > j.limit - j.buf.len() {
+        j.overflow = true
+        return false
+    }
+    true
 }
 
 fn Json.item(mut j: Json) {
@@ -34,49 +54,58 @@ fn Json.item(mut j: Json) {
 }
 
 pub fn Json.begin_object(mut j: Json) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_byte(123u8)
     j.comma = false
 }
 
 pub fn Json.end_object(mut j: Json) {
+    if !j.fits(1u64) { return }
     j.buf.push_byte(125u8)
     j.comma = true
 }
 
 pub fn Json.begin_array(mut j: Json) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_byte(91u8)
     j.comma = false
 }
 
 pub fn Json.end_array(mut j: Json) {
+    if !j.fits(1u64) { return }
     j.buf.push_byte(93u8)
     j.comma = true
 }
 
 pub fn Json.key(mut j: Json, name: str) {
     j.string(name)
+    if !j.fits(1u64) { return }
     j.buf.push_byte(58u8)
     j.comma = false
 }
 
 pub fn Json.uint(mut j: Json, v: u64) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_u64(v)
 }
 
 pub fn Json.int(mut j: Json, v: i64) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_i64(v)
 }
 
 pub fn Json.boolean(mut j: Json, v: bool) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_str(if v { "true" } else { "false" })
 }
 
 pub fn Json.null(mut j: Json) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_str("null")
 }
@@ -92,16 +121,21 @@ fn Json.push_hex(mut j: Json, b: u8) {
 
 /// A string of two hex digits a byte.
 pub fn Json.hex(mut j: Json, data: [u8]) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_byte(34u8)
+    if !j.fits(2u64 * data.len() + 1u64) { return }
     for i in 0..data.len() { j.push_hex(data[i]) }
     j.buf.push_byte(34u8)
 }
 
 pub fn Json.string(mut j: Json, s: str) {
+    if !j.fits(1u64) { return }
     j.item()
     j.buf.push_byte(34u8)
+    if !j.fits(s.len() + 1u64) { return }
     for i in 0..s.len() {
+        if !j.fits(1u64) { return }
         let c: u8 = s.byte(i)
         if c == 34u8 || c == 92u8 {
             j.buf.push_byte(92u8)
@@ -118,7 +152,10 @@ pub fn Json.string(mut j: Json, s: str) {
 
 /// The value `other` holds, as the next item.
 pub fn Json.append(mut j: Json, other: Json) {
+    if !j.fits(1u64) { return }
     j.item()
+    if other.overflow { j.overflow = true }
+    if !j.fits(other.buf.len()) { return }
     j.buf.push_bytes(other.buf.view_of())
 }
 
@@ -146,13 +183,21 @@ fn Json.write_buffer(mut j: Json) needs { std.sys.Stdio } fails { Error } {
     j.buf.clear()
 }
 
+fn Json.check_size(j: Json) fails { Error } {
+    if j.overflow || (j.limit != 0u64 && j.buf.len() > j.limit) {
+        fail invalid("the answer exceeds ${j.limit} bytes, request fewer rows with --limit or a shorter range")
+    }
+}
+
 /// Writes out what has collected, once there is enough of it. Call between rows.
 pub fn Json.drain(mut j: Json) needs { std.sys.Stdio } fails { Error } {
+    j.check_size()?
     if j.stdout && j.buf.len() >= DRAIN_AT { j.write_buffer()? }
 }
 
 /// Ends the answer with a line end and writes out the rest.
 pub fn Json.finish(mut j: Json) needs { std.sys.Stdio } fails { Error } {
+    j.check_size()?
     if j.stdout {
         j.buf.push_byte(10u8)
         j.write_buffer()?

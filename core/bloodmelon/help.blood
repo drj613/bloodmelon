@@ -1,64 +1,64 @@
-/// `help`: every operation, the request fields and the expression language. The examples are
-/// whole command lines; they name `state.mln`, `game.nds` and a directory `bios` in the
-/// current directory.
+/// `help`: the operations and their arguments from the table (operations.blood), how
+/// sessions behave, what a recorded run writes, and the expression language.
 namespace bloodmelon;
 
-fn operation(mut w: std.json.Writer, name: str, usage: str, about: str, example: str) {
-    w.key(name)
-    w.begin_object()
-    w.field_str("usage", usage)
-    w.field_str("about", about)
-    w.field_str("example", example)
-    w.end_object()
-}
-
-fn operations(mut w: std.json.Writer) {
+fn help_operations(mut w: std.json.Writer) {
+    let all: Vec<Param> = parameters()
+    let ops: Vec<Operation> = operations()
     w.key("operations")
     w.begin_object()
-    operation(mut w, "run", "bloodmelon run [--stream FILE] REQUEST",
-        "Loads a savestate, runs frames and answers what was asked. REQUEST is JSON, @FILE, or - for stdin. Frame 0 is the first frame after the load; a value of frame f is memory as it is after that frame. --stream names a recording of the same savestate by tools/refcore. A game that uses display capture needs it, for the captured pixels.",
-        "bloodmelon run '{\"state\":\"state.mln\",\"rom\":\"game.nds\",\"bios\":\"bios\",\"frames\":30,\"trace\":{\"first\":\"0x02000000@u32\"},\"walks\":{\"table\":{\"array\":\"0x02000000\",\"stride\":16,\"count\":4,\"fields\":{\"x\":\"0@u32\"}}},\"breaks\":[{\"name\":\"irq\",\"pc\":\"0xFFFF0018\",\"capture\":{\"back\":\"lr\",\"top\":\"[sp]\"}}],\"watches\":[{\"name\":\"start\",\"addr\":\"0x02000000\",\"len\":4}],\"keep\":\"a.json\"}'")
-    operation(mut w, "query", "bloodmelon query REQUEST",
-        "Picks rows from a run kept with \"keep\", without running. source is rows (a row each frame: clock, lag and the traces), hits:NAME, writes:NAME or walk:NAME (a row each entry each frame). fields are column names; walk[2].x reads an entry from rows, and walk.end, walk.count and walk.why say how the walk went; name&0xFF masks and name>>8 shifts. where is a list of [column, ==|!=|<|>|<=|>=|&|!&, value]; a value that starts with 0x is a number and other quoted text is text. frames is [first, last]. changes keeps rows that differ from the one before in more than frame and clocks; streaks lists runs of consecutive frames; group_by counts rows by value. limit (default 40) and offset page the rows. dropped says that the run counted rows it did not store, so the table is short.",
-        "bloodmelon query '{\"run\":\"a.json\",\"fields\":[\"first\",\"table[1].x\"],\"changes\":true}'")
-    operation(mut w, "compare", "bloodmelon compare REQUEST",
-        "Finds, for each column two kept runs share, how many rows differ and the first one. source and fields are as in query. rows pairs the runs by frame, the other tables by row number, with the frame as a column. Without fields it compares every shared column except the clock of rows; a walk is compared with source walk:NAME. identical is null when nothing differs but a run dropped rows or has a column the other lacks.",
-        "bloodmelon compare '{\"a\":\"a.json\",\"b\":\"b.json\",\"fields\":[\"first\"]}'")
-    operation(mut w, "help", "bloodmelon help", "This text.", "bloodmelon help")
-    w.end_object()
-    w.field_str("second_run", "The compare example needs b.json: the run example with a poke and \"keep\":\"b.json\".")
-}
-
-fn run_fields(mut w: std.json.Writer) {
-    w.key("run_fields")
+    for i in 0..ops.len() {
+        w.key(ops[i].name)
+        w.begin_object()
+        w.field_str("about", ops[i].about)
+        w.key("arguments")
+        w.begin_array()
+        for k in 0..ops[i].params.len() { w.str(ops[i].params[k]) }
+        w.end_array()
+        w.field_str("example", ops[i].example)
+        w.end_object()
+    }
+    w.key("mcp")
     w.begin_object()
-    w.field_str("state", "Required. A savestate, gzipped or not.")
-    w.field_str("bios", "Required. A directory with bios9.bin and bios7.bin. The firmware is the one melonDS generates.")
-    w.field_str("rom", "The cartridge's ROM, when the savestate has one.")
-    w.field_str("save", "Its save memory at insertion; the savestate replaces it and nothing writes the file.")
-    w.field_str("frames", "Frames to run, default 60, at most 100000.")
-    w.field_str("from", "First frame to observe. The frames before run as usual.")
-    w.field_str("inputs", "[{\"at\":10,\"for\":2,\"keys\":[\"B\"],\"touch\":[128,96]}]. Keys: A B SELECT START RIGHT LEFT UP DOWN R L X Y. for is 1 by default.")
-    w.field_str("pokes", "[{\"at\":1,\"addr\":\"0x02000000@u16\",\"op\":\"set\",\"value\":1,\"hold\":false}]. op is set, or, andnot. The write is made before frame at, and before every later one with hold. The address takes a number type; a signed one takes a negative value.")
-    w.field_str("expect", "[[\"0x02000000@u32\",\"!=\",0]]. Each must hold when the state loads, or no frame runs.")
-    w.field_str("until", "[value, comparison, value]: the run stops after the first frame on which it holds. null_in_until counts the frames on which a side had no value.")
-    w.field_str("at_load", "{\"name\": expression}: read once, before the first frame.")
-    w.field_str("trace", "{\"name\": expression}: read after every frame; the answer lists the frames where it changed.")
-    w.field_str("walks", "{\"name\": {\"list\": address, \"next\": 0, \"max\": 64, \"fields\": {..}}} follows the word at node+next until it is 0. {\"array\": address, \"stride\": 16, \"count\": 4, \"fields\": {..}} reads elements. A field is offset@type, or an expression using node.")
-    w.field_str("breaks", "[{\"name\":\"x\",\"pc\":\"0x02000000\",\"cpu\":9,\"capture\":{\"name\": expression},\"when\":[..],\"expect_opcode\":\"0xE5D30001\"}]. A hit is recorded before the instruction runs, with r0 to r15 and cpsr. ran is false when its condition fails. reached counts every arrival; skipped_by_when those where when was false, and null_in_when those where a side of it had no value.")
-    w.field_str("watches", "[{\"name\":\"x\",\"addr\":\"0x02000000\",\"len\":4,\"cpu\":9}]. Every store, DMA write and sound capture write into the bytes, with the writing instruction's address. The address is worked out when the state loads. Video memory is watched by address, not by bank. A write is listed even where the hardware drops it, such as a byte store of the ARM9 to video memory. Writes by the display capture and Wi-Fi units are not seen.")
-    w.field_str("max_hits", "Most hits and writes stored for each break and watch, default 20000. The rest are counted.")
-    w.field_str("keep", "A file for the whole result, for query and compare: a new one, or an earlier kept run to replace.")
+    w.field_str("about", "Serves these operations as tools of the Model Context Protocol over stdin and stdout. A call takes the same arguments and answers the same text. Once stdin has ended, the calls have $LAST_CALLS_S s to be done.")
+    w.field_str("example", "echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}' | bloodmelon mcp")
+    w.end_object()
+    w.end_object()
+    w.key("arguments")
+    w.begin_object()
+    for i in 0..all.len() { w.field_str(all[i].name, all[i].about) }
     w.end_object()
 }
 
-fn expressions(mut w: std.json.Writer) {
+fn help_sessions(mut w: std.json.Writer) {
+    w.key("sessions")
+    w.begin_object()
+    w.field_str("files", "A session is a process with a socket, a lock and a log, named after it, in $$BLOODMELON_DIR, else $$XDG_RUNTIME_DIR/bloodmelon, else /tmp/bloodmelon-UID, a directory of its owner only. A session finds no other's files: any number run at once.")
+    w.field_str("requests", "A session takes one request at a time, in the order they arrive; stop and sessions are answered during a run. A client that goes away does not end its run or its session.")
+    w.field_str("end", "close, idle seconds without a request, or SIGTERM, SIGINT or SIGHUP. A session that crashed leaves its files; the next call that names it, or sessions, removes them and says why it ended: open and branch in replaced.")
+    w.field_str("frames", "Frame numbers in a run's answer count from that run's first frame; session_frame says which frame of the session that was.")
+    w.field_str("replies", "A reply holds at most $REPLY_LIMIT bytes. Lists are cut to what fits and say how many entries are left out. When that is not enough the reply has \"cut\":true, its error, what it says of the session, and the start of the rest. A session keeps the whole result of its last cut run for query, in the file kept_in.")
+    w.end_object()
+}
+
+fn help_recording(mut w: std.json.Writer) {
+    w.key("recording")
+    w.begin_object()
+    w.field_str("about", "run with \"record\" writes each observed frame to the file and then drops its rows. In a batch, set record on each variant to save. For pictures in a session, open with pictures true. The answer has every count and the rows of the last frame. Its recorded says how many frames the file holds.")
+    w.field_str("frames", "A frame has the number of the console's frame counter after it, which is console_frame plus the frame of the run plus 1, its clocks, its input and the traces. Watch N in inspect is trace N, counted from 0, with the address read and each pointer on the way. pictures adds both screens, sound every sample of the mixer with its clock.")
+    w.field_str("tables", "hits has a row a hit: break (its place in breaks), i (its seq), ran, cpsr, r0 to r15 and each captured name. writes has a row a watched write: watch, i, writer (0 the ARM9, 1 the ARM7, 2 to 9 a DMA channel, 10 sound capture), pc, addr, size, value, old, arm9_clock, arm7_clock. walks has a row a walk a frame: walk, count, end (0 the end, 1 max, 2 a cycle, 3 broken), why, fault. walk:NAME has a row an entry: i, at and the fields. lag has a row a frame that read no key. state has the hash of each frame, with hashes.")
+    w.field_str("values", "4294967296 is a number that is not there or could not be read. A signed value is its bytes as an unsigned number. hex:N is bytes, none when one of them could not be read.")
+    w.field_str("end", "A run that fails still ends its file. inspect with info gives the error, and the frame in which the run stopped is the last one, up to there. complete is false when a write failed: the file then has the frames written before it.")
+    w.end_object()
+}
+
+fn help_expressions(mut w: std.json.Writer) {
     w.key("expressions")
     w.begin_object()
     w.field_str("form", "Terms joined by + and -, no spaces, then maybe @type. A term is a number (decimal or 0x), a name, or [expression], the word at that address.")
     w.field_str("cpu", "9 (default) or 7: whose memory it is. A walk, break or watch has \"cpu\" for all of it. In at_load, trace, pokes and conditions an expression can be {\"at\": expression, \"cpu\": 7}.")
     w.field_str("types", "u8 s8 u16 s16 u32 s32 read at the address; hex:N reads N bytes as hex text, with ?? for bytes that cannot be read.")
-    w.field_str("names", "In a break's capture and when: r0 to r15, sp, lr, and pc, the instruction's address. r15 reads as the CPU sees it, 8 past in ARM code and 4 past in Thumb. In a walk's field: node, the entry's address.")
+    w.field_str("names", "In a break's capture, when and write: r0 to r15, sp, lr, and pc, the instruction's address. r15 reads as the CPU sees it, 8 past in ARM code and 4 past in Thumb. In a walk's field: node, the entry's address.")
     w.field_str("null", "A pointer from a register or memory that is below 0x10000 gives null and the reason. Registers of the hardware are never read, since reading one can change it: watch them instead.")
     w.field_str("comparisons", "== != < > <= >= & (a bit of the right side is set) !& (none is). A null side makes a condition false. One side must read memory or a register.")
     w.end_object()
@@ -68,9 +68,11 @@ fn help() -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.field_bool("ok", true)
-    operations(mut w)
-    run_fields(mut w)
-    expressions(mut w)
+    w.field_str("use", "bloodmelon OPERATION [REQUEST]. REQUEST is a JSON object of the operation's arguments, @FILE, or - for stdin. A * marks a required argument; an argument listed as OPERATION.NAME is that operation's own. Every answer is JSON on stdout; a failure is {\"ok\":false,\"error\":{code,message,next}} and exit status 1.")
+    help_operations(mut w)
+    help_sessions(mut w)
+    help_recording(mut w)
+    help_expressions(mut w)
     w.end_object()
     w.finish()
 }

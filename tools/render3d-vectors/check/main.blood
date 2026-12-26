@@ -103,7 +103,7 @@ fn check_file(mut r: Report, file: Vec<u8>, frames: u32, skipping: bool)
         at = load_frame(file, at, mut c.scene, mut c.ram[0], mut c.textures[0])
 
         if skipping && (c.scene.flags & FRAME_SKIPPED) != 0 {
-            raster[0].skip(mut carry, c.scene.registers, c.ram[0], c.textures[0])
+            if carry.skip(c.ram[0]) { draw(c, mut raster[0], mut carry) }
             continue
         }
         // a frame that shows what skipping lost: the raster has to say so

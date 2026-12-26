@@ -98,7 +98,7 @@ pub fn pass_step(mut sys: Sys, mut ar: Arena) -> bool {
 
 pub fn run_system(mut sys: Sys, mut ar: Arena, time: u64) {
     begin_pass(mut sys, time)
-    while pass_step(mut sys, mut ar) {}
+    while !failed(sys) && pass_step(mut sys, mut ar) {}
 }
 
 fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
@@ -106,6 +106,7 @@ fn fire(mut sys: Sys, mut ar: Arena, id: u32) {
     let e: Event = sys.guest.events.list[id.to_u64()]
     let tag: u32 = EVENT_TAGS[id.to_u64()]
     if recording(sys) { record_fire(mut sys, tag, id, e.func, e.param) }
+    if sys.host.log_events { trace_event(mut sys, TRACE_SCHEDULER, id, e.func, e.param, 0u32) }
     if tag == TAG_LCD {
         lcd_event(mut sys, mut ar, id, e.func, e.param)
     } else if tag == TAG_SPU {

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `dumpstate`: what `run` hashes after a frame, as files.
+namespace judged;
+
+/// Banks A to I and their lengths, in the order they lie in the arena.
+const BANKS: [(str, u64); 9] = [
+    ("a", 0x2_0000), ("b", 0x2_0000), ("c", 0x2_0000), ("d", 0x2_0000), ("e", 0x1_0000),
+    ("f", 0x4000), ("g", 0x4000), ("h", 0x8000), ("i", 0x4000),
+]
+
+fn dumpstate(o: Options, move image: Vec<u8>, mut host: Player, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) needs { std.sys.Fs } fails { Fail, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(o.dir.clone())?
+    let start: str = unsaved_text(sys)
+    let mixed: std.bytes.Bytes = std.bytes.Bytes.new()
+    for frame in 0u64..o.at {
+        host.begin_frame(mut sys, mut ar)
+        if frame + 1u64 < o.at {
+            run_frame(host, mut c9, mut c7, mut sys, mut ar)?
+            let _: Vec<u8> = take_sound(mut sys)
+        } else {
+            run_frame_mixing(host, mut mixed, mut c9, mut c7, mut sys, mut ar)?
+        }
+    }
+    for (name, at, len) in MEMORIES {
+        if name == "vram" { continue }
+        std.sys.Fs.write("${o.dir}/$name.bin", std.slice.to_vec(ar.b[at..at + len]))?
+    }
+    let from: u64 = nds.VRAM
+    for (name, len) in BANKS {
+        std.sys.Fs.write("${o.dir}/vram_$name.bin", std.slice.to_vec(ar.b[from..from + len]))?
+        from += len
+    }
+    let picture: Vec<u8> = take_picture(sys)?
+    std.sys.Fs.write("${o.dir}/fb_top.bin", std.slice.to_vec(picture[0u64..SCREEN_BYTES]))?
+    std.sys.Fs.write("${o.dir}/fb_bottom.bin", std.slice.to_vec(picture[SCREEN_BYTES..2u64 * SCREEN_BYTES]))?
+    std.sys.Fs.write("${o.dir}/audio.bin", take_sound(mut sys))?
+    std.sys.Fs.write("${o.dir}/audioraw.bin", mixed.into_vec())?
+    let registers: str = "firmware_sha256 ${sha256_text(image.view_of())}\nstart $start\nframe ${o.at}\nsys_ts ${sys.guest.events.now}\narm9_ts ${sys.guest.lines[0u64].ts}\narm7_ts ${sys.guest.lines[1u64].ts}\nunsaved ${unsaved_text(sys)}\nfirmware_now_xxh64 ${hex(nds.xxh64(firmware(sys, ar)), 16u64, std.enc.Case.Lower)}\n${cpu_text("arm9", c9)}${cpu_text("arm7", c7)}"
+    std.sys.Fs.write("${o.dir}/firmware.bin", image)?
+    write_text("${o.dir}/regs.txt", registers)?
+    let io: str = ""
+    for v in io_values(mut sys, mut ar) { io.push("${v.name}\t${hex(v.value.to_u64(), 8u64, std.enc.Case.Upper)}\n") }
+    write_text("${o.dir}/io.tsv", io)?
+    // last: a savestate makes the next 3D picture be drawn anew
+    std.sys.Fs.write("${o.dir}/state.mln", reference_state(mut c9, mut c7, mut sys, mut ar))?
+}
+
+fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path.clone(), std.slice.to_vec(std.bytes.of_str(text)))?
+}
+
+fn cpu_text(name: str, c: nds.Cpu) -> str {
+    let out: str = ""
+    for i in 0u64..16u64 { out.push("$name R$i ${hex(c.r[i].to_u64(), 8u64, std.enc.Case.Upper)}\n") }
+    out.push("$name CPSR ${hex(c.cpsr.to_u64(), 8u64, std.enc.Case.Upper)}\n")
+    for (register, value) in banked(c) { out.push("$name $register ${hex(value.to_u64(), 8u64, std.enc.Case.Upper)}\n") }
+    out
+}

@@ -119,7 +119,7 @@ fn drive(q: Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut s
         begin_frame(q, frame, mut feed, mut sys, mut ar)?
         loop {
             let stop: nds.Stopped = cpus_alone(mut c9, mut c7, mut sys, mut ar)
-            if take_stop(q, frame, stop, mut feed, c9, c7, mut sys, ar, mut out)? { break }
+            if take_stop(q, frame, stop, mut feed, mut c9, mut c7, mut sys, mut ar, mut out)? { break }
         }
         if !end_frame(q, frame, sys, ar, mut out) { break }
     }
@@ -367,6 +367,100 @@ fn out_of_memory(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Std
     is_text(get(w, "next"), "\"the run stopped after frame 1 with 67108864 bytes kept: ask for fewer or smaller values, or go on with \\\"from\\\": 1\"")
 }
 
+/// Writes at a hit change what the instruction does, not what the hit recorded. The
+/// program counts in r0 and stores it at `COUNT_AT`.
+fn writes_at_a_hit(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    // the store of the 5 puts 100 there, and the count goes on from 100
+    let v: std.json.Value = json(ran(state, ",\"frames\":1,\"breaks\":[
+{\"name\":\"jump\",\"pc\":\"0x0200001C\",\"when\":[\"r0\",\"==\",5],\"write\":{\"reg\":\"r0\",\"value\":100}},
+{\"name\":\"seen\",\"pc\":\"0x0200001C\",\"capture\":{\"new\":\"r0\"}}],
+\"watches\":[{\"name\":\"count\",\"addr\":\"0x02000100\",\"len\":4}]", mut ar).answer)
+    is_text(get(v, "breaks.jump.hits"), "1")
+    is_text(get(v, "breaks.jump.written"), "1")
+    is_text(get(v, "breaks.jump.rows.0.r.0"), "\"0x00000005\"")
+    is_text(get(v, "breaks.seen.rows.4.new"), "5")
+    is_text(get(v, "breaks.seen.rows.5.new"), "101")
+    is_text(get(v, "watches.count.rows.4.value"), "100")
+
+    // memory, code and the order of a list: each write sees the ones before it
+    let w: std.json.Value = json(ran(state, ",\"frames\":2,\"breaks\":[{\"name\":\"b\",\"pc\":\"0x02000010\",\"when\":[\"r0\",\"==\",0],\"write\":[
+{\"reg\":\"r5\",\"value\":7},
+{\"addr\":\"r1+0x380@u32\",\"value\":\"r5+1\"},
+{\"addr\":\"0x02000484@u8\",\"value\":\"0x0F\"},
+{\"addr\":\"0x02000484@u8\",\"op\":\"or\",\"value\":\"0x02000404@u8\"},
+{\"addr\":\"0x02000484@u8\",\"op\":\"andnot\",\"value\":3},
+{\"addr\":\"0x02000486@s16\",\"value\":-2},
+{\"addr\":\"0x02000488@u16\",\"value\":\"0x02000404@u32\"},
+{\"addr\":\"0x0200048C@u32\",\"value\":\"[0x02000204]+0x20\"},
+{\"reg\":\"r5\",\"op\":\"or\",\"value\":\"0x100\"},
+{\"addr\":\"0x02000490@u32\",\"value\":\"r5\"},
+{\"addr\":\"0x02000494@u32\",\"value\":\"0x02000486@s16\"},
+{\"addr\":{\"at\":\"0x03800010@u32\",\"cpu\":7},\"value\":9},
+{\"addr\":\"0x02000498@u32\",\"value\":{\"at\":\"0x03800010@u32\",\"cpu\":7}},
+{\"addr\":\"0x02000018@u32\",\"value\":\"0xE2800002\"}]}],
+\"trace\":{\"a\":\"0x02000480@u32\",\"b\":\"0x02000484@u32\",\"c\":\"0x02000488@u32\",\"d\":\"0x0200048C@u32\",\"e\":\"0x02000490@u32\",\"f\":\"0x02000494@u32\",\"g\":\"0x02000498@u32\",\"count\":\"0x02000100@u32\"}", mut ar).answer)
+    is_text(get(w, "breaks.b.written"), "14")
+    is_text(get(w, "breaks.b.not_written"), "\"no such member\"")
+    is_text(get(w, "trace.a.changes.0.2"), "8")
+    // 0x0F, with 10 ored in, then bits 0 and 1 cleared; above it -2 as a halfword
+    is_text(get(w, "trace.b.changes.0.2"), "4294836236")
+    is_text(get(w, "trace.c.changes.0.2"), "10")
+    is_text(get(w, "trace.d.changes.0.2"), "33555488")
+    is_text(get(w, "trace.e.changes.0.2"), "263")
+    // a signed value read at the hit, and a word that only the ARM7 reaches
+    is_text(get(w, "trace.f.changes.0.2"), "4294967294")
+    is_text(get(w, "trace.g.changes.0.2"), "9")
+    // the patched add counts by two, once for each pass of the loop
+    assert number(w, "trace.count.changes.1.2") == 2u64 * number(w, "breaks.b.reached")
+}
+
+/// A write that cannot be made is counted with its reason and writes nothing.
+fn writes_that_fail(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let cases: [(str, str); 7] = [
+        ("{\"addr\":\"[0x02000300]+4@u16\",\"value\":1}", "[0x02000300]+4@u16: 0x00000004 is a null pointer"),
+        ("{\"addr\":\"0x02000480@u16\",\"value\":\"[0x02000300]@u8\"}", "[0x02000300]@u8: 0x00000000 is a null pointer"),
+        ("{\"addr\":\"0x04000130@u16\",\"value\":1}", "0x04000130@u16: 0x04000130 is an I/O register"),
+        ("{\"addr\":\"0xFFFF0000@u32\",\"op\":\"or\",\"value\":1}", "0xFFFF0000@u32: 0xFFFF0000 is BIOS ROM"),
+        ("{\"addr\":\"0x08000000@u16\",\"value\":1}", "0x08000000@u16: 0x08000000 is not mapped"),
+        ("{\"addr\":\"0x06000000@u16\",\"value\":1}", "0x06000000@u16: 0x06000000 is video memory that keeps no write"),
+        ("{\"addr\":\"0x02FFFFFE@u32\",\"value\":1,\"op\":\"andnot\"}", "0x02FFFFFE@u32: 0x03000000 is not mapped"),
+    ]
+    for i in 0u64..7u64 {
+        let (write, why) = cases[i]
+        let v: std.json.Value = json(ran(state, ",\"frames\":1,\"breaks\":[{\"name\":\"b\",\"pc\":\"0x0200001C\",\"write\":[{\"reg\":\"r6\",\"value\":1},$write]}]", mut ar).answer)
+        is_text(get(v, "stopped"), "\"frames\"")
+        assert number(v, "breaks.b.written") == number(v, "breaks.b.hits")
+        assert number(v, "breaks.b.not_written.times") == number(v, "breaks.b.hits")
+        is_text(get(v, "breaks.b.not_written.first"), "\"write[1] $why\"")
+    }
+}
+
+/// Writes are made in the frames before `from` too.
+fn writes_before_from(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let v: std.json.Value = json(ran(state, ",\"frames\":2,\"from\":1,\"trace\":{\"a\":\"0x02000480@u32\"},\"breaks\":[{\"name\":\"b\",\"pc\":\"0x0200001C\",\"when\":[\"r0\",\"==\",1],\"write\":{\"addr\":\"0x02000480@u32\",\"value\":9}}]", mut ar).answer)
+    is_text(get(v, "trace.a.changes.0.2"), "9")
+    is_text(get(v, "breaks.b.written"), "1")
+    assert number(v, "breaks.b.reached") > 0u64
+    is_text(get(v, "breaks.b.hits"), "0")
+}
+
+/// One count numbers the hits and the watch writes, stored or not: at each store the two
+/// hits come before the write of the instruction they stopped at.
+fn one_order(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let members: str = ",\"frames\":1,\"max_hits\":3,\"breaks\":[{\"name\":\"store\",\"pc\":\"0x0200001C\"},{\"name\":\"odd\",\"pc\":\"0x0200001C\",\"when\":[\"r0\",\"&\",1]}],\"watches\":[{\"name\":\"count\",\"addr\":\"0x02000100\",\"len\":4}]"
+    let v: std.json.Value = json(ran(state, members, mut ar).answer)
+    is_text(get(json(asked(v, ",\"source\":\"hits:store\",\"fields\":[\"seq\"]")), "rows"), "[[0,0],[0,3],[0,5]]")
+    is_text(get(json(asked(v, ",\"source\":\"hits:odd\",\"fields\":[\"seq\"]")), "rows"), "[[0,1],[0,6],[0,11]]")
+    is_text(get(json(asked(v, ",\"source\":\"writes:count\",\"fields\":[\"seq\"]")), "rows"), "[[0,2],[0,4],[0,7]]")
+    is_text(get(json(asked(v, ",\"source\":\"writes:count\",\"fields\":[\"seq\",\"addr\"],\"changes\":true")), "total"), "1")
+
+    // another set of breaks numbers the same hits differently: not compared unless asked for
+    let alone: std.json.Value = json(ran(state, ",\"frames\":1,\"breaks\":[{\"name\":\"store\",\"pc\":\"0x0200001C\"}]", mut ar).answer)
+    let with: std.json.Value = json(ran(state, ",\"frames\":1,\"breaks\":[{\"name\":\"first\",\"pc\":\"0x02000018\"},{\"name\":\"store\",\"pc\":\"0x0200001C\"}]", mut ar).answer)
+    is_text(get(json(compared(alone, with, ",\"source\":\"hits:store\"")), "identical"), "true")
+    is_text(get(json(compared(alone, with, ",\"source\":\"hits:store\",\"fields\":[\"seq\"]")), "fields.seq.first"), "{\"frame\":0,\"row\":0,\"a\":0,\"b\":1}")
+}
+
 /// Kept files that no run wrote are refused, not trusted.
 fn damaged_runs() needs { std.sys.Stdio } {
     let step: str = "{\"frame\":0,\"entries\":[]}"
@@ -399,7 +493,7 @@ fn refused_poke(state: [u8], mut ar: nds.Arena) -> bool {
     let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
     let none: Vec<u8> = []
     try { load(state, none.view_of(), mut c9, mut c7, mut sys, mut ar)? } catch { Fail { .. } => return false }
-    !poke(mut sys, mut ar, nds.ARM9, 0x0500_03FFu32, 2u32, 0x0101u32) && peek(sys, ar, nds.ARM9, 0x0500_03FFu32) == Option.Some(0u8)
+    poke(mut sys, mut ar, nds.ARM9, 0x0500_03FFu32, 2u32, PokeOp.Set, 0x0101u32) is .Some(_) && peek(sys, ar, nds.ARM9, 0x0500_03FFu32) == Option.Some(0u8)
 }
 
 /// A held poke returns after another has changed the bytes, `or` and `andnot` change bits of
@@ -425,6 +519,8 @@ fn unobserved(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio 
 }
 
 fn stops_and_refusals(state: [u8], mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } {
+    let picture: Fail = stopped_by(nds.Sys.new(), nds.ERROR_PICTURE_NO_LINE_215, 7u32)
+    assert picture.code == "picture_unavailable" && picture.next == "draw every frame"
     let v: std.json.Value = json(ran(state, ",\"frames\":9,\"until\":[\"0x02000100@u32\",\">\",0]", mut ar).answer)
     assert get(v, "stopped") == "\"until\"" && get(v, "frames") == "1"
     let late: std.json.Value = json(ran(state, ",\"frames\":3,\"from\":2,\"trace\":{\"n\":\"0x02000100@u32\"},\"breaks\":[{\"name\":\"b\",\"pc\":\"0x0200001C\"}]", mut ar).answer)
@@ -501,11 +597,11 @@ fn clocks_of_writers() {
 
 /// Each bad request and its whole answer: the message, then what to do.
 fn bad_requests() needs { std.sys.Stdio } {
-    let cases: [(str, str); 33] = [
+    let cases: [(str, str); 58] = [
         (",\"frames\":0,\"inputs\":[{\"at\":0,\"keys\":[\"A\"]}]",
             "inputs[0].at: frame 0 is past the run, which has no frames | ask for more frames"),
         (",\"frame\":3",
-            "frame: unknown field; the fields here are state, rom, save, bios, keep, frames, from, max_hits, inputs, pokes, expect, until, at_load, trace, walks, breaks or watches | did you mean frames?"),
+            "frame: unknown field; the fields here are state, rom, save, bios, stream, keep, record, hashes, media, frames, from, max_hits, inputs, pokes, expect, until, at_load, trace, walks, breaks or watches | did you mean frames?"),
         (",\"frames\":1,\"frames\":2",
             "frames: given twice | keep one of them"),
         (",\"frames\":\"ten\"",
@@ -533,11 +629,21 @@ fn bad_requests() needs { std.sys.Stdio } {
         (",\"inputs\":[{\"at\":99,\"keys\":[\"A\"]}]",
             "inputs[0].at: frame 99 is past the run, which has frames 0 to 59 | ask for more frames or an earlier one"),
         (",\"inputs\":[{\"at\":0}]",
-            "inputs[0]: it holds nothing | give keys or touch"),
+            "inputs[0]: it holds nothing | give keys, touch or each"),
         (",\"inputs\":[{\"at\":0,\"touch\":[1,192]}]",
             "inputs[0].touch[1]: 192 is not an integer from 0 to 191 | give an integer from 0 to 191"),
         (",\"inputs\":[{\"at\":0,\"for\":2,\"touch\":[1,2]},{\"at\":1,\"touch\":[3,4]}]",
             "inputs[1].touch: inputs[0] touches in the same frames | one pen touches one point at a time"),
+        (",\"inputs\":[{\"at\":0,\"keys\":[\"A\"],\"times\":2}]",
+            "inputs[0].times: times needs every, the frames from one round to the next | add every"),
+        (",\"inputs\":[{\"at\":0,\"for\":3,\"keys\":[\"A\"],\"every\":2,\"times\":2}]",
+            "inputs[0].every: 2 is not an integer from 3 to 100000 | give an integer from 3 to 100000"),
+        (",\"inputs\":[{\"at\":1,\"keys\":[\"A\"],\"every\":59,\"times\":2}]",
+            "inputs[0]: it lasts until frame 60, past the run, which has frames 0 to 59 | ask for 61 frames, or let it end on frame 59"),
+        (",\"inputs\":[{\"at\":0,\"each\":[[],{}]}]",
+            "inputs[0].each: no frame holds anything | give keys or touch in some frame"),
+        (",\"inputs\":[{\"at\":0,\"keys\":[\"A\"],\"each\":[[\"A\"]]}]",
+            "inputs[0].keys: each says what every frame holds | leave out keys, or leave out each"),
         (",\"pokes\":[{\"at\":0,\"addr\":\"0x02000000\",\"value\":1}]",
             "pokes[0].addr: 0x02000000 does not say how many bytes to write | add @u8, @u16, @u32 or a signed type"),
         (",\"pokes\":[{\"at\":0,\"addr\":\"0x02000000@u8\",\"value\":256}]",
@@ -568,8 +674,48 @@ fn bad_requests() needs { std.sys.Stdio } {
             "watches[0].addr: 0x02000000@u32 reads at the address; this wants the address itself | leave out the @type, or write [..] for the word there"),
         (",\"watches\":[{\"name\":\"w\",\"addr\":\"0x02000000\"}]",
             "watches[0].len: missing | add it"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"reg\":\"pc\",\"value\":1}}]",
+            "breaks[0].write.reg: writing pc is not offered | write r0 to r14, or memory"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":[{\"reg\":\"r0\",\"value\":1},{\"reg\":\"cpsr\",\"value\":1}]}]",
+            "breaks[0].write[1].reg: writing cpsr is not offered | write r0 to r14, or memory"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"reg\":\"r15\",\"value\":1}}]",
+            "breaks[0].write.reg: writing pc is not offered | write r0 to r14, or memory"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"reg\":\"r16\",\"value\":1}}]",
+            "breaks[0].write.reg: r16 is not a register | write r0 to r14, sp or lr"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"reg\":\"r0\",\"addr\":\"r1@u8\",\"value\":1}}]",
+            "breaks[0].write: a write goes to addr or reg, one of the two | give one"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"value\":1}}]",
+            "breaks[0].write: a write goes to addr or reg, one of the two | give one"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":[]}]",
+            "breaks[0].write: a list of 1 to 256 writes | give one, or leave write out"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"addr\":\"r1\",\"value\":1}}]",
+            "breaks[0].write.addr: r1 does not say how many bytes to write | add @u8, @u16, @u32 or a signed type"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"addr\":\"r1@hex:2\",\"value\":1}}]",
+            "breaks[0].write.addr: a write takes a number | use @u8, @u16 or @u32, one write each"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"addr\":\"r1@u8\",\"value\":256}}]",
+            "breaks[0].write.value: 256 is not an integer from 0 to 255 | give an integer from 0 to 255"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"reg\":\"r0\",\"value\":\"-1\",\"op\":\"or\"}}]",
+            "breaks[0].write.value: -1 is not an integer from 0 to 4294967295 | give an integer from 0 to 4294967295"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"write\":{\"reg\":\"r0\",\"value\":\"r1@hex:2\"}}]",
+            "breaks[0].write.value: r1@hex:2 is bytes; a write takes a number | use u8, u16 or u32"),
+        (",\"breaks\":[{\"name\":\"b\",\"pc\":0,\"capture\":{\"seq\":\"r1\"}}]",
+            "breaks[0].capture.seq: seq is a column every result has | rename it"),
+        (",\"record\":\"run.cap\"",
+            "record: expected an object, got a string | give an object"),
+        (",\"record\":{\"pictures\":true}",
+            "record.file: missing | add it"),
+        (",\"record\":{\"file\":\"\"}",
+            "record.file: an empty path | name a new file"),
+        (",\"record\":{\"file\":\"a\",\"video\":true}",
+            "record.video: unknown field; the fields here are file, pictures or sound | use file, pictures or sound"),
+        (",\"record\":{\"file\":\"a\"},\"frames\":0",
+            "frames: a run without frames has nothing to record | ask for a frame or more, or leave out record"),
+        (",\"record\":{\"file\":\"a\"},\"keep\":\"b\"",
+            "keep: a recorded run has its rows in the capture file | leave out keep, or leave out record"),
+        (",\"record\":{\"file\":\"a\"},\"max_hits\":5",
+            "max_hits: a recorded run stores every hit and write | leave out max_hits, or leave out record"),
     ]
-    for i in 0u64..33u64 {
+    for i in 0u64..58u64 {
         let (members, answer) = cases[i]
         try {
             let _: Request = parse_request(request(members))?
@@ -592,6 +738,10 @@ fn observe_test(mut ar: nds.Arena) -> u32 {
         damaged_runs()
         assert refused_poke(state.view_of(), mut ar)
         pokes_over_frames(state.view_of(), mut ar)
+        writes_at_a_hit(state.view_of(), mut ar)
+        writes_that_fail(state.view_of(), mut ar)
+        writes_before_from(state.view_of(), mut ar)
+        one_order(state.view_of(), mut ar)
         unobserved(state.view_of(), mut ar)
         stops_and_refusals(state.view_of(), mut ar)
         assert firmware_is_there(state.view_of(), mut ar)

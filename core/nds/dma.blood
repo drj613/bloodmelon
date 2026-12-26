@@ -169,6 +169,10 @@ fn start_dma(mut sys: Sys, n: u64) {
     let num: u32 = id & 3u32
     let cnt: u32 = sys.guest.dma.channel[n].cnt
 
+    if sys.host.log_events {
+        let d: DmaChannel = sys.guest.dma.channel[n]
+        trace_event(mut sys, TRACE_DMA_START, (cpu << 8u32) | num, d.src_addr, d.dst_addr, cnt)
+    }
     if !sys.guest.dma.channel[n].in_progress {
         // ARM9 counts are 21 bits, ARM7 channel 3 has 16 and the others 14; 0 is the most
         let mask: u32 = if cpu == ARM9 { 0x001F_FFFFu32 } else if num == 3u32 { 0xFFFFu32 } else { 0x3FFFu32 }

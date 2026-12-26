@@ -2,7 +2,8 @@
 
 A recorded run of ordinary software takes few of the ways into video memory. These DS
 programs read and write VRAM, palette and OAM with both CPUs and their DMA channels, run
-code from VRAM and let display capture write it.
+code from VRAM and let display capture write it. Capture has
+[programs of its own](../capture/README.md).
 
 ## Run
 

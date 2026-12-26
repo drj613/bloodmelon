@@ -72,34 +72,31 @@ fn save_wav(c: Capture, mut w: Wav, path: str) needs { std.sys.Fs } fails { Erro
     finish_file(move file, move written)?
 }
 
-/// Prints an answer that was held back until its file was written.
-fn emit(answer: Json) needs { std.sys.Stdio } fails { Error } {
-    let out: Json = Json.stdout()
-    out.append(answer)
-    out.finish()?
-}
-
 /// Runs a command that reads one capture.
-fn run_on(c: Capture, command: Command) needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
-    let out: Json = Json.stdout()
+fn run_on(c: Capture, command: Command, file: str, mut out: Json) needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
     match command {
         Command.Info { path: _ } => info_query(c, mut out)?,
+        Command.Options { path: _, from } => options_query(c, from, mut out)?,
         Command.Watch { path: _, query } => watch_query(c, query, mut out)?,
         Command.Rows { path: _, query } => row_query(c, query, mut out)?,
-        Command.Png { path: _, seq, out: file, crop } => {
+        Command.Sprites { path: _, query } => sprite_query(c, query, mut out)?,
+        Command.Audio { path: _, query } => audio_query(c, query, mut out)?,
+        Command.Png { path: _, seq, out: _, crop } => {
             let answer: Json = Json.memory()
             let png: Vec<u8> = png_query(c, seq, crop, mut answer)?
             save(file, png)?
-            emit(answer)?
+            out.append(answer)
+            out.finish()?
         }
         Command.Changed { path: _, a, b } => changed_query(c, a, b, mut out)?,
-        Command.Sheet { path: _, out: file, seqs, columns, crop } => {
+        Command.Sheet { path: _, out: _, seqs, columns, crop } => {
             let answer: Json = Json.memory()
             let png: Vec<u8> = sheet_query(c, seqs, columns, crop, mut answer)?
             save(file, png)?
-            emit(answer)?
+            out.append(answer)
+            out.finish()?
         }
-        Command.Wav { path: _, out: file, from, to } => {
+        Command.Wav { path: _, out: _, from, to } => {
             let w: Wav = wav_open(c, from, to)?
             save_wav(c, mut w, file)?
             put_wav_answer(c, w, mut out)?
@@ -112,9 +109,12 @@ fn run_on(c: Capture, command: Command) needs { std.sys.Stdio, std.sys.Fs } fail
 fn file_of(command: Command) -> str {
     match command {
         Command.Info { path } => path.clone(),
+        Command.Options { path, from: _ } => path.clone(),
         Command.Verify { path } => path.clone(),
         Command.Watch { path, query: _ } => path.clone(),
         Command.Rows { path, query: _ } => path.clone(),
+        Command.Sprites { path, query: _ } => path.clone(),
+        Command.Audio { path, query: _ } => path.clone(),
         Command.Png { path, seq: _, out: _, crop: _ } => path.clone(),
         Command.Changed { path, a: _, b: _ } => path.clone(),
         Command.Sheet { path, out: _, seqs: _, columns: _, crop: _ } => path.clone(),
@@ -123,13 +123,23 @@ fn file_of(command: Command) -> str {
     }
 }
 
-/// False if `verify` found damage.
-fn run(command: Command) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
+/// The file an export would write, or the empty string for a query with no export.
+pub fn output_path(command: Command) -> str {
+    match command {
+        Command.Png { path: _, seq: _, out, crop: _ } => out.clone(),
+        Command.Sheet { path: _, out, seqs: _, columns: _, crop: _ } => out.clone(),
+        Command.Wav { path: _, out, from: _, to: _ } => out.clone(),
+        _ => "",
+    }
+}
+
+/// Run a parsed query. An export writes to `file`, which may be a temporary file.
+/// False means that `verify` found damage. Its report is in `out`.
+pub fn execute(command: Command, file: str, mut out: Json) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
     match command {
         Command.Verify { path } => {
             let map: std.ReadMap = mapped(path)?
             defer { let _ = try std.ReadMap.close(move map) }
-            let out: Json = Json.stdout()
             return verify_query(path, map, mut out)?
         }
         Command.Diff { a, b, query } => {
@@ -137,13 +147,12 @@ fn run(command: Command) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Err
             defer { x.close() }
             let y: Capture = open_file(b)?
             defer { y.close() }
-            let out: Json = Json.stdout()
             compare_query(x, y, query, mut out)?
         }
         other => {
             let c: Capture = open_file(file_of(other))?
             defer { c.close() }
-            run_on(c, other)?
+            run_on(c, other, file, mut out)?
         }
     }
     true
@@ -152,8 +161,9 @@ fn run(command: Command) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Err
 pub fn main() needs { std.sys.Stdio, std.sys.Process } {
     provide { std.sys.Host } {
         let words: Vec<str> = std.os.args()
+        let out: Json = Json.stdout()
         match try parse_command(words) {
-            Result.Ok { value } => match try run(value) {
+            Result.Ok { value } => match try execute(value, output_path(value), mut out) {
                 Result.Ok { value: whole } => if !whole { std.sys.Process.exit(1u8) },
                 Result.Err { error } => {
                     std.sys.Stdio.eprintln("error: ${error.message()}")

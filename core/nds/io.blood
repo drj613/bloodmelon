@@ -73,12 +73,11 @@ pub fn io_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, va
     }
 }
 
-/// The written parts, and those among the rest, or none, with a register or a memory the
-/// core holds.
-const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER) | (1u32 << TAG_OUTPUT) | (1u32 << TAG_RASTER)
+/// The parts, and with `TAG_OTHER` the registers that belong to none.
+const HOLDS: u32 = WRITTEN | (1u32 << TAG_OTHER)
 
-/// Whether the core answers an access at the aligned `addr`: a written part's register,
-/// or one of its own among those `address_tag` gives to an unwritten part or to none.
+/// Whether the core answers an access at the aligned `addr`: a part's register or memory,
+/// or an I/O register that `address_tag` gives to none.
 /// `tag` is `address_tag(num, addr)`, which every record holds already.
 @inline(always)
 pub fn core_register(tag: u32, num: u32, width: u32, addr: u32) -> bool {
@@ -88,8 +87,6 @@ pub fn core_register(tag: u32, num: u32, width: u32, addr: u32) -> bool {
     if (addr >> 24u32) != 4u32 { return false }
     match tag {
         TAG_OTHER => true,                                  // unknown addresses and RCNT
-        TAG_OUTPUT => num == ARM9,                          // MASTER_BRIGHT
-        TAG_RASTER => num == ARM9,                          // held before the rasteriser is
         _ => false,
     }
 }
@@ -130,6 +127,8 @@ pub fn part_read(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32) -
     }
 }
 
+/// Only writes dispatched to the CPU's I/O handlers appear in the judge log.
+/// A handler logs the value of its own width, including a second IPC dispatch.
 pub fn part_write(mut sys: Sys, mut ar: Arena, num: u32, width: u32, addr: u32, val: u32) {
     let at: u32 = aligned(width, addr)
     if (at >> 24u32) != 4u32 || (num == ARM7 && at >= 0x0480_0000u32) {

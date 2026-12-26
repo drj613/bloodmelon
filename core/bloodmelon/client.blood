@@ -1,0 +1,331 @@
+/// One operation from its arguments to its answer: the command line and `mcp` both call
+/// `call`. What a session answers is asked of its process over its socket.
+namespace bloodmelon;
+
+/// How long a new session may take to listen.
+const START_NS: u64 = 10_000_000_000
+/// How long a process that dropped a request may take to end.
+const END_NS: u64 = 1_000_000_000
+
+fn sleep_ms(ms: i32) needs { std.os.Libc } {
+    let none: std.os.PollBatch = std.os.poll_batch(-1i32, 0i16)
+    let _: i32 = poll_once(mut none, 1u64, ms)
+}
+
+/// A connection to the socket at `path`, or -1.
+fn connect_to(path: str) -> i32 needs { std.os.Libc } {
+    try { std.os.into_raw(std.os.unix_connect(path)?) } catch {
+        std.os.Errno { code: _ } => -1i32,
+    }
+}
+
+fn request_line(op: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("protocol", PROTOCOL.to_u64())
+    w.field_str("cwd", working_directory())
+    w.field_str("op", op)
+    w.end_object()
+    let head: str = std.text.strip_suffix(w.finish(), "}") ?? "{"
+    "$head,\"args\":${std.json.encode(args)}}\n"
+}
+
+/// Sends `line` and reads the answer: nothing when the connection ends without one. `sent`
+/// says whether the session got the whole request, and so may have carried it out.
+fn exchange(fd: i32, line: str, mut sent: bool) -> Option<str> needs { std.os.Libc } {
+    let socket: std.os.Fd = std.os.from_raw(fd)
+    sent = try {
+        std.os.send_all(socket, std.bytes.of_str(line))?
+        true
+    } catch {
+        std.os.Errno { code: _ } => false,
+    }
+    let _: i32 = std.os.into_raw(move socket)
+    let all: Vec<u8> = []
+    let from: u64 = 0u64
+    while read_some(fd, mut all) {
+        if newline_at(all, from) is .Some(end) {
+            return Option.Some(std.text.from_utf8_lossy(all.view_of()[0u64..end]))
+        }
+        from = all.len()
+    }
+    Option.None
+}
+
+fn reply_of(text: str) -> Reply {
+    Reply { text: text.clone(), ok: !std.text.starts_with(text, "{\"ok\":false") }
+}
+
+fn no_session(name: str) -> observe.Fail {
+    observe.failure("no_session", "no session $name is open", "open it; sessions lists those that are")
+}
+
+/// What became of the session `name` whose socket does not answer. Nothing while its process
+/// holds the lock; else the error to give, after its files are gone.
+fn gone(dir: str, name: str) -> Option<observe.Fail> needs { std.sys.Fs, Posix, std.os.Libc } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(lock_path(dir, name))? && !std.sys.Fs.exists("$dir/$name.sock")? {
+        return Option.Some(no_session(name))
+    }
+    let lock: i32 = lock_file(lock_path(dir, name))?
+    if lock < 0i32 { return Option.None }
+    defer close_raw(lock)
+    let crash: str = crash_of(dir, name)?
+    remove_session_files(dir, name)
+    if crash == "" { return Option.Some(no_session(name)) }
+    Option.Some(observe.failure("session_crashed", crash, "its console and points are gone: open it again"))
+}
+
+/// Asks the open session `name`. A request the session may have carried out is not sent again:
+/// a run would happen twice.
+fn ask(dir: str, name: str, op: str, args: std.json.Value) -> Reply needs { std.sys.Fs, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let path: str = socket_path(dir, name)?
+    let until: u64 = std.perf.now_ns() + START_NS
+    let sent: bool = false
+    loop {
+        let fd: i32 = if sent { -1i32 } else { connect_to(path) }
+        if fd >= 0i32 {
+            let answer: Option<str> = exchange(fd, request_line(op, args), mut sent)
+            close_raw(fd)
+            if answer is .Some(text) { return reply_of(text) }
+            if sent { until = std.perf.now_ns() + END_NS }
+        }
+        if gone(dir, name)? is .Some(f) { fail observe.failure(f.code, f.message, f.next) }
+        if std.perf.now_ns() > until {
+            if sent {
+                fail observe.failure("no_answer", "the session $name dropped the request without an answer", "it may have been carried out: sessions says at which frame the session is")
+            }
+            fail observe.failure("no_answer", "the session $name holds its lock and does not answer", "try again, or end its process")
+        }
+        sleep_ms(10i32)
+    }
+    fail no_session(name)
+}
+
+/// Starts the process of a new session and gives its pid.
+fn start_server(dir: str, name: str) -> i32 needs { std.sys.Fs, std.sys.Process } fails { observe.Fail, std.sys.IoError } {
+    let command: std.sys.Command = std.sys.command("/proc/self/exe")
+    command.args.push("serve")
+    command.args.push(dir.clone())
+    command.args.push(name.clone())
+    command.args.push("${std.os.current_pid()}")
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        detached: true,
+        own_group: false,
+        reset_sigpipe: false,
+    }
+    let child: std.sys.IoChild = std.sys.spawn_io(command, options)?
+    match std.sys.IoChild.detach(move child) {
+        Ok(pid) => pid.to_i32(),
+        Err(e) => {
+            let std.sys.IoDetachError { child: kept, error: _ } = move e
+            std.sys.IoChild.abort(move kept)
+            fail observe.failure("no_process", "cannot start the session's process", "try again")
+        },
+    }
+}
+
+/// A startup failure before the new process takes over the old log.
+const SOCKET_FAILURE: u8 = 2
+
+/// `open`: asks the session's process to load the console, and starts one when there is none.
+/// One that ends by itself without an answer had taken another caller's `open` first, which
+/// failed: this one then needs a process of its own.
+fn open(args: std.json.Value) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Process, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let name: str = text_of(args, "session")?
+    check_label("session", name)?
+    let dir: str = session_dir()?
+    let path: str = socket_path(dir, name)?
+    // the process started here, until it has ended
+    let pid: i32 = -1i32
+    // a process took the request, gave no answer and may still be ending
+    let dropped: bool = false
+    let until: u64 = std.perf.now_ns() + START_NS
+    while std.perf.now_ns() < until {
+        let fd: i32 = connect_to(path)
+        if fd >= 0i32 {
+            let sent: bool = false
+            let answer: Option<str> = exchange(fd, request_line("open", args), mut sent)
+            close_raw(fd)
+            if answer is .Some(text) { return reply_of(text) }
+            dropped = true
+            until = std.perf.now_ns() + START_NS
+        }
+        let failed: bool = false
+        if pid >= 0i32 {
+            if reap(pid, false) is .Some(e) {
+                pid = -1i32
+                if e.code == SOCKET_FAILURE.to_i32() {
+                    fail observe.failure("no_socket", "the session cannot listen at $path", "check the socket path and directory permissions")
+                }
+                // it exits with 0 when another process has the name
+                failed = e.code != 0i32
+            }
+        }
+        if dropped || failed {
+            if gone(dir, name)? is .Some(f) {
+                if f.code == "session_crashed" { fail observe.failure(f.code, f.message, f.next) }
+                dropped = false
+            }
+        }
+        if failed { break }
+        if pid < 0i32 && !dropped && !is_held(lock_path(dir, name))? { pid = start_server(dir, name)? }
+        sleep_ms(2i32)
+    }
+    fail observe.failure("no_session", "the process of the session $name did not start to listen", "try again; BLOODMELON_DIR may name a directory that cannot be written")
+}
+
+/// The names that have files in the sessions' directory.
+fn session_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir.clone())?
+    for i in 0..entries.len() {
+        let file: str = entries[i].name.clone()
+        if std.text.ends_with(file, ".lock") { names.push(std.text.strip_suffix(file, ".lock") ?? "") }
+    }
+    names.sort()
+    names
+}
+
+/// `sessions`: what each says of itself, why the crashed ones ended, and why others do not
+/// answer. One that is being opened is left out.
+fn sessions(args: std.json.Value) -> Reply needs { std.sys.Env, std.sys.Fs, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let after: str = text_of(args, "after")?
+    let limit: u64 = number_of(args, "limit", 1u32, 256u32, 256u32)?.to_u64()
+    let dir: str = session_dir()?
+    let open: Vec<str> = []
+    let crashed: Vec<str> = []
+    let unreachable: Vec<str> = []
+    let names: Vec<str> = session_names(dir)?
+    let used: u64 = 2048u64
+    let next: str = ""
+    for i in 0..names.len() {
+        if !(std.text.cmp(names[i], after) is .Greater) { continue }
+        // Asking for a crashed session consumes its report. Leave space for
+        // its name and the quoted last 600 bytes of its log before asking.
+        if open.len() + crashed.len() + unreachable.len() >= limit || used + 8192u64 > REPLY_LIMIT {
+            next = names[i - 1u64].clone()
+            break
+        }
+        let text: str = try { ask(dir, names[i], "status", no_arguments())?.text } catch {
+            observe.Fail { code, message, next } => error_text(observe.Fail { code, message, next }),
+            std.sys.IoError { path, kind } => error_text(io_failure(path, kind)),
+        }
+        let Option.Some(error) = observe.member(parse_json("the answer of ${names[i]}", text)?, "error") else {
+            if text.len() + 1u64 > REPLY_LIMIT - used {
+                if used != 2048u64 {
+                    next = names[i - 1u64].clone()
+                    break
+                }
+                text = "{\"name\":${quoted(names[i])},\"cut\":true,\"why\":\"the status exceeds the reply limit\"}"
+            }
+            used += text.len() + 1u64
+            open.push(move text)
+            continue
+        }
+        let code: str = string_member(error, "code") ?? ""
+        if code == "no_session" { continue }
+        let why: str = "{\"name\":${quoted(names[i])},\"why\":${quoted(string_member(error, "message") ?? "")}}"
+        if why.len() + 1u64 > REPLY_LIMIT - used {
+            why = "{\"name\":${quoted(names[i])},\"why\":\"the error exceeds the reply limit\",\"cut\":true}"
+        }
+        used += why.len() + 1u64
+        if code == "session_crashed" { crashed.push(why) } else { unreachable.push(why) }
+    }
+    let page: str = if next == "" { "" } else { ",\"cut\":true,\"next\":{\"after\":${quoted(next)},\"limit\":$limit}" }
+    let text: str = "{\"ok\":true,\"sessions\":[${std.text.join(open, ",")}]${list_member("crashed", crashed)}${list_member("unreachable", unreachable)}$page}"
+    Reply { text, ok: true }
+}
+
+/// The member `name`, a list of the JSON texts `items`, or nothing when there are none.
+fn list_member(name: str, items: Vec<str>) -> str {
+    if items.len() == 0u64 { return "" }
+    ",\"$name\":[${std.text.join(items, ",")}]"
+}
+
+fn parse_utf8(what: str, bytes: [u8]) -> str fails { observe.Fail } {
+    try { std.text.from_utf8_slice(bytes)? } catch {
+        std.Malformed { .. } => fail observe.failure("bad_json", "$what is not UTF-8 text", "give one JSON object"),
+    }
+}
+
+fn kept_run(path: str) -> std.json.Value needs { std.sys.Fs } fails { observe.Fail } {
+    let bytes: Vec<u8> = read_file("the kept run", path)?
+    parse_json(path, parse_utf8(path, bytes.view_of())?)?
+}
+
+fn query(args: std.json.Value) -> Reply needs { std.sys.Fs } fails { observe.Fail } {
+    let q: observe.Query = observe.parse_query(args)?
+    let kept: std.json.Value = kept_run(q.run)?
+    let w: std.json.Writer = std.json.Writer.new()
+    observe.write_query(mut w, q, kept)?
+    Reply { text: cut_to(w.finish(), REPLY_LIMIT, "ask for fewer rows or fields"), ok: true }
+}
+
+fn compare(args: std.json.Value) -> Reply needs { std.sys.Fs } fails { observe.Fail } {
+    let c: observe.Comparison = observe.parse_comparison(args)?
+    let first: std.json.Value = kept_run(c.a)?
+    let second: std.json.Value = kept_run(c.b)?
+    let w: std.json.Writer = std.json.Writer.new()
+    observe.write_comparison(mut w, c, first, second)?
+    Reply { text: cut_to(w.finish(), REPLY_LIMIT, "name fewer fields"), ok: true }
+}
+
+/// A batch without a session: the console its own arguments name is loaded here, once.
+fn batch_alone(args: std.json.Value, mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    if observe.member(args, "point") is .Some(_) { fail observe.bad("point", "a point belongs to a session", "give its name in session") }
+    let own: [str; 5] = ["session", "point", "variants", "table", "processes"]
+    let common: std.json.Value = object_without(args, own[0u64..5u64])
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let sys: nds.Sys = nds.Sys.new()
+    let feed: nds.Feed = nds.Feed { path: "" }
+    let s: Session = Session {
+        name: "", dir: "", lock: -1i32,
+        identity: observe.Identity { build: "", bios: "", rom: "", save: "", state: "", stream: "" },
+        state: "", rom: "", bios: "",
+    }
+    let loads: bool = observe.member(common, "state") is .Some(_) || observe.member(common, "rom") is .Some(_)
+    // only the console's own arguments: a variant may give what else is wrong
+    let console: std.json.Value = console_of(common, s, false)
+    let rom_path: str = text_of(console, "rom")?
+    let rom: std.ReadMap = map_file("rom", if loads { rom_path } else { "" })?
+    defer unmap(move rom)
+    if loads {
+        let q: observe.Request = observe.parse_request(console)?
+        if batch_pictures(args)? { nds.draw_pictures(mut sys) }
+        s.identity = load(q, rom.view_of(), mut c9, mut c7, mut sys, mut ar, mut feed)?
+    }
+    let server: Server = Server.none()
+    batch(args, Option.None, mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare)?
+}
+
+fn run_or_batch(name: str, args: std.json.Value, mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    if name == "batch" { return batch_alone(args, mut ar, mut spare)? }
+    run_alone(observe.parse_request(args)?, mut ar)?
+}
+
+/// The answer of the operation `name` with the arguments `args`.
+fn call(name: str, args: std.json.Value, mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, Posix, std.os.Libc } {
+    try { dispatch(name, args, mut ar, mut spare)? } catch {
+        observe.Fail { code, message, next } => failed(observe.Fail { code, message, next }),
+        std.sys.IoError { path, kind } => failed(io_failure(path, kind)),
+    }
+}
+
+fn dispatch(name: str, args: std.json.Value, mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let o: Operation = find_operation(name)?
+    check_arguments(o, args)?
+    if name == "help" { return Reply { text: help(), ok: true } }
+    if name == "inspect" { return inspect(args)? }
+    if name == "query" { return query(args)? }
+    if name == "compare" { return compare(args)? }
+    if name == "sessions" { return sessions(args)? }
+    if name == "open" { return open(args)? }
+    if observe.member(args, "session") is .None { return run_or_batch(name, args, mut ar, mut spare)? }
+    let session: str = text_of(args, "session")?
+    check_label("session", session)?
+    ask(session_dir()?, session, name, args)?
+}

@@ -1,0 +1,154 @@
+/// What the results of a frame are in a capture: the watches of its traces, and the rows of
+/// its tables.
+namespace recorder;
+
+/// A number that could not be read, or that this row has none of: one more than any value.
+const NULL: u64 = 0x1_0000_0000
+
+fn cpu_name(num: u32) -> u32 { if num == nds.ARM9 { 9u32 } else { 7u32 } }
+
+/// The bytes of a sampled number as they are in memory.
+fn memory_bits(v: i64, size: u32) -> u64 {
+    v.to_u64() & ((1u64 << (size.to_u64() * 8u64)) - 1u64)
+}
+
+/// Appends the bytes that hex `text` names. When one of them could not be read it appends
+/// nothing and says false.
+fn unhex(text: [u8], mut out: Vec<u8>) -> bool {
+    let from: u64 = out.len()
+    for i in 0u64..text.len() / 2u64 {
+        let high: u64 = observe.digit_value(text[i * 2u64])
+        let low: u64 = observe.digit_value(text[i * 2u64 + 1u64])
+        if high > 15u64 || low > 15u64 {
+            out.truncate(from)
+            return false
+        }
+        out.push((high * 16u64 + low).to_u8())
+    }
+    true
+}
+
+/// The bytes of a sampled value: false, and none, when it could not be read whole.
+fn value_bytes(v: observe.Val, pool: [u8], size: u32, mut out: Vec<u8>) -> bool {
+    match v {
+        .Int { v: n } => {
+            let word: u64 = memory_bits(n, size)
+            for i in 0u64..size.to_u64() { out.push((word >> (i * 8u64)).to_u8()) }
+            true
+        }
+        .Text { at, len } => unhex(pool[at..at + len], mut out),
+        .Null { fault: _ } => false,
+    }
+}
+
+fn number_of(v: observe.Val, ty: Option<observe.Type>) -> u64 {
+    match v {
+        .Int { v: n } => memory_bits(n, length_of(ty)),
+        _ => NULL,
+    }
+}
+
+/// Each trace's value, with its address and the pointers read on the way. `trace` holds one
+/// sample of each, taken with the memory as it is.
+fn put_traces(mut f: capture.Frame, d: Declared, q: observe.Request, trace: [observe.Series], sys: nds.Sys, ar: nds.Arena) {
+    let bytes: Vec<u8> = []
+    for i in 0..q.trace.len() {
+        let at: observe.Env = observe.env(q.trace[i].value.num)
+        for k in 0..d.hops[i].len() {
+            let observe.Eval.Value { v: address } = observe.evaluate(d.hops[i][k].at, at, sys, ar) else { break }
+            let observe.Eval.Value { v: pointer } = observe.evaluate(d.hops[i][k].pointer, at, sys, ar) else { break }
+            f.hop(address, pointer)
+        }
+        let length: u32 = length_of(q.trace[i].value.expr.ty)
+        bytes.clear()
+        let there: bool = value_bytes(trace[i].values[0u64], trace[i].pool.view_of(), length, mut bytes)
+        match observe.evaluate(q.trace[i].value.expr, at, sys, ar) {
+            .Value { v } if there => f.watch(v, bytes.view_of()),
+            _ => f.unreachable(length),
+        }
+    }
+}
+
+fn put_hit(mut f: capture.Frame, d: Declared, q: observe.Request, log: observe.BreakLog, b: u64, k: u64) {
+    let h: observe.Hit = log.rows[k]
+    let numbers: Vec<u64> = [b, h.seq, if h.ran { 1u64 } else { 0u64 }, h.cpsr.to_u64()]
+    for i in 0u64..16u64 { numbers.push(h.r[i].to_u64()) }
+    let first: u64 = k * q.breaks[b].capture.len()
+    for c in 0..d.captured.len() {
+        if d.captured[c].bytes { continue }
+        numbers.push(match d.captured[c].from[b] {
+            Option.Some(p) => number_of(log.values[first + p], q.breaks[b].capture[p].expr.ty),
+            Option.None => NULL,
+        })
+    }
+    f.row(d.hits, cpu_name(q.breaks[b].num), h.clock, numbers.view_of())
+    for c in 0..d.captured.len() {
+        if !d.captured[c].bytes { continue }
+        let bytes: Vec<u8> = []
+        if d.captured[c].from[b] is .Some(p) {
+            let _: bool = value_bytes(log.values[first + p], log.pool.view_of(), 0u32, mut bytes)
+        }
+        f.bytes(d.hits, bytes.view_of())
+    }
+}
+
+fn put_write(mut f: capture.Frame, table: u64, w: u64, row: observe.WriteRow) {
+    let h: nds.WriteHit = row.write
+    let on_arm7: bool = observe.on_arm7(h.writer)
+    let numbers: [u64; 10] = [w, row.seq, h.writer.to_u64(), if observe.cpu_writer(h.writer) { h.pc.to_u64() } else { NULL },
+        h.addr.to_u64(), h.size.to_u64(), h.value.to_u64(), match h.old { Option.Some(v) => v.to_u64(), Option.None => NULL }, h.ts9, h.ts7]
+    f.row(table, if on_arm7 { 7u32 } else { 9u32 }, if on_arm7 { h.ts7 } else { h.ts9 >> 1u64 }, numbers)
+}
+
+/// The hits and watched writes of the frame, in the order the run numbered them from `first`.
+fn put_events(mut f: capture.Frame, d: Declared, q: observe.Request, out: observe.Results, first: u64) {
+    let breaks: u64 = q.breaks.len()
+    // whose row each number is: a break's, or after those a watch's
+    let owner: Vec<u64> = Vec.filled(out.seq - first, 0u64)
+    for b in 0..breaks {
+        for k in 0..out.breaks[b].rows.len() { owner[out.breaks[b].rows[k].seq - first] = b }
+    }
+    for w in 0..q.watches.len() {
+        for k in 0..out.watches[w].rows.len() { owner[out.watches[w].rows[k].seq - first] = breaks + w }
+    }
+    let next: Vec<u64> = Vec.filled(breaks + q.watches.len(), 0u64)
+    for n in 0..owner.len() {
+        let from: u64 = owner[n]
+        let k: u64 = next[from]
+        next[from] = k + 1u64
+        if from < breaks {
+            put_hit(mut f, d, q, out.breaks[from], from, k)
+        } else {
+            put_write(mut f, d.writes, from - breaks, out.watches[from - breaks].rows[k])
+        }
+    }
+}
+
+fn put_walks(mut f: capture.Frame, d: Declared, q: observe.Request, walks: [observe.WalkLog], clock: u64) {
+    for i in 0..q.walks.len() {
+        let cpu: u32 = cpu_name(q.walks[i].num)
+        let s: observe.Snapshot = walks[i].snapshots[0u64]
+        let how: [u64; 5] = [i, s.count, s.end.to_u64(), s.fault.why.to_u64(), s.fault.addr.to_u64()]
+        f.row(d.walks, cpu, clock, how)
+        let table: u64 = d.walks + 1u64 + i
+        let width: u64 = q.walks[i].fields.len()
+        for n in 0..s.count {
+            let numbers: Vec<u64> = [n, walks[i].nodes[n].to_u64()]
+            for c in 0..width {
+                let ty: Option<observe.Type> = field_type(q.walks[i].fields[c].kind)
+                if !is_bytes(ty) { numbers.push(number_of(walks[i].values[n * width + c], ty)) }
+            }
+            f.row(table, cpu, clock, numbers.view_of())
+            for c in 0..width {
+                if !is_bytes(field_type(q.walks[i].fields[c].kind)) { continue }
+                let bytes: Vec<u8> = []
+                let _: bool = value_bytes(walks[i].values[n * width + c], walks[i].pool.view_of(), 0u32, mut bytes)
+                f.bytes(table, bytes.view_of())
+            }
+        }
+    }
+}
+
+fn put_sound(mut f: capture.Frame, log: [nds.MixSample]) {
+    for i in 0..log.len() { f.sample(log[i].clock, log[i].period, log[i].left.to_u16(), log[i].right.to_u16()) }
+}

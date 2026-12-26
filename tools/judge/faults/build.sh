@@ -55,6 +55,12 @@ for patch in "$here"/*.patch; do
     fi
 done
 
+# A hooks build changes a few of the same lines as the faults. Check every
+# requested patch before spending time compiling any of them.
+for name in "$@"; do
+    apply --check "$here/${name%.patch}.patch"
+done
+
 for name in "$@"; do
     name=${name%.patch}
     start=$SECONDS

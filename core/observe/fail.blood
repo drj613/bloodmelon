@@ -216,8 +216,8 @@ pub fn check_name(path: str, name: str) fails { Fail } {
     }
     if !ok { fail bad(path, "$name is not a name: use letters, digits and _, not starting with a digit", "rename it") }
     // columns every query has
-    let reserved: [str; 9] = ["frame", "clock", "cpu", "lag", "i", "at", "ran", "why", "r"]
-    for i in 0u64..9u64 {
+    let reserved: [str; 10] = ["frame", "clock", "cpu", "lag", "i", "at", "ran", "why", "r", "seq"]
+    for i in 0u64..10u64 {
         if name == reserved[i] { fail bad(path, "$name is a column every result has", "rename it") }
     }
 }

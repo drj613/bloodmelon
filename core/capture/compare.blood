@@ -247,12 +247,7 @@ fn put_sample(mut out: Json, key: str, s: SegmentData, k: u64, index: u64) {
         return
     }
     out.begin_object()
-    out.field_uint("clock", s.sample_clock[at])
-    out.field_uint("period", s.sample_period[at].to_u64())
-    out.key("left")
-    out.int((s.sample_pcm[at] & 0xFFFFu32).to_u16().to_i16().to_i64())
-    out.key("right")
-    out.int((s.sample_pcm[at] >> 16u32).to_u16().to_i16().to_i64())
+    put_sample_members(mut out, s, at)
     out.end_object()
 }
 

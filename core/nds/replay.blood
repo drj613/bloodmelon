@@ -130,9 +130,8 @@ pub fn follow_all(mut feed: Feed, mut sys: Sys, mut ar: Arena) -> bool needs { s
 fn report_error(sys: Sys, why: u32, frame: u64) needs { std.sys.Stdio } {
     if why == ERROR_STREAM {
         std.sys.Stdio.eprintln("nds: ${stream_failure(sys.host.stream)}")
-    } else if why >= ERROR_UNWRITTEN {
-        let part: str = part_name(why - ERROR_UNWRITTEN)
-        std.sys.Stdio.eprintln("nds: frame $frame: a call to $part, which is not written; only a build with CHECKED true answers it from the stream")
+    } else if picture_stop_text(why) is .Some(reason) {
+        std.sys.Stdio.eprintln("nds: frame $frame: $reason: draw every frame")
     } else if why == ERROR_NO_CART {
         std.sys.Stdio.eprintln("nds: frame $frame: the savestate was made with a cartridge: name its ROM with --rom")
     } else if why == ERROR_GBA_MODE {

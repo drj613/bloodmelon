@@ -1,0 +1,132 @@
+/// Calls of Linux. Some have no function in Blood's library. The others work on descriptors
+/// held as plain numbers, so that a struct that keeps some need not be linear and a forked
+/// child can close its copies by number.
+namespace bloodmelon;
+
+@repr(C)
+pub struct PipeEnds {
+    read: i32 = -1i32,
+    write: i32 = -1i32,
+}
+
+shareable extern service Posix {
+    fn fork() -> i32 = "fork";
+    fn waitpid(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    fn exit_now(code: i32) = "_exit";
+    fn setsid() -> i32 = "setsid";
+    fn chdir(path: std.ffi.CStr) -> i32 = "chdir";
+    fn pipe2(mut ends: PipeEnds, flags: i32) -> i32 = "pipe2";
+    fn close(fd: i32) -> i32 = "close";
+    fn close_range(first: u32, last: u32, flags: i32) -> i32 = "close_range";
+    fn dup2(from: i32, to: i32) -> i32 = "dup2";
+    fn send(fd: i32, buf: [u8], flags: i32) -> i64 = "send";
+    fn getuid() -> u32 = "getuid";
+    fn getppid() -> i32 = "getppid";
+    fn prctl(option: i32, value: u64) -> i32 = "prctl";
+}
+
+const O_CLOEXEC: i32 = 0x80000
+const MSG_NOSIGNAL: i32 = 0x4000
+const WNOHANG: i32 = 1
+const EEXIST: i32 = 17
+const SIGKILL: i32 = 9
+const PR_SET_PDEATHSIG: i32 = 1
+
+/// A pipe whose ends a program this one starts does not get.
+fn make_pipe() -> Option<PipeEnds> needs { Posix } {
+    let ends: PipeEnds = PipeEnds {}
+    if Posix.pipe2(mut ends, O_CLOEXEC) != 0i32 { return Option.None }
+    Option.Some(ends)
+}
+
+fn close_raw(fd: i32) needs { Posix } {
+    if fd >= 0i32 { let _: i32 = Posix.close(fd) }
+}
+
+/// Opens the file at `path` as both descriptors `first` and `first` + 1.
+fn open_as(path: str, how: std.sys.OpenHow, first: i32) needs { std.sys.Fs, Posix } fails { std.sys.IoError } {
+    let fd: i32 = std.os.into_raw(std.sys.Fs.open(path.clone(), how)?)
+    let a: i32 = Posix.dup2(fd, first)
+    let b: i32 = Posix.dup2(fd, first + 1i32)
+    if fd != first && fd != first + 1i32 { close_raw(fd) }
+    if a < 0i32 || b < 0i32 { fail std.sys.IoError { path: path.clone(), kind: .Invalid } }
+}
+
+/// Adds what has arrived at `fd` to `into`, waiting for some. False at the end of the input
+/// or when the read fails.
+fn read_some(fd: i32, mut into: Vec<u8>) -> bool needs { std.os.Libc } {
+    let chunk: [u8; 4096] = [0u8; 4096]
+    let file: std.os.Fd = std.os.from_raw(fd)
+    let n: u64 = try { file.read(mut chunk)? } catch { std.os.Errno { code: _ } => 0u64 }
+    let _: i32 = std.os.into_raw(move file)
+    for i in 0u64..n { into.push(chunk[i]) }
+    n != 0u64
+}
+
+/// Writes all of `bytes` to a pipe or file. False when the other end is gone or the write fails.
+fn write_all_raw(fd: i32, bytes: [u8]) -> bool needs { std.os.Libc } {
+    try {
+        std.os.write_raw_all(fd, bytes)?
+        true
+    } catch {
+        std.os.Errno { code: _ } => false,
+    }
+}
+
+/// How a child ended, from its wait status.
+struct Ended {
+    /// The exit status, or -1 when a signal ended it.
+    code: i32,
+    signal: i32,
+}
+
+/// Waits for the child `pid`: nothing while it runs and `wait` is false.
+fn reap(pid: i32, wait: bool) -> Option<Ended> needs { Posix } {
+    let st: std.sys.SpawnStatus = std.sys.SpawnStatus { value: 0i32 }
+    let options: i32 = if wait { 0i32 } else { WNOHANG }
+    loop {
+        let found: i32 = try {
+            Posix.waitpid(pid, mut st, options)?
+        } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                return Option.None
+            },
+        }
+        if found != pid { return Option.None }
+        break
+    }
+    let signal: i32 = st.value & 127i32
+    let code: i32 = if signal == 0i32 { (st.value >> 8i32) & 255i32 } else { -1i32 }
+    Option.Some(Ended { code, signal })
+}
+
+/// For a child of `fork`: it ends when `parent`, the process that made it, does.
+fn die_with(parent: u32) needs { Posix } {
+    let _: i32 = Posix.prctl(PR_SET_PDEATHSIG, SIGKILL.to_u32().to_u64())
+    // the parent may have ended before the call
+    if Posix.getppid().to_u32() != parent { Posix.exit_now(1i32) }
+}
+
+fn kill_child(pid: i32) needs { std.sys.Process } {
+    // a child that is already gone is no error
+    try { std.sys.Process.kill(pid.to_u64(), SIGKILL)? } catch {
+        std.os.Errno { code: _ } => {},
+    }
+}
+
+/// Changes the working directory. False when `path` cannot be entered.
+fn change_directory(path: str) -> bool needs { Posix } {
+    provide { std.mem.Arena } {
+        try { Posix.chdir(std.ffi.CStr.from_str(path)?) == 0i32 } catch {
+            std.Malformed { at: _ } => false,
+        }
+    }
+}
+
+/// The working directory, as the kernel names it.
+fn working_directory() -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(".")? } catch {
+        std.sys.IoError { path: _, kind: _ } => ".",
+    }
+}

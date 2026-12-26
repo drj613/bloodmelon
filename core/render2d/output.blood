@@ -89,8 +89,8 @@ fn screen_b(disp_cnt: u32, control: OutputControl, line: [u32; 256], mut out: [u
 ///
 /// The block comes from the address before it wraps within the bank, so it can lie
 /// past the bank that was written.
-fn capture(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
-           line_3d: [u32; 256], fifo: [u16; 256], mut lcdc: [u8]) -> Option<u32>
+pub fn capture(disp_cnt: u32, control: OutputControl, vcount: u32, line: [u32; 256],
+               line_3d: [u32; 256], fifo: [u16; 256], mut lcdc: [u8]) -> Option<u32>
         requires lcdc.len() == 524288u64 {
     let cnt: u32 = control.capture_cnt
     let size: u32 = (cnt >> 20) & 3

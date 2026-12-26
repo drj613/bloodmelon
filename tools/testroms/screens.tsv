@@ -33,6 +33,15 @@ armwrestler	arm-v5te	-	234	-
 armwrestler	thumb-alu	-	198	-
 armwrestler	thumb-ldr	-	210	-
 armwrestler	thumb-ldm-stm	-	222	-
+arm7wrestler	arm7-alu-1	-	162	-
+arm7wrestler	arm7-alu-2	-	192	-
+arm7wrestler	arm7-ldr-1	-	222	-
+arm7wrestler	arm7-ldr-2	-	252	-
+arm7wrestler	arm7-ldm-stm	-	282	-
+arm7wrestler	arm7-v5te	-	234	-
+arm7wrestler	arm7-thumb-alu	-	198	-
+arm7wrestler	arm7-thumb-ldr	-	210	-
+arm7wrestler	arm7-thumb-ldm-stm	-	222	-
 gbe-math	gbe-math-div	60	360	HW DIV
 gbe-math	gbe-math-sqrt	90	390	HW SQUARE ROOT
 gbe-memory	gbe-memory-read	60	360	READING

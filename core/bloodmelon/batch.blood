@@ -1,0 +1,482 @@
+/// `batch`: variants of one run, each in a child of `fork` that starts from the same
+/// console. A child that fails or dies loses its own entry only.
+namespace bloodmelon;
+
+const MAX_VARIANTS: u64 = 256
+const DEFAULT_PROCESSES: u32 = 4
+const MAX_PROCESSES: u32 = 14
+/// Room in the reply for the table and the names, beside the variants' answers.
+const TABLE_ROOM: u64 = 8_000
+/// Room for what a reply says beside its lists.
+const NOTE_ROOM: u64 = 1_000
+
+/// The arguments of a batch that are not those of each variant's run.
+const BATCH_FIELDS: [str; 5] = ["session", "point", "variants", "table", "processes"]
+
+struct Variant {
+    name: str,
+    /// The arguments of its run.
+    args: std.json.Value,
+    /// Whether it loads a console of its own rather than start from the batch's.
+    own: bool,
+    /// Why it cannot run, or nothing.
+    error: str = "",
+}
+
+struct Running {
+    pid: i32,
+    fd: i32,
+    variant: u64,
+    out: Vec<u8> = Vec.new(),
+}
+
+/// What one variant gave: the cells of the table as a JSON array, and its answer.
+struct Entry {
+    cells: str = "",
+    answer: str = "",
+}
+
+fn has_console(v: std.json.Value) -> bool {
+    for i in 0u64..5u64 {
+        if observe.member(v, observe.CONSOLE_FIELDS[i]) is .Some(_) { return true }
+    }
+    false
+}
+
+fn quoted(s: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.str(s)
+    w.finish()
+}
+
+fn read_request_of(args: std.json.Value, on_console: bool) -> observe.Request fails { observe.Fail } {
+    let none: [str; 1] = ["session"]
+    if on_console { return observe.parse_run_on(args, none[0u64..0u64])? }
+    observe.parse_request(args)?
+}
+
+/// The variants, each checked: a mistake in one is that one's error.
+fn read_variants(args: std.json.Value, session: bool, console: std.json.Value) -> Vec<Variant> needs { std.sys.Fs } fails { observe.Fail } {
+    let items: Vec<std.json.Value> = observe.list_items("variants", observe.required("", args, "variants")?)?
+    if items.len() == 0u64 || items.len() > MAX_VARIANTS {
+        fail observe.bad("variants", "${items.len()} of them", "give 1 to $MAX_VARIANTS")
+    }
+    let common: std.json.Value = object_without(args, BATCH_FIELDS[0u64..5u64])
+    if observe.member(common, "record") is .Some(_) {
+        fail observe.bad("record", "every variant would write the same file", "give record in each variant that needs it")
+    }
+    if observe.member(common, "keep") is .Some(_) {
+        fail observe.bad("keep", "every variant would write the same file", "give keep in each variant that needs it")
+    }
+    let name_field: [str; 1] = ["name"]
+    let out: Vec<Variant> = []
+    let kept: Vec<str> = []
+    for i in 0..items.len() {
+        let _: Vec<str> = observe.object_keys("variants[$i]", items[i])?
+        let name: str = match observe.member(items[i], "name") {
+            Option.Some(x) => observe.string("variants[$i].name", x)?,
+            Option.None => "$i",
+        }
+        for k in 0..out.len() {
+            if out[k].name == name { fail observe.bad("variants[$i].name", "the name $name is used twice", "give each its own name") }
+        }
+        let own_part: std.json.Value = object_without(items[i], name_field[0u64..1u64])
+        let own: bool = has_console(own_part)
+        let merged: std.json.Value = object_over(common, own_part)
+        // a variant with a console of its own starts from the batch's files where it names none
+        if own { merged = object_over(console, merged) }
+        // a recording belongs to one savestate
+        if observe.member(own_part, "state") is .Some(_) && observe.member(own_part, "stream") is .None {
+            let drop: [str; 1] = ["stream"]
+            merged = object_without(merged, drop[0u64..1u64])
+        }
+        let v: Variant = Variant { name, args: merged, own }
+        try {
+            let q: observe.Request = read_request_of(v.args, session && !own)?
+            reserve_outputs(q, mut kept)?
+        } catch {
+            observe.Fail { code, message, next } => { v.error = error_text(observe.Fail { code, message, next }) },
+        }
+        out.push(move v)
+    }
+    out
+}
+
+/// The paths the table compares: those asked for, else frames, stopped and every trace
+/// and at_load of any variant.
+fn table_fields(args: std.json.Value, variants: Vec<Variant>, session: bool) -> Vec<str> fails { observe.Fail } {
+    let out: Vec<str> = []
+    if observe.member(args, "table") is .Some(x) {
+        let items: Vec<std.json.Value> = observe.list_items("table", x)?
+        for i in 0..items.len() {
+            let path: str = observe.string("table[$i]", items[i])?
+            check_table_path("table[$i]", path, variants)?
+            out.push(move path)
+        }
+        return out
+    }
+    out.push("frames")
+    out.push("stopped")
+    for i in 0..variants.len() {
+        if variants[i].error != "" { continue }
+        let q: observe.Request = read_request_of(variants[i].args, session && !variants[i].own)?
+        for k in 0..q.at_load.len() { add_once(mut out, "at_load.${q.at_load[k].name}") }
+        for k in 0..q.trace.len() { add_once(mut out, "trace.${q.trace[k].name}") }
+    }
+    out
+}
+
+fn add_once(mut list: Vec<str>, item: str) {
+    for i in 0..list.len() {
+        if list[i] == item { return }
+    }
+    list.push(item.clone())
+}
+
+/// The parts of a result whose entries have names, and what follows a name in a path.
+const NAMED_PARTS: [str; 5] = ["at_load", "trace", "walks", "breaks", "watches"]
+const NAMED_ENDS: [str; 5] = ["", "", "", ".hits", ".writes"]
+
+/// A path to an entry: `breaks.x.hits` is `x` of `breaks`.
+struct EntryPath {
+    part: str,
+    name: str,
+}
+
+fn entry_path(path: str) -> Option<EntryPath> {
+    for i in 0u64..5u64 {
+        let rest: str = std.text.strip_prefix(path, "${NAMED_PARTS[i]}.") ?? ""
+        let name: str = std.text.strip_suffix(rest, NAMED_ENDS[i]) ?? ""
+        if name != "" { return Option.Some(EntryPath { part: NAMED_PARTS[i].clone(), name }) }
+    }
+    Option.None
+}
+
+/// The names of the entries of `part` in all variants. One with a mistake counts too: its own
+/// answer says what is wrong.
+fn entry_names(variants: Vec<Variant>, part: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..variants.len() {
+        let Option.Some(given) = observe.member(variants[i].args, part) else { continue }
+        let keys: Vec<str> = pick_keys(given)
+        for k in 0..keys.len() { add_once(mut out, keys[k]) }
+        if given is .List { items } {
+            for k in 0u64..items.len() {
+                if string_member(items.get(k).clone(), "name") is .Some(name) { add_once(mut out, name) }
+            }
+        }
+    }
+    out
+}
+
+fn check_table_path(at: str, path: str, variants: Vec<Variant>) fails { observe.Fail } {
+    if path == "frames" || path == "stopped" || path == "error.code" { return }
+    let Option.Some(p) = entry_path(path) else {
+        fail observe.bad(at, "$path is not a part of a result", "use frames, stopped, error.code, trace.NAME, at_load.NAME, walks.NAME, breaks.NAME.hits or watches.NAME.writes")
+    }
+    let known: Vec<str> = entry_names(variants, p.part)
+    if listed(p.name, known.view_of()) { return }
+    if known.len() == 0u64 { fail observe.bad(at, "$path: no variant has ${p.part}", "add it, or leave the path out") }
+    fail observe.not_one_of(at, p.name, known.view_of())
+}
+
+/// Write just the table cell. Reading a published answer would see only
+/// the first few changes. A full answer can contain millions of hit rows.
+fn table_cell(mut w: std.json.Writer, field: str, q: observe.Request, r: observe.Results) {
+    if field == "frames" { w.u64(r.frames.to_u64()); return }
+    if field == "stopped" { w.str(r.stop_reason()); return }
+    if field == "error.code" {
+        if r.failed is .Some(f) { w.str(f.code) } else { w.null() }
+        return
+    }
+    if entry_path(field) is .Some(p) {
+        match p.part {
+            "at_load" => {
+                for i in 0..q.at_load.len() {
+                    if p.name == q.at_load[i].name { r.at_load[i].write_last(mut w); return }
+                }
+            }
+            "trace" => {
+                for i in 0..q.trace.len() {
+                    if p.name == q.trace[i].name { r.trace[i].write_last(mut w); return }
+                }
+            }
+            "walks" => {
+                for i in 0..q.walks.len() {
+                    if p.name != q.walks[i].name { continue }
+                    let n: u64 = r.walks[i].snapshots.len()
+                    if n != 0u64 { w.u64(r.walks[i].snapshots[n - 1u64].count); return }
+                }
+            }
+            "breaks" => {
+                for i in 0..q.breaks.len() {
+                    if p.name == q.breaks[i].name { w.u64(r.breaks[i].hits); return }
+                }
+            }
+            "watches" => {
+                for i in 0..q.watches.len() {
+                    if p.name == q.watches[i].name { w.u64(r.watches[i].writes); return }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Not every variant in the batch needs to ask for this field.
+    w.null()
+}
+
+/// The entry of a variant that did not run.
+fn failed_entry(error: str, fields: Vec<str>) -> Entry {
+    let parsed: std.json.Value = try { std.json.decode<std.json.Value>(error)? } catch { _ => std.json.Value.Null }
+    let why: std.json.Value = observe.member(parsed, "error") ?? std.json.Value.Null
+    let code: Option<str> = string_member(why, "code")
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_array()
+    for i in 0..fields.len() {
+        if fields[i] == "error.code" && code is .Some(c) { w.str(c) } else { w.null() }
+    }
+    w.end_array()
+    Entry { cells: w.finish(), answer: error.clone() }
+}
+
+/// The child's part: its run, as `session_run` and `run_alone` make one, then its cells and
+/// its answer, one line each.
+fn run_variant(v: Variant, point: u64, budget: u64, fields: Vec<str>, s: Session, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> str needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let session: bool = s.name != ""
+    let q: observe.Request = read_request_of(v.args, session && !v.own)?
+    check_keep(q.keep)?
+    let none: Server = Server.none()
+    if v.own {
+        let rom: std.ReadMap = map_file("rom", q.rom)?
+        defer unmap(move rom)
+        let n9: nds.Cpu = nds.Cpu {}
+        let n7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+        let fresh: nds.Sys = nds.Sys.new()
+        let own_feed: nds.Feed = nds.Feed { path: "" }
+        // the arena the parent never touched: a new console's memory is zero
+        let id: observe.Identity = load(q, rom.view_of(), mut n9, mut n7, mut fresh, mut spare, mut own_feed)?
+        let rec: recorder.Recorder = recorder.Recorder.new(q, id)?
+        let ran: Ran = drive(q, mut own_feed, mut n9, mut n7, mut fresh, mut spare, mut none, mut rec)
+        return variant_report(id, q, ran, budget, fields)?
+    }
+    if point != s.points.len() {
+        restore_point(s.points[point], s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+    } else if q.frames != 0u32 && session {
+        check_whole(s)?
+    }
+    let rec: recorder.Recorder = recorder.Recorder.new(q, s.identity)?
+    let ran: Ran = drive(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut none, mut rec)
+    variant_report(s.identity, q, ran, budget, fields)?
+}
+
+fn variant_report(id: observe.Identity, q: observe.Request, ran: Ran, budget: u64, fields: Vec<str>) -> str needs { std.sys.Fs, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    if q.keep != "" { write_kept(q.keep, id, q, ran)? }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_array()
+    for i in 0..fields.len() { table_cell(mut w, fields[i], q, ran.results) }
+    w.end_array()
+    let cells: str = w.finish()
+    let answer: str = answer_within(id, q, ran, budget, q.keep != "", ran.recorded)
+    "$cells\n$answer\n"
+}
+
+fn entry_of(report: str, ended: Option<Ended>, fields: Vec<str>) -> Entry {
+    let lines: Vec<str> = []
+    let b: [u8] = std.bytes.of_str(report)
+    let from: u64 = 0u64
+    for i in 0..b.len() {
+        if b[i] != 10u8 { continue }
+        lines.push(std.text.from_utf8_lossy(b[from..i]))
+        from = i + 1u64
+    }
+    if lines.len() == 2u64 { return Entry { cells: lines[0u64].clone(), answer: lines[1u64].clone() } }
+    if lines.len() == 1u64 { return failed_entry(lines[0u64], fields) }
+    let how: str = match ended {
+        Option.Some(e) => if e.code < 0i32 { "signal ${e.signal}" } else { "exit status ${e.code}" },
+        Option.None => "no status",
+    }
+    failed_entry(error_text(observe.failure("crashed", "the variant's process ended with $how", "run it alone to see where")), fields)
+}
+
+fn start_variant(i: u64, v: Variant, point: u64, budget: u64, fields: Vec<str>, running: Vec<Running>, s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> Option<Running> needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } {
+    let Option.Some(pipe) = make_pipe() else { return Option.None }
+    let parent: u32 = std.os.current_pid()
+    let child: i32 = Posix.fork()
+    if child == 0i32 {
+        die_with(parent)
+        close_raw(pipe.read)
+        for k in 0..running.len() { close_raw(running[k].fd) }
+        leave_session(s, mut server)
+        let report: str = ""
+        try { report = run_variant(v, point, budget, fields, s, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare)? } catch {
+            observe.Fail { code, message, next } => { report = "${error_text(observe.Fail { code, message, next })}\n" },
+            std.sys.IoError { path, kind } => { report = "${error_text(io_failure(path, kind))}\n" },
+        }
+        let _: bool = write_all_raw(pipe.write, std.bytes.of_str(report))
+        Posix.exit_now(0i32)
+    }
+    close_raw(pipe.write)
+    if child < 0i32 {
+        close_raw(pipe.read)
+        return Option.None
+    }
+    Option.Some(Running { pid: child, fd: pipe.read, variant: i })
+}
+
+/// Waits for any of the children to write, and adds what they wrote. Gives the index of one
+/// that has ended.
+fn collect(mut running: Vec<Running>) -> Option<u64> needs { Posix, std.os.Libc } {
+    let batch: std.os.PollBatch = std.os.poll_batch(running[0u64].fd, std.os.POLLIN)
+    for i in 1u64..running.len() {
+        batch.items[i] = std.os.PollFd { fd: running[i].fd, events: std.os.POLLIN, revents: 0i16 }
+    }
+    // a short wait, so that a stop is seen
+    if poll_once(mut batch, running.len(), 20i32) <= 0i32 { return Option.None }
+    for i in 0..running.len() {
+        if batch.items[i].revents == 0i16 { continue }
+        if !read_some(running[i].fd, mut running[i].out) { return Option.Some(i) }
+    }
+    Option.None
+}
+
+/// The session's console, or one loaded for the batch: `s.name` is empty without a session.
+fn batch(args: std.json.Value, session: Option<str>, mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let in_session: bool = session is .Some(_)
+    let point_name: str = text_of(args, "point")?
+    let point: u64 = s.points.len()
+    if point_name != "" { point = find_point(s, point_name)? }
+    let processes: u32 = number_of(args, "processes", 1u32, MAX_PROCESSES, DEFAULT_PROCESSES)?
+    let console: std.json.Value = console_of(args, s, in_session)
+    let variants: Vec<Variant> = read_variants(args, in_session, console)?
+    let fields: Vec<str> = table_fields(args, variants, in_session)?
+    let entries: Vec<Entry> = []
+    for i in 0..variants.len() { entries.push(Entry {}) }
+    let budget: u64 = (REPLY_LIMIT - TABLE_ROOM) / variants.len()
+    let running: Vec<Running> = []
+    let next: u64 = 0u64
+    let stopped: bool = false
+    server.stop = false
+    if in_session { server.status = status_text(s, true) }
+    loop {
+        while !stopped && running.len() < processes.to_u64() && next < variants.len() {
+            if variants[next].error != "" {
+                entries[next] = failed_entry(variants[next].error, fields)
+            } else {
+                match start_variant(next, variants[next], point, budget, fields, running, s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare) {
+                    Option.Some(r) => running.push(move r),
+                    Option.None => entries[next] = failed_entry(error_text(observe.failure("no_process", "cannot start a process", "ask for fewer processes")), fields),
+                }
+            }
+            next += 1u64
+        }
+        if running.len() == 0u64 { break }
+        if collect(mut running) is .Some(i) {
+            let Option.Some(r) = running.try_remove(i) else { continue }
+            close_raw(r.fd)
+            let ended: Option<Ended> = reap(r.pid, true)
+            entries[r.variant] = entry_of(std.text.from_utf8_lossy(r.out.view_of()), ended, fields)
+        }
+        if !stopped && server.asked_to_stop() {
+            stopped = true
+            let halted: str = error_text(observe.failure("stopped", "stop ended the batch before this variant was done", "run it again"))
+            while running.try_remove(0u64) is .Some(r) {
+                kill_child(r.pid)
+                let _: Option<Ended> = reap(r.pid, true)
+                close_raw(r.fd)
+                entries[r.variant] = failed_entry(halted, fields)
+            }
+            while next < variants.len() {
+                entries[next] = failed_entry(halted, fields)
+                next += 1u64
+            }
+        }
+    }
+    server.status = ""
+    batch_reply(session, stopped, variants, fields, entries)
+}
+
+/// The files of the console a variant with its own starts from: the session's without its
+/// recording, or the batch's own.
+fn console_of(args: std.json.Value, s: Session, in_session: bool) -> std.json.Value {
+    let keys: buf<str> = std.buf.new<str>()
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    if !in_session {
+        for i in 0u64..5u64 {
+            let Option.Some(x) = observe.member(args, observe.CONSOLE_FIELDS[i]) else { continue }
+            keys.push(observe.CONSOLE_FIELDS[i].clone())
+            values.push(x)
+        }
+        return std.json.Value.Object { keys, values }
+    }
+    if s.rom != "" {
+        keys.push("rom")
+        values.push(std.json.Value.Str { value: s.rom.clone() })
+    }
+    if s.save != "" {
+        keys.push("save")
+        values.push(std.json.Value.Str { value: s.save.clone() })
+    }
+    keys.push("bios")
+    values.push(std.json.Value.Str { value: s.bios.clone() })
+    if s.state != "" {
+        keys.push("state")
+        values.push(std.json.Value.Str { value: s.state.clone() })
+    }
+    std.json.Value.Object { keys, values }
+}
+
+/// The table comes before the variants' answers: what does not fit is counted.
+fn batch_reply(session: Option<str>, stopped: bool, variants: Vec<Variant>, fields: Vec<str>, entries: Vec<Entry>) -> Reply {
+    let failures: u64 = 0u64
+    for i in 0..entries.len() {
+        if std.text.starts_with(entries[i].answer, "{\"ok\":false") { failures += 1u64 }
+    }
+    let ok: bool = failures == 0u64
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", ok)
+    if !ok {
+        observe.write_error(mut w, observe.failure("variant_failed", "$failures of ${variants.len()} variants failed", "each result says why"))
+    }
+    if session is .Some(name) { w.field_str("session", name) }
+    if stopped { w.field_bool("stopped", true) }
+    w.end_object()
+    let text: str = w.finish()
+    // the writer has no way to take an answer as it is
+    let head: str = std.text.strip_suffix(text, "}") ?? text.clone()
+    let columns: str = "\"name\""
+    for i in 0..fields.len() { columns = "$columns,${quoted(fields[i])}" }
+    let rows: str = ""
+    let results: str = ""
+    let used: u64 = head.len() + columns.len() + NOTE_ROOM
+    let shown: u64 = 0u64
+    while shown < variants.len() {
+        let cells: str = std.text.strip_prefix(entries[shown].cells, "[") ?? "]"
+        let between: str = if cells == "]" { "" } else { "," }
+        let row: str = "[${quoted(variants[shown].name)}$between$cells"
+        if used + row.len() + 1u64 > REPLY_LIMIT { break }
+        used += row.len() + 1u64
+        let comma: str = if shown == 0u64 { "" } else { "," }
+        rows = "$rows$comma$row"
+        shown += 1u64
+    }
+    let answered: u64 = 0u64
+    while answered < shown {
+        let result: str = "{\"name\":${quoted(variants[answered].name)},\"result\":${entries[answered].answer}}"
+        if used + result.len() + 1u64 > REPLY_LIMIT { break }
+        used += result.len() + 1u64
+        let comma: str = if answered == 0u64 { "" } else { "," }
+        results = "$results$comma$result"
+        answered += 1u64
+    }
+    let more_rows: str = left_out(variants.len() - shown, "rows", "name fewer fields in table, or ask for fewer variants")
+    let more_results: str = left_out(variants.len() - answered, "results", "ask for fewer variants, or give each its own keep")
+    let reply: str = "$head,\"table\":{\"fields\":[$columns],\"rows\":[$rows]$more_rows},\"variants\":[$results]$more_results}"
+    Reply { text: cut_to(move reply, REPLY_LIMIT, "name fewer fields in table"), ok }
+}
+
+/// The member that counts what a list had no room for, or nothing.
+fn left_out(count: u64, what: str, next: str) -> str {
+    if count == 0u64 { return "" }
+    ",\"more_$what\":${quoted("$count more; $next")}"
+}

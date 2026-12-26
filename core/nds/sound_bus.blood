@@ -41,9 +41,29 @@ pub fn sound_schedule(mut sys: Sys, periodic: bool, delay: u32, param: u32) {
     schedule_event(mut sys, EVENT_SPU, periodic, delay, 0u32, param)
 }
 
-/// A mix's output, for the stream. The host takes its samples from `sound_read_output`.
+/// One mix's output as the mixer made it, before the host's resampler.
+@derive(Copy)
+pub struct MixSample {
+    /// The system clock of the mix.
+    pub clock: u64,
+    /// System clocks until the next mix.
+    pub period: u32,
+    pub left: i16,
+    pub right: i16,
+}
+
+/// A mix's output, for the stream and for a host that logs mixes. A host that plays sound
+/// takes it from `sound_read_output`.
 pub fn sound_sample(mut sys: Sys, left: i16, right: i16) {
     if recording(sys) { record_sample(mut sys, left, right) }
+    if sys.host.log_mixes { log_mix(mut sys, left, right) }
+}
+
+/// The caller schedules the next mix after this, so the event still has this one's time.
+@cold
+fn log_mix(mut sys: Sys, left: i16, right: i16) {
+    let clock: u64 = sys.guest.events.list[EVENT_SPU.to_u64()].time
+    sys.host.mix_log.push(MixSample { clock, period: sys.guest.sound.mix_interval, left, right })
 }
 
 /// Bit 0 of the ARM7's `POWCNT2`.

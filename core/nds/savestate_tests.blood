@@ -141,9 +141,10 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     sys.guest.sound.blip_timer = 9u32
     sys.host.audio.write = 4u32
     set_views(mut ar, 7u8)
-    sys.host.picture.push(Picture {})
-    set_picture(mut sys.host.picture[0u64], 7u32)
-    sys.host.picture[0u64].stale = true
+    draw_pictures(mut sys)
+    set_picture(mut sys, 7u32)
+    sys.guest.gx.pictures = 3u64
+    mark_missing(mut sys.host.picture[0u64])
     set_carry_over(mut sys.guest.gx.carry_over, 1u8)
     sys.guest.video.sprites[1u64].count = 7u32
     sys.guest.vram.dirty[0u64] = 1u64
@@ -157,8 +158,9 @@ fn round_trip_entry(mut ar: Arena) -> u32 {
     assert sys.guest.sound.blip.integrator[1u64] == 0i32 && sys.guest.sound.blip_timer == 0u32
     assert sys.host.audio.read == sys.host.audio.write
     assert_no_views(ar)
-    assert_picture(sys.host.picture[0u64], 0u32)
-    assert !sys.host.picture[0u64].stale
+    assert_picture(sys, 0u32)
+    assert !stale(sys.host.picture[0u64])
+    assert sys.guest.gx.pictures == 0u64 && sys.host.renderer[0u64].holds == 0u64
     assert_carry_over(sys.guest.gx.carry_over, 0u8)
     assert sys.guest.video.sprites[1u64].count == 0u32
     // the views have seen nothing of the loaded banks
@@ -456,6 +458,42 @@ fn assert_polygon_refusals(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena
     assert refusal(mut c9, mut c7, mut sys, mut ar)
         .ends_with(": polygon 0: VBottom = 9 is out of range (limit 2)")
     sys.guest.gx.ram.polygons[0u64].v_bottom = 2u32
+    // what the rasteriser would index or shift out of range with
+    sys.guest.gx.ram.polygons[0u64].num_vertices = 1u32
+    sys.guest.gx.ram.polygons[0u64].v_bottom = 0u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0 is in use and has 1 vertex, too few to draw")
+    sys.guest.gx.ram.polygons[0u64].num_vertices = 3u32
+    sys.guest.gx.ram.polygons[0u64].v_bottom = 2u32
+    sys.guest.gx.ram.polygons[0u64].y_top = 9i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0: YTop = 9, but its vertex VTop is at y = 0")
+    sys.guest.gx.ram.polygons[0u64].y_top = 0i32
+    sys.guest.gx.ram.polygons[0u64].y_bottom = 9i32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0: YBottom = 9, but its vertex VBottom is at y = 0")
+    // below line 192 a polygon is not drawn, and YTop stays at the 192 it starts from
+    sys.guest.gx.ram.polygons[0u64].y_top = 192i32
+    sys.guest.gx.ram.polygons[0u64].y_bottom = 255i32
+    sys.guest.gx.ram.vertices[0u64].final_position = [511i32, 255i32]
+    assert refusal(mut c9, mut c7, mut sys, mut ar) == ""
+    sys.guest.gx.ram.polygons[0u64].y_top = 0i32
+    sys.guest.gx.ram.polygons[0u64].y_bottom = 0i32
+    sys.guest.gx.ram.vertices[0u64].final_position = [512i32, 0i32]
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0: vertex 0 is at x = 512, off the screen (limit 511)")
+    sys.guest.gx.ram.vertices[0u64].final_position = [0i32, 256i32]
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": polygon 0: vertex 0 is at y = 256, off the screen (limit 255)")
+    sys.guest.gx.ram.vertices[0u64].final_position = [0i32, 0i32]
+    sys.guest.gx.render.fog_shift = 16u32
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": RenderFogShift = 16 is out of range (limit 15)")
+    sys.guest.gx.render.fog_shift = 0u32
+    sys.guest.gx.render_xpos = 512u16
+    assert refusal(mut c9, mut c7, mut sys, mut ar)
+        .ends_with(": RenderXPos = 512 is out of range (limit 511)")
+    sys.guest.gx.render_xpos = 511u16
     sys.guest.gx.ram.polygons[0u64].vertices[2u64] = geometry.NO_INDEX
     assert refusal(mut c9, mut c7, mut sys, mut ar)
         .ends_with(": polygon 0 is in use and vertex 2 of 3 is missing")
@@ -729,16 +767,18 @@ fn assert_no_views(ar: Arena) {
     assert ar.textures.palettes[131071u64] == 0u8
 }
 
-fn set_picture(mut p: Picture, v: u32) {
-    p.raster.pixels.color[0u64] = v
-    p.raster.pixels.attr[131071u64] = v
-    p.screens[0u64] = v
-    p.screens[98303u64] = v
+fn set_picture(mut sys: Sys, v: u32) {
+    sys.host.picture[0u64].buffers[0u64][0u64] = v
+    sys.host.picture[0u64].buffers[1u64][98303u64] = v
+    sys.host.renderer[0u64].raster.pixels.color[0u64] = v
+    sys.host.renderer[0u64].raster.pixels.attr[131071u64] = v
 }
 
-fn assert_picture(p: Picture, v: u32) {
-    assert p.raster.pixels.color[0u64] == v && p.raster.pixels.attr[131071u64] == v
-    assert p.screens[0u64] == v && p.screens[98303u64] == v
+fn assert_picture(sys: Sys, v: u32) {
+    assert sys.host.picture[0u64].buffers[0u64][0u64] == v
+    assert sys.host.picture[0u64].buffers[1u64][98303u64] == v
+    assert sys.host.renderer[0u64].raster.pixels.color[0u64] == v
+    assert sys.host.renderer[0u64].raster.pixels.attr[131071u64] == v
 }
 
 fn set_carry_over(mut c: render3d.CarryOver, v: u8) {
@@ -754,9 +794,19 @@ fn assert_carry_over(c: render3d.CarryOver, v: u8) {
     assert c.lower_stale == (v != 0u8) && c.inexact == (v != 0u8)
 }
 
-/// Out of line, so that a test holds no picture block on its stack.
+/// Blocks that no frame has left rows of. Out of line, as `start_over`, so that a test holds
+/// no picture block on its stack.
 @inline(never)
-fn start_drawing(mut sys: Sys) { sys.host.picture.push(Picture {}) }
+fn start_drawing(mut sys: Sys) {
+    sys.host.picture.push(Picture {})
+    need_renderer(mut sys)
+}
+
+@inline(never)
+fn start_over(mut sys: Sys) {
+    clear_picture(mut sys.host.picture[0u64])
+    need_renderer(mut sys)
+}
 
 /// Snapshots of a console that draws and of one that does not.
 @c_fn("core_picture_snapshot")
@@ -767,35 +817,52 @@ fn picture_snapshot_entry(mut ar: Arena) -> u32 {
     start_drawing(mut sys)
     let kept: Vec<Snapshot> = one_snapshot()
 
-    // twice, because the second snapshot reuses the first one's block
+    // twice, because the second snapshot reuses the first one's buffers
     for v in [9u32, 8u32] {
-        set_picture(mut sys.host.picture[0u64], v)
+        set_picture(mut sys, v)
+        sys.host.renderer[0u64].holds = v.to_u64()
         take_snapshot(mut kept[0u64], c9, c7, sys, ar)
-        set_picture(mut sys.host.picture[0u64], 1u32)
-        sys.host.picture[0u64].stale = true
-        sys.guest.gx.carry_over.lower_stale = true
+        set_picture(mut sys, 1u32)
+        mark_missing(mut sys.host.picture[0u64])
+        sys.host.renderer[0u64].holds = 1u64
         restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
-        assert_picture(sys.host.picture[0u64], v)
-        assert !sys.host.picture[0u64].stale && !sys.guest.gx.carry_over.lower_stale
+        assert_picture(sys, v)
+        assert sys.host.renderer[0u64].holds == v.to_u64()
+        assert !stale(sys.host.picture[0u64])
     }
 
-    // the same snapshot in a console that does not draw, and that console's in one that does
+    // in a console that does not draw, the same snapshot leaves out the screens only
     sys.host.picture.clear()
+    sys.host.renderer.clear()
     restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
-    assert sys.host.picture.len() == 0u64
+    assert sys.host.picture.len() == 0u64 && sys.host.renderer[0u64].holds == 8u64
+
+    // blocks of another moment do not outlive a snapshot without any
+    sys.host.renderer.clear()
     take_snapshot(mut kept[0u64], c9, c7, sys, ar)
-    assert kept[0u64].picture.len() == 0u64
+    assert kept[0u64].picture.len() == 0u64 && kept[0u64].renderer.len() == 0u64
+    let plain: u64 = snapshot_bytes(kept[0u64])
     start_drawing(mut sys)
     restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
-    assert sys.host.picture[0u64].stale && sys.guest.gx.carry_over.lower_stale
+    assert stale(sys.host.picture[0u64]) && sys.host.renderer.len() == 0u64
+    let out: [u32; 98304] = [0u32; 98304]
+    assert finished_picture(sys, mut out) is .Some(.RowMissing(_))
 
-    // a stale block is left out
-    set_picture(mut sys.host.picture[0u64], 9u32)
-    sys.host.picture[0u64].stale = false
+    // stale blocks are left out: the screens for one row, the rasteriser when neither of its
+    // layers is of use
+    start_over(mut sys)
     take_snapshot(mut kept[0u64], c9, c7, sys, ar)
-    sys.host.picture[0u64].stale = true
+    assert kept[0u64].picture.len() == 1u64 && kept[0u64].renderer.len() == 1u64
+    assert snapshot_bytes(kept[0u64]) == plain + std.mem.size_of<Renderer>() + std.mem.size_of<Picture>()
+    sys.host.picture[0u64].rows[1u64][191u64] = ROW_MISSING
+    sys.guest.gx.pictures = 1u64
     take_snapshot(mut kept[0u64], c9, c7, sys, ar)
-    assert kept[0u64].picture.len() == 0u64
+    assert kept[0u64].picture.len() == 0u64 && kept[0u64].renderer.len() == 1u64
+    assert snapshot_bytes(kept[0u64]) == plain + std.mem.size_of<Renderer>()
+    sys.guest.gx.lower_was_stale = true
+    take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+    assert kept[0u64].renderer.len() == 0u64
+    assert snapshot_bytes(kept[0u64]) == plain
     1u32
 }
 

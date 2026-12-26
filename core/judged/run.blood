@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `run`: a line of columns after every frame.
+namespace judged;
+
+/// The protocol's column groups in its order.
+const GROUPS: [(str, str); 17] = [
+    ("cpu", "arm9_r15 arm9_cpsr arm9_regs arm9_bank arm7_r15 arm7_cpsr arm7_regs arm7_bank"),
+    ("mainram", "mainram"), ("swram", "swram"), ("wram7", "wram7"), ("itcm", "itcm"), ("dtcm", "dtcm"),
+    ("vram", "vram"), ("palette", "palette"), ("oam", "oam"), ("io", "io"),
+    ("fb", "fb_top fb_bottom"), ("audio", "audio_n audio"), ("audioraw", "audioraw_n audioraw"),
+    ("state", "state"), ("unsaved", "unsaved"),
+    ("events", "events_n events"),
+    ("insns", "arm9_insns_n arm9_insns arm7_insns_n arm7_insns"),
+]
+
+/// The memories that are one column each, and where they lie in the arena.
+const MEMORIES: [(str, u64, u64); 8] = [
+    ("mainram", nds.MAIN_RAM, nds.MAIN_RAM_LEN), ("swram", nds.SWRAM, nds.SWRAM_LEN),
+    ("wram7", nds.WRAM7, nds.WRAM7_LEN), ("itcm", nds.ITCM, nds.ITCM_LEN), ("dtcm", nds.DTCM, nds.DTCM_LEN),
+    ("vram", nds.VRAM, nds.VRAM_LEN), ("palette", nds.PALETTE, nds.PALETTE_LEN), ("oam", nds.OAM, nds.OAM_LEN),
+]
+
+/// Which groups a `--hash` list names.
+fn chosen_groups(list: str) -> Vec<str> fails { Fail } {
+    let wanted: Vec<str> = list.split(",")
+    for w in wanted {
+        if w == "all" || w == "none" { continue }
+        let known: bool = false
+        for (g, _) in GROUPS { if g == w { known = true } }
+        if !known { fail misused("--hash names $w, which is not a column group of this program") }
+    }
+    let out: Vec<str> = Vec.new()
+    let all: bool = wanted.contains("all")
+    for (g, _) in GROUPS {
+        if wanted.contains(g) || (all && g != "state" && g != "events" && g != "insns") { out.push(g.clone()) }
+    }
+    out
+}
+
+fn run(o: Options, image: [u8], mut host: Player, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    let groups: Vec<str> = chosen_groups(o.hash)?
+    let header: str = "frame\tnds_frame\tlag\tlines\tarm9_ts\tarm7_ts\tsys_ts"
+    for (g, columns) in GROUPS { if groups.contains(g) { header = "$header\t${std.text.join(columns.split(" "), "\t")}" } }
+    std.sys.Stdio.write_out("# judge-run v1\n# firmware_sha256 ${sha256_text(image)}\n# start ${unsaved_text(sys)}\n$header\n")?
+    sys.host.tracing = groups.contains("insns")
+    sys.host.log_events = groups.contains("events")
+    let packed: std.bytes.Bytes = std.bytes.Bytes.new()
+    let mixing: bool = groups.contains("audioraw")
+    let mixed: std.bytes.Bytes = std.bytes.Bytes.new()
+    for frame in 0u64..o.frames {
+        nds.trace_reset(mut sys.host.trace[0u64])
+        nds.trace_reset(mut sys.host.trace[1u64])
+        mixed.clear()
+        sys.host.event_log.clear()
+        host.begin_frame(mut sys, mut ar)
+        if mixing { run_frame_mixing(host, mut mixed, mut c9, mut c7, mut sys, mut ar)? } else { run_frame(host, mut c9, mut c7, mut sys, mut ar)? }
+        let line: std.bytes.Bytes = std.bytes.Bytes.new()
+        let lag: u32 = if sys.guest.keys.lag_frame { 1u32 } else { 0u32 }
+        line.push_str("$frame\t${sys.guest.conductor.frames}\t$lag\t${nds.frame_lines(sys)}\t${sys.guest.lines[0u64].ts}\t${sys.guest.lines[1u64].ts}\t${sys.guest.events.now}")
+        for g in groups {
+            match g {
+                "cpu" => {
+                    push_cpu(mut line, c9)
+                    push_cpu(mut line, c7)
+                },
+                "io" => {
+                    let words: std.bytes.Bytes = std.bytes.Bytes.new()
+                    for v in io_values(mut sys, mut ar) { words.push_u32_le(v.value) }
+                    push_hash(mut line, words.view_of())
+                },
+                "fb" => {
+                    let picture: Vec<u8> = take_picture(sys)?
+                    push_hash(mut line, picture[0u64..SCREEN_BYTES])
+                    push_hash(mut line, picture[SCREEN_BYTES..2u64 * SCREEN_BYTES])
+                },
+                "audio" => {
+                    let sound: Vec<u8> = take_sound(mut sys)
+                    push_samples(mut line, sound.view_of())
+                },
+                "audioraw" => push_samples(mut line, mixed.view_of()),
+                "state" => {
+                    let state: Vec<u8> = reference_state(mut c9, mut c7, mut sys, mut ar)
+                    push_hash(mut line, state.view_of())
+                },
+                "unsaved" => push_digest(mut line, unsaved_hash(sys, ar)),
+                "events" => {
+                    packed.clear()
+                    for e in sys.host.event_log {
+                        packed.push_u64_le(e.time)
+                        packed.push_u32_le(e.kind)
+                        for v in e.values { packed.push_u32_le(v) }
+                        packed.push_u32_le(0u32)
+                    }
+                    line.push_str("\t${sys.host.event_log.len()}")
+                    push_hash(mut line, packed.view_of())
+                },
+                "insns" => {
+                    for n in 0u64..2u64 {
+                        line.push_str("\t${sys.host.trace[n].n}")
+                        push_digest(mut line, nds.trace_hash(sys.host.trace[n]))
+                    }
+                },
+                _ => {
+                    for (name, at, len) in MEMORIES { if name == g { push_hash(mut line, ar.b[at..at + len]) } }
+                },
+            }
+        }
+        line.push_byte('\n')
+        std.sys.Stdio.write_out(line.view_of())?
+    }
+    if o.final_state != "" {
+        std.sys.Fs.write(o.final_state.clone(), reference_state(mut c9, mut c7, mut sys, mut ar))?
+    }
+}
+
+/// A tab and the hash of `data`.
+fn push_hash(mut out: std.bytes.Bytes, data: [u8]) { push_digest(mut out, nds.xxh64(data)) }
+
+fn push_digest(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte('\t')
+    out.push_hex(v, 16u64, std.enc.Case.Lower)
+}
+
+/// The number of stereo samples and their hash.
+fn push_samples(mut out: std.bytes.Bytes, samples: [u8]) {
+    out.push_str("\t${samples.len() / 4u64}")
+    push_hash(mut out, samples)
+}
+
+/// R15, CPSR, the hash of R0 to R15 and CPSR, and the hash of the banked registers.
+fn push_cpu(mut out: std.bytes.Bytes, c: nds.Cpu) {
+    for v in [c.r[15u64], c.cpsr] {
+        out.push_byte('\t')
+        out.push_hex(v.to_u64(), 8u64, std.enc.Case.Upper)
+    }
+    let words: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0u64..16u64 { words.push_u32_le(c.r[i]) }
+    words.push_u32_le(c.cpsr)
+    push_hash(mut out, words.view_of())
+    words.clear()
+    for (_, value) in banked(c) { words.push_u32_le(value) }
+    push_hash(mut out, words.view_of())
+}
+
+/// The banked registers with their names in melonDS.
+fn banked(c: nds.Cpu) -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = Vec.new()
+    for i in 0u64..8u64 { out.push(("R_FIQ[$i]", c.r_fiq[i])) }
+    for i in 0u64..3u64 { out.push(("R_SVC[$i]", c.r_svc[i])) }
+    for i in 0u64..3u64 { out.push(("R_ABT[$i]", c.r_abt[i])) }
+    for i in 0u64..3u64 { out.push(("R_IRQ[$i]", c.r_irq[i])) }
+    for i in 0u64..3u64 { out.push(("R_UND[$i]", c.r_und[i])) }
+    out
+}

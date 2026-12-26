@@ -117,8 +117,9 @@ def fewest(catches):
     return sorted(best)
 
 
-def main(plants=PLANTS, suite=remap.HERE, description=__doc__):
-    """`suite` is a directory with cases/; its own plants come from its plants.py."""
+def main(plants=PLANTS, suite=remap.HERE, description=__doc__, record=remap.record, replay=remap.replay):
+    """`suite` is a directory with cases/; its own plants come from its plants.py, and so do
+    `record` and `replay` if it has a check of its own."""
     p = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ref", required=True, help="refcore built with REFCORE_HOOKS=ON")
     p.add_argument("--source", type=Path, default=CORE, help="default: core")
@@ -140,10 +141,10 @@ def main(plants=PLANTS, suite=remap.HERE, description=__doc__):
     bios = remap.zero_bios(work)
 
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        list(pool.map(lambda n: remap.record(n, ref, work / "programs" / n, suite), programs))
+        list(pool.map(lambda n: record(n, ref, work / "programs" / n, suite), programs))
 
         def fails(core, name):
-            found = remap.replay(str(core), work / "programs" / name, name, bios)
+            found = replay(str(core), work / "programs" / name, name, bios)
             if name in expected:
                 return not (found and found.startswith(expected[name]))
             return found is not None

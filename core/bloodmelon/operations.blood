@@ -1,0 +1,241 @@
+/// The table of operations. The command line, the MCP tools, the checks of argument names
+/// and `help` all read it, so none of them can differ from another.
+namespace bloodmelon;
+
+/// One argument. `kind` is its JSON type. `OPERATION.NAME` is the entry of an operation that
+/// uses the name for something else than the others.
+struct Param {
+    name: str,
+    kind: str,
+    about: str,
+}
+
+struct Operation {
+    name: str,
+    about: str,
+    /// The arguments it takes; a name with a `*` before it must be there.
+    params: Vec<str>,
+    /// A command line that works in a directory with `state.mln`, `game.nds` and `bios`,
+    /// after the examples above it.
+    example: str,
+}
+
+fn param(name: str, kind: str, about: str) -> Param {
+    Param { name: name.clone(), kind: kind.clone(), about: about.clone() }
+}
+
+/// Every argument of every operation; operations name the ones they take.
+fn parameters() -> Vec<Param> {
+    [
+        param("session", "string", "The name of an open session: letters, digits, _ . and -, at most 64."),
+        param("state", "string", "A savestate to start from, gzipped or not. Without it the ROM's program is booted."),
+        param("rom", "string", "The cartridge's ROM. A savestate made with a cartridge needs it."),
+        param("save", "string", "Its save memory at insertion; a savestate replaces it and nothing writes the file."),
+        param("bios", "string", "A directory with bios9.bin and bios7.bin. The firmware is the one melonDS generates."),
+        param("stream", "string", "Check the run against a tools/refcore recording that starts at this savestate. Optional."),
+        param("frames", "integer", "Frames to run, default 60, at most 100000. 0 runs nothing and reads the console as it is."),
+        param("from", "integer", "First frame to observe. The frames before run as usual. Frame 0 is the first frame of this run."),
+        param("inputs", "array", "Keys and pen, in frames of this run: {\"at\":10,\"for\":2,\"keys\":[\"B\"],\"touch\":[128,96]} holds them; for is 1 by default. \"every\":8,\"times\":5 repeats it. {\"at\":0,\"each\":[[\"A\"],[],{\"touch\":[1,2]}]} gives one entry a frame. All of it must lie inside the run. Keys: A B SELECT START RIGHT LEFT UP DOWN R L X Y."),
+        param("pokes", "array", "[{\"at\":1,\"addr\":\"0x02000000@u16\",\"op\":\"set\",\"value\":1,\"hold\":false}]. op is set, or, andnot. The write is made before frame at, and before every later one with hold. Each sees the writes before it. If one fails, none of that frame's pokes take effect. No watch lists a poke."),
+        param("expect", "array", "[[\"0x02000000@u32\",\"!=\",0]]. Each must hold before the first frame, or no frame runs."),
+        param("until", "array", "[value, comparison, value]: the run stops after the first frame on which it holds. It needs a frame to run."),
+        param("at_load", "object", "{\"name\": expression}: read once, before the first frame."),
+        param("trace", "object", "{\"name\": expression}: read after every frame; the answer lists the frames where it changed. With frames 0 it is read once."),
+        param("walks", "object", "{\"name\": {\"list\": address, \"next\": 0, \"max\": 64, \"fields\": {..}}} follows the word at node+next until it is 0. {\"array\": address, \"stride\": 16, \"count\": 4, \"fields\": {..}} reads elements. A field is offset@type, or an expression using node."),
+        param("breaks", "array", "[{\"name\":\"x\",\"pc\":\"0x02000000\",\"cpu\":9,\"capture\":{\"name\": expression},\"when\":[..],\"expect_opcode\":\"0xE5D30001\",\"write\":{\"addr\":\"0x02000000@u16\",\"op\":\"set\",\"value\":5}}]. when accepts one comparison or a list of comparisons. Every comparison must hold at the same hit. A hit is recorded before the instruction runs, with r0 to r15, cpsr and seq. seq numbers the hits and watched writes of the run from 0, those not stored included; between the CPUs it is the order of the scheduler's turns, not of their clocks: the ARM9 runs about 64 system clocks, then the ARM7 catches up. write, one or a list, is made before the instruction runs at every hit that passes when and expect_opcode, stored or not and in frames before from too; the hit records what was there before. A value or address can use registers and memory (r0+4@u16); a value is cut to the bytes it goes into. {\"reg\":\"r2\",\"value\":1} writes r0 to r14 of the CPU's mode; pc and cpsr are not offered. All breaks at one pc read before any of them writes. A write takes no clocks and no watch lists it. It does not change the instruction at pc or the one after it, which are already fetched. One that cannot be made (null pointer, hardware register, ROM) is counted in not_written."),
+        param("watches", "array", "[{\"name\":\"x\",\"addr\":\"0x02000000\",\"len\":4,\"cpu\":9}]. Every store, DMA write and sound capture write into the bytes, with the writing instruction's address. Writes by the display capture and Wi-Fi units, pokes and the writes of breaks are not seen. Each write has a seq, as the hits of breaks do; a hit comes before the writes of its instruction."),
+        param("max_hits", "integer", "Most hits and writes stored for each break and watch, default 20000. The rest are counted."),
+        param("keep", "string", "A file for the whole result, for query and compare: a new one, or an earlier kept run to replace."),
+        param("pictures", "boolean", "Draw every frame in this session, so any later run can return pictures. Off by default."),
+        param("media", "object", "{\"pictures\":true,\"sound\":true,\"png\":\"last.png\"}. Each is optional. Reports per-frame XXH64 of the top and bottom BGRA screens and 48 kHz stereo s16le output, plus the last row and the number omitted. keep stores all rows. png writes both screens stacked to a new file at the last observed frame. For pictures in a session, open with pictures true."),
+        param("record", "object", "{\"file\":\"run.cap\",\"pictures\":true,\"sound\":true} writes every observed frame to a new capture file while the run goes on; inspect reads it. pictures and sound are false by default. The answer then has the rows of the last frame only. Leave out keep and max_hits. In a batch give each recording a unique path. See help under recording."),
+        param("hashes", "boolean", "Also list a hash of the console after every observed frame, with frames 0 one of the console as it is. It covers the registers of both CPUs, the clocks, main RAM, shared and ARM7 WRAM, the TCMs, VRAM, the palettes and OAM. It leaves out the registers of the devices, the firmware, the save memory and the Wi-Fi unit's RAM."),
+        param("idle", "integer", "Seconds without a request after which the session ends by itself, 0 never. Default 1800, for branch that of the session."),
+        param("points_mb", "integer", "Most memory the session's points may take, in MiB, 8 to 16384, default 256."),
+        param("name", "string", "The point's name: letters, digits, _ . and -, at most 64."),
+        param("point", "string", "A point of the session."),
+        param("replace", "boolean", "Whether to write over a point or file that is there."),
+        param("as", "string", "The new session's name."),
+        param("file", "string", "The savestate to write."),
+        param("variants", "array", "One object for each run: \"name\" (default its number) and any argument of run, which replaces the one of the batch. 1 to 256 of them."),
+        param("table", "array", "What the answer's table compares, as paths into a variant's result: \"frames\", \"stopped\", \"trace.NAME\" (its last value), \"at_load.NAME\", \"walks.NAME\" (the number of entries of the last change), \"breaks.NAME.hits\", \"watches.NAME.writes\", \"error.code\". Some variant must have the NAME. Default: frames, stopped and every trace and at_load."),
+        param("processes", "integer", "Variants run side by side, default 4, at most 14."),
+        param("command", "array", "Capture query as a list of strings, for example [\"png\",\"run.cap\",\"0\",\"first.png\"]. Give [\"help\"] for syntax."),
+        param("run", "string", "A run kept with \"keep\"."),
+        param("source", "string", "rows (clock, lag and traces), hashes (frame, hash), media (frame, console_frame, top, bottom, samples, audio), hits:NAME, writes:NAME or walk:NAME (one row per entry per frame)."),
+        param("fields", "array", "Column names; walk[2].x reads an entry from rows, walk.end, walk.count and walk.why say how a walk went, name&0xFF masks and name>>8 shifts."),
+        param("where", "array", "A list of [column, ==|!=|<|>|<=|>=|&|!&, value]; a value that starts with 0x is a number and other quoted text is text."),
+        param("changes", "boolean", "Keep rows that differ from the one before in more than frame, seq and clocks."),
+        param("query.frames", "array", "[first, last]: the frames whose rows to read. Default: every observed one."),
+        param("streaks", "boolean", "List runs of consecutive frames."),
+        param("group_by", "array", "Column names: count the rows for each set of values of these columns."),
+        param("limit", "integer", "Rows a page, default 40."),
+        param("sessions.limit", "integer", "Session names per page, 1 to 256. A long reply can stop sooner."),
+        param("points.limit", "integer", "Points per page, 1 to 256."),
+        param("after", "string", "Resume in name order after this session, even if its files are gone."),
+        param("offset", "integer", "Rows to leave out before the page."),
+        param("a", "string", "A kept run."),
+        param("b", "string", "Another kept run."),
+    ]
+}
+
+const CONSOLE: [str; 5] = ["state", "rom", "save", "*bios", "stream"]
+const RUN: [str; 16] = ["frames", "from", "max_hits", "inputs", "pokes", "expect", "until", "at_load", "trace",
+    "walks", "breaks", "watches", "keep", "record", "hashes", "media"]
+
+fn names(list: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(list[i].clone()) }
+    out
+}
+
+fn joined_names(first: [str], second: [str]) -> Vec<str> {
+    let out: Vec<str> = names(first)
+    for i in 0..second.len() { out.push(second[i].clone()) }
+    out
+}
+
+fn operation(name: str, about: str, move params: Vec<str>, example: str) -> Operation {
+    Operation { name: name.clone(), about: about.clone(), params: move params, example: example.clone() }
+}
+
+/// The operations, in an order in which their examples work.
+fn operations() -> Vec<Operation> {
+    // a session takes the place of the console's own arguments
+    let console: Vec<str> = ["session", "state", "rom", "save", "bios", "stream"]
+    let run: Vec<str> = joined_names(console.view_of(), RUN[0u64..RUN.len])
+    let batch: Vec<str> = joined_names(run.view_of(), names(["point", "*variants", "table", "processes"]).view_of())
+    let open: Vec<str> = joined_names(CONSOLE[0u64..5u64], names(["*session", "idle", "points_mb", "pictures", "expect", "at_load"]).view_of())
+    [
+        operation("run",
+            "Runs frames and answers what was asked: with state, rom and bios from a new console that is gone afterwards; with session from where the session's last run stopped. A value of frame f is memory as it is after that frame. console_frame counts frames completed before this run. Add 1 to it for the first completed frame.",
+            run,
+            "bloodmelon run '{\"state\":\"state.mln\",\"rom\":\"game.nds\",\"bios\":\"bios\",\"frames\":30,\"trace\":{\"first\":\"0x02000000@u32\"},\"walks\":{\"table\":{\"array\":\"0x02000000\",\"stride\":16,\"count\":4,\"fields\":{\"x\":\"0@u32\"}}},\"breaks\":[{\"name\":\"entry\",\"pc\":\"0x02000800\",\"capture\":{\"back\":\"lr\",\"top\":\"[sp]\"}}],\"watches\":[{\"name\":\"start\",\"addr\":\"0x02000000\",\"len\":4}],\"keep\":\"a.json\"}'"),
+        operation("inspect",
+            "Reads a compact capture without starting a console. Its commands are ${capture.COMMANDS}. The answer is in result.",
+            names(["*command"]),
+            "bloodmelon inspect '{\"command\":[\"help\"]}'"),
+        operation("query",
+            "Picks rows from a run kept with \"keep\", without running. dropped says that the run counted rows it did not store, so the table is short.",
+            names(["*run", "source", "fields", "where", "frames", "changes", "streaks", "group_by", "limit", "offset"]),
+            "bloodmelon query '{\"run\":\"a.json\",\"fields\":[\"first\",\"table[1].x\"],\"changes\":true}'"),
+        operation("compare",
+            "Finds, for each column two kept runs share, how many rows differ and the first one. rows and media pair by frame, the other tables by row number. Without fields it compares every shared column except the clock of rows and seq, which other breaks and watches number differently; a walk is compared with source walk:NAME. identical is null when nothing differs but a run dropped rows or has a column the other lacks.",
+            names(["*a", "*b", "source", "fields"]),
+            "bloodmelon run '{\"state\":\"state.mln\",\"rom\":\"game.nds\",\"bios\":\"bios\",\"frames\":30,\"trace\":{\"first\":\"0x02000000@u32\"},\"pokes\":[{\"at\":5,\"addr\":\"0x02000000@u32\",\"value\":1}],\"keep\":\"b.json\"}' && bloodmelon compare '{\"a\":\"a.json\",\"b\":\"b.json\",\"fields\":[\"first\"]}'"),
+        operation("open",
+            "Loads a console and keeps it in a session, a process of its own, until close or idle. Time in it moves only during a run. Fails without leaving a session behind when a file cannot be loaded or expect does not hold.",
+            open,
+            "bloodmelon open '{\"session\":\"a\",\"state\":\"state.mln\",\"rom\":\"game.nds\",\"bios\":\"bios\"}'"),
+        operation("point",
+            "Keeps the session's console in memory under a name. A point holds all of it, unlike a savestate.",
+            names(["*session", "*name", "replace"]),
+            "bloodmelon run '{\"session\":\"a\",\"frames\":10,\"inputs\":[{\"at\":0,\"for\":2,\"keys\":[\"A\"]}]}' && bloodmelon point '{\"session\":\"a\",\"name\":\"ten\"}'"),
+        operation("back",
+            "Returns the session to a point. The point stays.",
+            names(["*session", "*point"]),
+            "bloodmelon run '{\"session\":\"a\",\"frames\":10}' && bloodmelon back '{\"session\":\"a\",\"point\":\"ten\"}'"),
+        operation("points",
+            "Lists points, frames and memory. When cut, give next as the following request.",
+            names(["*session", "limit", "offset"]),
+            "bloodmelon points '{\"session\":\"a\"}'"),
+        operation("drop",
+            "Forgets a point.",
+            names(["*session", "*point"]),
+            "bloodmelon point '{\"session\":\"a\",\"name\":\"spare\"}' && bloodmelon drop '{\"session\":\"a\",\"point\":\"spare\"}'"),
+        operation("branch",
+            "Starts another session from a point of one, or from where it is. The two then go their own ways. The new one has no points.",
+            names(["*session", "*as", "point", "idle"]),
+            "bloodmelon branch '{\"session\":\"a\",\"point\":\"ten\",\"as\":\"b\"}'"),
+        operation("save",
+            "Writes a point, or the console as it is, as a savestate that melonDS loads. It never writes over a file unless replace is true. A savestate holds less than a point.",
+            names(["*session", "*file", "point", "replace"]),
+            "bloodmelon save '{\"session\":\"a\",\"point\":\"ten\",\"file\":\"ten.mln\",\"replace\":true}'"),
+        operation("batch",
+            "Runs variants side by side, each from the same console: the session's (at point, or where it is) or a new one. The answer has a result or error for each and a table across them. The session does not move.",
+            batch,
+            "bloodmelon batch '{\"session\":\"a\",\"point\":\"ten\",\"frames\":10,\"trace\":{\"first\":\"0x02000000@u32\"},\"variants\":[{\"name\":\"idle\"},{\"name\":\"press\",\"inputs\":[{\"at\":0,\"keys\":[\"A\"]}]},{\"name\":\"poked\",\"pokes\":[{\"at\":1,\"addr\":\"0x02000000@u32\",\"value\":7}]}]}'"),
+        operation("stop",
+            "Stops the run or batch a session is making for another client. The run answers with what it has. The batch answers with the variants that were done; the others have the error stopped.",
+            names(["*session"]),
+            "bloodmelon stop '{\"session\":\"a\"}'"),
+        operation("sessions",
+            "Lists open sessions. crashed says why others ended and removes their files. unreachable lists those that did not answer. When cut, give next as the following request.",
+            names(["after", "limit"]),
+            "bloodmelon sessions"),
+        operation("close",
+            "Ends a session.",
+            names(["*session"]),
+            "bloodmelon close '{\"session\":\"b\"}' && bloodmelon close '{\"session\":\"a\"}'"),
+        operation("help",
+            "This text.",
+            [],
+            "bloodmelon help"),
+    ]
+}
+
+/// The operation named `name`, or the error for an unknown one.
+fn find_operation(name: str) -> Operation fails { observe.Fail } {
+    let all: Vec<Operation> = operations()
+    let known: Vec<str> = ["mcp"]
+    for i in 0..all.len() { known.push(all[i].name.clone()) }
+    for i in 0..all.len() {
+        if all[i].name == name { return operation(all[i].name, all[i].about, names(all[i].params.view_of()), all[i].example) }
+    }
+    let near: str = observe.closest(name, known.view_of())
+    let next: str = if near != "" { "did you mean $near?" } else { "bloodmelon help lists the operations" }
+    fail observe.failure("usage", "$name is not an operation", next)
+}
+
+fn bare(name: str) -> str {
+    std.text.strip_prefix(name, "*") ?? name.clone()
+}
+
+/// The argument names of `o`, checked against `args`: each must be one of them, and each
+/// with a `*` must be there.
+fn check_arguments(o: Operation, args: std.json.Value) fails { observe.Fail } {
+    let allowed: Vec<str> = []
+    for i in 0..o.params.len() { allowed.push(bare(o.params[i])) }
+    observe.members("", args, allowed.view_of())?
+    for i in 0..o.params.len() {
+        if !std.text.starts_with(o.params[i], "*") { continue }
+        let key: str = bare(o.params[i])
+        let _: std.json.Value = observe.required("", args, key)?
+    }
+}
+
+/// The entry of the argument `name` of the operation `o`: its own, or the one it shares.
+fn find_param(all: [Param], o: Operation, name: str) -> Param {
+    let found: Param = param(name, "string", "")
+    for i in 0..all.len() {
+        if all[i].name == "${o.name}.$name" { return param(name, all[i].kind, all[i].about) }
+        if all[i].name == name { found = param(name, all[i].kind, all[i].about) }
+    }
+    found
+}
+
+/// The JSON Schema of the arguments of `o`.
+fn input_schema(mut w: std.json.Writer, o: Operation) {
+    let all: Vec<Param> = parameters()
+    w.begin_object()
+    w.field_str("type", "object")
+    w.key("properties")
+    w.begin_object()
+    for i in 0..o.params.len() {
+        let p: Param = find_param(all.view_of(), o, bare(o.params[i]))
+        w.key(p.name)
+        w.begin_object()
+        w.field_str("type", p.kind)
+        w.field_str("description", p.about)
+        w.end_object()
+    }
+    w.end_object()
+    w.key("required")
+    w.begin_array()
+    for i in 0..o.params.len() {
+        if std.text.starts_with(o.params[i], "*") { w.str(bare(o.params[i])) }
+    }
+    w.end_array()
+    w.field_bool("additionalProperties", false)
+    w.end_object()
+}

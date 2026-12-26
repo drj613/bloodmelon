@@ -10,6 +10,8 @@ extern service BootTest {
     @c_symbol("core_boot_load") fn load() -> std.ffi.CFn<u64>;
     @c_symbol("core_boot_again") fn again() -> std.ffi.CFn<u64>;
     @c_symbol("core_boot_refusals") fn refusals() -> std.ffi.CFn<u64>;
+    @c_symbol("core_boot_pictures") fn pictures() -> std.ffi.CFn<u64>;
+    @c_symbol("core_boot_sleep") fn sleep() -> std.ffi.CFn<u64>;
 }
 
 const BOOT_ROM_BYTES: u64 = 0x8000
@@ -251,6 +253,98 @@ fn boot_again_entry(mut ar: Arena) -> u32 {
     1u32
 }
 
+/// Frames of a booted console, drawn and not: which of them leave a picture to read.
+@c_fn("core_boot_pictures")
+fn boot_pictures_entry(mut ar: Arena) -> u32 {
+    let rom: Vec<u8> = plain_rom()
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
+    finish_frame(mut c9, mut c7, mut sys, mut ar)
+    assert sys.host.picture.len() == 0u64
+
+    let out: [u32; 98304] = [0u32; 98304]
+    assert finished_picture(sys, mut out) is .Some(.NoBlock)
+    draw_pictures(mut sys)
+    // a block that joins a console that has run holds none of its frames
+    let why: str = match finished_picture(sys, mut out) { .Some(e) => picture_error_text(e), .None => "" }
+    assert why == "row 0 of the picture was left by a frame that was not drawn: draw every frame"
+    for wish in [false, true, false, true, true] {
+        sys.host.draw = wish
+        finish_frame(mut c9, mut c7, mut sys, mut ar)
+        assert (finished_picture(sys, mut out) is .None) == wish
+    }
+    // no program has set a display mode: both screens are white
+    assert out[0u64] == 0xFFFF_FFFFu32 && out[98303u64] == 0xFFFF_FFFFu32
+    console_reset(mut c9, mut c7, mut sys, mut ar)
+    assert finished_picture(sys, mut out) is .None
+    assert out[0u64] == 0u32 && out[98303u64] == 0u32
+
+    // white frames, then one that is not drawn: turning the power off leaves a black picture
+    assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
+    for wish in [true, true, false] {
+        sys.host.draw = wish
+        finish_frame(mut c9, mut c7, mut sys, mut ar)
+    }
+    spi_power_off(mut sys)
+    assert finished_picture(sys, mut out) is .None
+    assert out[0u64] == 0u32 && out[98303u64] == 0u32
+    1u32
+}
+
+/// Runs into the visible lines of a frame, where the console goes to sleep, and to the end
+/// of the blank frame that follows.
+fn sleep_in_mid_frame(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    sys.host.pause_in = 100000u64
+    assert run(mut c9, mut c7, mut sys, mut ar) is Stopped.Paused
+    assert sys.guest.lcd.vcount > 0u32 && sys.guest.lcd.vcount < 191u32
+    enter_sleep(mut sys)
+    finish_frame(mut c9, mut c7, mut sys, mut ar)
+}
+
+/// An interrupt ends sleep mode, and the frame it cut runs to its end.
+fn wake_and_finish(mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    io_write(mut sys, mut ar, ARM7, 32u32, 0x0400_0210u32, 1u32 << IRQ_RTC)
+    set_irq(mut sys, mut ar, ARM7, IRQ_RTC)
+    finish_frame(mut c9, mut c7, mut sys, mut ar)
+}
+
+/// Frames that sleep mode cuts in two, with another wish at the wake-up than at the start,
+/// and one whose start a load has dropped.
+@c_fn("core_boot_sleep")
+fn boot_sleep_entry(mut ar: Arena) -> u32 {
+    let rom: Vec<u8> = plain_rom()
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    draw_pictures(mut sys)
+    assert booted(rom.view_of(), mut c9, mut c7, mut sys, mut ar) is Option.None
+    let out: [u32; 98304] = [0u32; 98304]
+    for start in [true, false] {
+        sys.host.draw = start
+        sleep_in_mid_frame(mut c9, mut c7, mut sys, mut ar)
+        sys.host.draw = !start
+        wake_and_finish(mut c9, mut c7, mut sys, mut ar)
+        assert (finished_picture(sys, mut out) is .None) == start
+        // Row 0 precedes sleep. The last row checks the choice on the other side of it.
+        let front: u64 = (sys.guest.video.back ^ 1u32).to_u64()
+        assert (sys.host.picture[0u64].rows[front][191u64] & ROW_MISSING == 0u8) == start
+    }
+
+    sleep_in_mid_frame(mut c9, mut c7, mut sys, mut ar)
+    let file: Vec<u8> = save_state(mut c9, mut c7, mut sys, mut ar)
+    for wish in [false, true] {
+        assert load_state(file.clone(), mut c9, mut c7, mut sys, mut ar) is Option.None
+        sys.host.draw = wish
+        wake_and_finish(mut c9, mut c7, mut sys, mut ar)
+        assert (finished_picture(sys, mut out) is .None) == wish
+    }
+    // the load dropped the lines before the sleep, and those after it are white
+    assert out[0u64] == 0u32 && out[49151u64] == 0xFFFF_FFFFu32
+    1u32
+}
+
 fn insert_refusal(mut ar: Arena, at: u64, value: u32) -> str {
     let rom: Vec<u8> = plain_rom()
     put_word(mut rom, at, value)
@@ -321,6 +415,18 @@ test "boot: a load of the booted state into a used console gives the booted one"
 test "boot: a used console boots as a new one" {
     provide { std.os.Libc, std.Unsafe } {
         provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.again()) }
+    }
+}
+
+test "boot: a picture after each drawn frame, none after another, and a black one with the power off" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.pictures()) }
+    }
+}
+
+test "boot: a frame that sleep mode cuts goes on as it began, or by the wish of now after a load" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, BootTest, Call } { with_arena(BootTest.sleep()) }
     }
 }
 

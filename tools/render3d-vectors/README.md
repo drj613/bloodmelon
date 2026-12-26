@@ -41,7 +41,8 @@ counts depend on what else the machine is doing.
 | `plant.py --work DIR VECTORS...` | puts ten errors into a copy of the rasteriser, one at a time, and checks that the vectors catch each |
 
 The checker prints the first differences with the file and frame, and exits with 1 if there is
-any. It runs each file twice: drawing every frame, and skipping the frames marked as not wanted.
+any. It runs each file twice: drawing every frame, and skipping the frames marked as not wanted
+that have no shadow mask.
 
 Constructed frames cover every polygon mode, shadow masks and shadows, wireframe, every texture
 format with repeat, flip and clamp, W and Z buffering, equal-depth tests, edge marking, fog,

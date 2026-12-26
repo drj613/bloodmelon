@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from melonDS (GPU.cpp, GPU_Soft.cpp). Copyright 2016-2026 melonDS team.
+
+/// Where the 2D engines draw. At the HBlank of a visible line both engines compose it, the
+/// output stage writes it to a framebuffer row of both screens, display capture to video
+/// memory, and the next line's sprites are drawn. A frame that is not drawn makes only the
+/// pixels a capture reads (capture.blood) and does everything else the same.
+///
+/// A sprite line outlives the line it was drawn for: an engine that is off keeps its last
+/// one. So a sprite draw that a skipped frame does not make is owed, with what it reads,
+/// and made when a composed line needs it.
+namespace nds;
+
+/// What an engine's sprite line (`Video.sprites`) still lacks.
+@derive(Copy)
+pub struct SpriteDebt {
+    /// The sprites are not drawn.
+    draw: bool = false,
+    // what the draw reads, beside the engine's view of VRAM, which changes only when a
+    // later draw looks at it
+    disp_cnt: u32 = 0,
+    obj_enable: u8 = 0,
+    obj_mosaic_line: u32 = 0,
+    line: u32 = 0,
+    /// The engine's 1 KiB of OAM as the draw reads it, kept by a frame that is not drawn.
+    kept: bool = false,
+    oam: [u8; 1024] = [0u8; 1024],
+    /// Nonzero: composing applied the horizontal sprite mosaic of this size to the line.
+    mosaic: u8 = 0,
+}
+
+/// At the HBlank of the scheduler's line `row`, 0 to 191, with VCOUNT at `vcount`, below
+/// 192: the engines compose line `vcount`, which goes to row `row` of both screens.
+@inline(always)
+fn draw_row(mut sys: Sys, mut ar: Arena, row: u32, vcount: u32) {
+    if drawing(sys) {
+        compose_row(mut sys, mut ar, row, vcount)
+        return
+    }
+    if sys.guest.lcd.capture_enable {
+        capture_row(mut sys, mut ar, row, vcount)
+    } else {
+        for n in 0u64..2u64 { skip_composing(mut sys, mut ar, n, row) }
+    }
+    if sys.host.picture.len() != 0u64 {
+        sys.host.picture[0u64].rows[sys.guest.video.back.to_u64()][row.to_u64()] = ROW_MISSING
+    }
+}
+
+/// The line engine `e` composes takes BG0 from the 3D engine.
+fn shows_3d(e: render2d.Engine) -> bool {
+    e.num == 0u32 && e.enabled && e.forced_blank == 0u8 && (e.disp_cnt & 8u32) != 0u32
+        && (e.layer_enable & 1u8) != 0u8
+}
+
+@inline(never)
+fn compose_row(mut sys: Sys, mut ar: Arena, row: u32, vcount: u32) {
+    let layer: [u32; 256] = [0u32; 256]
+    let line_a: [u32; 256] = [0u32; 256]
+    let line_b: [u32; 256] = [0u32; 256]
+    // a picture that was not drawn is made for the first line that shows or captures it
+    if (shows_3d(sys.guest.video.engine[0u64]) || capture_reads(sys, vcount) is .Layer3d)
+        && !line_3d(mut sys, ar, vcount, mut layer) { return }
+    compose(mut sys, mut ar, 0u64, vcount, layer, mut line_a)
+    compose(mut sys, mut ar, 1u64, vcount, layer, mut line_b)
+    output_row(mut sys, mut ar, row, vcount, line_a, line_b, layer)
+}
+
+/// `Renderer2D::DrawScanline` of engine `n`: the line before the output stage.
+fn compose(mut sys: Sys, mut ar: Arena, n: u64, vcount: u32, layer: [u32; 256],
+           mut out: [u32; 256]) {
+    if sys.guest.video.engine[n].enabled && sys.guest.video.engine[n].forced_blank == 0u8 {
+        look_to_compose(mut sys, mut ar, n)
+        pay_sprites(mut sys, ar, n)
+    }
+    if n == 0u64 {
+        render2d.draw_line(mut sys.guest.video.engine[n], mut sys.guest.video.sprites[n], ar.vram_a,
+                           ar.b[PALETTE..PALETTE + PALETTE_LEN], vcount, layer, mut out)
+    } else {
+        render2d.draw_line(mut sys.guest.video.engine[n], mut sys.guest.video.sprites[n], ar.vram_b,
+                           ar.b[PALETTE..PALETTE + PALETTE_LEN], vcount, layer, mut out)
+    }
+    // composed for a capture in a frame that is not drawn, the line has no record to meet
+    if recording(sys) && drawing(sys) { record_draw_scanline(mut sys, n.to_u32(), vcount, out) }
+}
+
+fn output_control(sys: Sys) -> render2d.OutputControl {
+    render2d.OutputControl {
+        master_brightness_a: sys.guest.video.master_brightness_a,
+        master_brightness_b: sys.guest.video.master_brightness_b,
+        capture_cnt: sys.guest.lcd.capture_cnt,
+        capture_enable: sys.guest.lcd.capture_enable,
+        screens_enabled: sys.guest.video.screens_enabled,
+        lcdc_map: sys.guest.vram.maps[MAP_LCDC.to_u64()],
+    }
+}
+
+/// `DrawScanlineA` and `B`: display modes, master brightness and the screen swap. Then
+/// display capture.
+fn output_row(mut sys: Sys, mut ar: Arena, row: u32, vcount: u32, line_a: [u32; 256],
+              line_b: [u32; 256], layer: [u32; 256]) {
+    let out_a: [u32; 256] = [0u32; 256]
+    let out_b: [u32; 256] = [0u32; 256]
+    let block: Option<u32> = render2d.output_line(
+        sys.guest.video.engine[0u64], sys.guest.video.engine[1u64], output_control(sys), vcount, line_a,
+        line_b, layer, sys.guest.video.disp_fifo_buffer, mut ar.b[VRAM..VRAM + 0x8_0000u64], mut out_a,
+        mut out_b)
+    captured(mut sys, ar, vcount, block)
+
+    let back: u64 = sys.guest.video.back.to_u64()
+    let a_on_top: bool = sys.guest.video.screen_swap
+    let top: u64 = row.to_u64() * 256u64
+    let at_a: u64 = if a_on_top { top } else { top + SCREEN_PIXELS }
+    let at_b: u64 = if a_on_top { top + SCREEN_PIXELS } else { top }
+    let _: u64 = std.slice.copy_from(mut sys.host.picture[0u64].buffers[back][at_a..at_a + 256u64],
+                                     out_a[0u64..256u64])
+    let _: u64 = std.slice.copy_from(mut sys.host.picture[0u64].buffers[back][at_b..at_b + 256u64],
+                                     out_b[0u64..256u64])
+    sys.host.picture[0u64].rows[back][row.to_u64()] = 0u8
+}
+
+/// `Renderer2D::DrawSprites` of both engines, `line` being the line the sprites are for.
+/// The draw is owed, and a drawn frame makes it at once. An engine that is off keeps its
+/// line.
+@inline(always)
+fn draw_sprite_lines(mut sys: Sys, mut ar: Arena, line: u32) {
+    if !drawing(sys) {
+        if sys.guest.video.engine[0u64].enabled {
+            look_at(mut sys, mut ar, VIEW_AOBJ)
+            owe_sprites(mut sys.guest.video, mut sys.guest.vram, ar, 0u64, line, true)
+        }
+        if sys.guest.video.engine[1u64].enabled {
+            look_at(mut sys, mut ar, VIEW_BOBJ)
+            owe_sprites(mut sys.guest.video, mut sys.guest.vram, ar, 1u64, line, true)
+        }
+        return
+    }
+    draw_sprites_now(mut sys, mut ar, line)
+}
+
+@inline(never)
+fn draw_sprites_now(mut sys: Sys, mut ar: Arena, line: u32) {
+    for n in 0u64..2u64 {
+        if sys.guest.video.engine[n].enabled {
+            look_at(mut sys, mut ar, if n == 0u64 { VIEW_AOBJ } else { VIEW_BOBJ })
+            owe_sprites(mut sys.guest.video, mut sys.guest.vram, ar, n, line, false)
+        }
+        pay_sprites(mut sys, ar, n)
+        if recording(sys) { record_draw_sprites(mut sys, n.to_u32(), line, sys.guest.video.sprites[n]) }
+    }
+}
+
+/// A draw that is not made at once keeps the OAM it reads.
+fn owe_sprites(mut v: Video, mut vr: Vram, ar: Arena, n: u64, line: u32, keep: bool) {
+    v.owed[n].draw = true
+    v.owed[n].disp_cnt = v.engine[n].disp_cnt
+    v.owed[n].obj_enable = v.engine[n].obj_enable
+    v.owed[n].obj_mosaic_line = v.engine[n].obj_mosaic_line
+    v.owed[n].line = line
+    v.owed[n].kept = keep
+    v.owed[n].mosaic = 0u8
+    let bit: u8 = if n == 0u64 { 1u8 } else { 2u8 }
+    if keep && (vr.oam_copied & bit) == 0u8 {
+        vr.oam_copied |= bit
+        let half: u64 = OAM + n * 1024u64
+        let _: u64 = std.slice.copy_bytes(mut v.owed[n].oam[0u64..1024u64], ar.b[half..half + 1024u64])
+    }
+}
+
+/// The mosaic that composing the last row would leave on engine `n`'s sprite line.
+fn owe_mosaic(mut sys: Sys, ar: Arena, n: u64) {
+    let size: u8 = sys.guest.video.engine[n].obj_mosaic_size[0u64]
+    if size == 0u8 { return }
+    // one mosaic on another is not the second alone
+    if sys.guest.video.owed[n].mosaic != 0u8 && sys.guest.video.owed[n].mosaic != size {
+        pay_sprites(mut sys, ar, n)
+    }
+    sys.guest.video.owed[n].mosaic = size
+}
+
+/// Brings engine `n`'s sprite line up to date.
+fn pay_sprites(mut sys: Sys, ar: Arena, n: u64) {
+    if sys.guest.video.owed[n].draw {
+        if sys.guest.video.owed[n].kept {
+            draw_from_kept(mut sys.guest.video, ar, n)
+        } else {
+            draw_owed(mut sys.guest.video, ar, n, ar.b[OAM..OAM + OAM_LEN])
+        }
+        sys.guest.video.owed[n].draw = false
+    }
+    let mosaic: u8 = sys.guest.video.owed[n].mosaic
+    if mosaic != 0u8 {
+        let e: render2d.Engine = render2d.Engine { num: n.to_u32(), obj_mosaic_size: [mosaic, 0u8] }
+        render2d.sprite_mosaic(e, mut sys.guest.video.sprites[n])
+        sys.guest.video.owed[n].mosaic = 0u8
+    }
+}
+
+@inline(never)
+fn draw_from_kept(mut v: Video, ar: Arena, n: u64) {
+    let oam: [u8; 2048] = [0u8; 2048]
+    let half: u64 = n * 1024u64
+    let _: u64 = std.slice.copy_bytes(mut oam[half..half + 1024u64], v.owed[n].oam[0u64..1024u64])
+    draw_owed(mut v, ar, n, oam)
+}
+
+/// `oam` is both engines' 2 KiB, of which engine `n` reads its half.
+fn draw_owed(mut v: Video, ar: Arena, n: u64, oam: [u8]) requires oam.len() == 2048u64 {
+    let e: render2d.Engine = render2d.Engine {
+        num: n.to_u32(),
+        enabled: true,
+        disp_cnt: v.owed[n].disp_cnt,
+        obj_enable: v.owed[n].obj_enable,
+        obj_mosaic_line: v.owed[n].obj_mosaic_line,
+    }
+    let line: u32 = v.owed[n].line
+    if n == 0u64 { render2d.draw_sprites(e, mut v.sprites[n], ar.vram_a, oam, line) }
+    else { render2d.draw_sprites(e, mut v.sprites[n], ar.vram_b, oam, line) }
+}
+
+/// `Renderer::SwapBuffers`, at the end of a frame.
+fn swap_screens(mut sys: Sys) {
+    sys.guest.video.back ^= 1u32
+    if recording(sys) { record_finish_frame(mut sys, sys.guest.video.back ^ 1u32) }
+}
+
+/// What the reference notes after each HBlank of the first 192 lines, drawn or not: what
+/// row `row` of the two screens holds.
+fn record_row(mut sys: Sys, row: u32) {
+    let back: u64 = sys.guest.video.back.to_u64()
+    let at: u64 = row.to_u64() * 256u64
+    let why: u8 = sys.host.picture[0u64].rows[back][row.to_u64()]
+    let top: u32 = hash_words(sys.host.picture[0u64].buffers[back][at..at + 256u64])
+    let low: u64 = at + SCREEN_PIXELS
+    let bottom: u32 = hash_words(sys.host.picture[0u64].buffers[back][low..low + 256u64])
+    record_output_line(mut sys, row, top, bottom, why != 0u8)
+}

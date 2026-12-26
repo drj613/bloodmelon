@@ -63,7 +63,8 @@ pub fn Raster.start(mut r: Raster, mut carry: CarryOver, registers: RenderRegist
         let index: u64 = ram.render_list[i & (RENDER_LIST - 1)].to_u64() & (POLYGON_RAM - 1)
         if ram.polygons[index].degenerate { continue }
         // without antialiasing nothing renews the lower layer before a mask reads it
-        if ram.polygons[index].is_shadow_mask && carry.lower_stale && !antialias {
+        if ram.polygons[index].is_shadow_mask && ram.polygons[index].y_top < 192
+            && carry.lower_stale && !antialias {
             carry.inexact = true
         }
         r.walks[count & (RENDER_LIST - 1)].setup(index, ram.polygons[index], ram.vertices)
@@ -107,32 +108,27 @@ pub fn Raster.draw_lines(mut r: Raster, mut carry: CarryOver, registers: RenderR
     }
 }
 
-/// For a frame whose picture nobody wants, instead of `start` and `draw_lines`. Only the
-/// shadow stencil reaches the next picture: a frame with a shadow mask is rasterised,
-/// any other just ends the run of mask polygons.
+/// For a frame whose picture nobody wants. Only the shadow stencil reaches the next
+/// picture. True if the frame has a shadow mask: it has to be drawn all the same.
+/// Otherwise nothing is left to do but end the run of mask polygons.
 ///
 /// The lower pixel layer is not brought up to date. It can reach a later picture only
 /// through a stencil built without antialiasing and read with it on. `inexact` is set when
 /// such a stencil is built.
 @overflow(wrap)
-pub fn Raster.skip(mut r: Raster, mut carry: CarryOver, registers: RenderRegisters,
-                   ram: PolygonRam, textures: TextureMemory) {
+pub fn CarryOver.skip(mut carry: CarryOver, ram: PolygonRam) -> bool {
     let polygons_drawn: bool = false
-    let mask_drawn: bool = false
     for i in 0u64..ram.render_count.to_u64() {
         let index: u64 = ram.render_list[i & (RENDER_LIST - 1)].to_u64() & (POLYGON_RAM - 1)
         if ram.polygons[index].degenerate || ram.polygons[index].y_top >= 192 { continue }
+        if ram.polygons[index].is_shadow_mask { return true }
         polygons_drawn = true
-        if ram.polygons[index].is_shadow_mask { mask_drawn = true }
     }
-
-    if mask_drawn {
-        r.start(mut carry, registers, ram, textures)
-        for y in 0i32..192 { r.draw_scanline(mut carry, registers, ram, textures, y) }
-    } else if polygons_drawn {
+    if polygons_drawn {
         carry.shadows.prev_is_mask = false
         carry.lower_stale = true
     }
+    false
 }
 
 /// Copies finished line `y` as the 2D engine reads it, scrolled right to left by the

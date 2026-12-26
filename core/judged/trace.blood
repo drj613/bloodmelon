@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// `trace`: the registers of a CPU before each instruction it runs.
+namespace judged;
+
+const TRACE_STEPS: u64 = 8192
+
+fn trace(o: Options, mut host: Player, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    let log: Option<std.sys.AtomicFile> = if o.events == "" { .None } else {
+        .Some(std.sys.AtomicFile.create(o.events.clone(), 420u32)?)
+    }
+    let result: Result<(), Fail> = try {
+        trace_frames(o, log, mut host, mut c9, mut c7, mut sys, mut ar)?
+        .Ok { value: () }
+    } catch {
+        Fail { status, message } => .Err { error: Fail { status, message } },
+        std.sys.IoError { path, kind } => .Err { error: refused("cannot write $path: $kind") },
+    }
+    if result is .Err { error } {
+        match move log { .None => {}, .Some(file) => std.sys.AtomicFile.abort(move file), }
+        fail error
+    }
+    match move log { .None => {}, .Some(file) => std.sys.AtomicFile.commit(move file)?, }
+    if o.frames < o.to {
+        fail Fail { status: UNFINISHED, message: "trace window not finished within --frames ${o.frames}" }
+    }
+}
+
+fn trace_frames(o: Options, log: Option<std.sys.AtomicFile>, mut host: Player, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    let header: std.bytes.Bytes = std.bytes.Bytes.new()
+    let rows: std.bytes.Bytes = std.bytes.Bytes.new()
+    if log is .Some(file) {
+        rows.push_str("# arm9_insns\tarm7_insns\tsys_ts\tkind\ta\tb\tc\td\n")
+        std.sys.AtomicFile.write_all(file, rows.view_of())?
+        rows.clear()
+    }
+    header.push_str("RCTRACE1")
+    header.push_u32_le(96u32)
+    header.push_u32_le(0u32)
+    std.sys.Stdio.write_out(header.view_of())?
+    for frame in 0u64..std.num.min(o.to, o.frames) {
+        if frame == o.from {
+            sys.host.tracing = true
+            sys.host.binary_trace = true
+            for n in 0u64..2u64 { sys.host.trace[n].index = sys.host.insns[n] }
+        }
+        sys.host.log_events = frame >= o.from && o.events != ""
+        sys.host.event_log.clear()
+        host.begin_frame(mut sys, mut ar)
+        try {
+            if frame < o.from { run_frame(host, mut c9, mut c7, mut sys, mut ar)? } else { trace_frame(host, mut c9, mut c7, mut sys, mut ar)? }
+        } catch {
+            Fail { status: _, message } => fail Fail { status: UNFINISHED, message },
+            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+        }
+        if log is .Some(file) && sys.host.log_events {
+            for e in sys.host.event_log { push_event(mut rows, e) }
+            std.sys.AtomicFile.write_all(file, rows.view_of())?
+            rows.clear()
+        }
+    }
+}
+
+fn push_event(mut out: std.bytes.Bytes, e: nds.TraceEvent) {
+    let name: str = match e.kind {
+        nds.TRACE_IRQ_SET => "irq_set",
+        nds.TRACE_IRQ_TAKEN => "irq_taken",
+        nds.TRACE_DMA_START => "dma_start",
+        nds.TRACE_SCHEDULER => "scheduler",
+        nds.TRACE_IO_WRITE => "io_write",
+        _ => "unknown",
+    }
+    out.push_str("${e.arm9}\t${e.arm7}\t${e.time}\t$name")
+    for v in e.values {
+        out.push_byte('\t')
+        out.push_hex(v.to_u64(), 8u64, std.enc.Case.Upper)
+    }
+    out.push_byte('\n')
+}
+
+/// Records at the same post-fetch boundary as an instruction hash. Drain the
+/// buffer in batches. Each step is either an instruction or the end of a turn.
+fn trace_frame(p: Player, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) needs { std.sys.Stdio } fails { Fail, std.sys.IoError } {
+    loop {
+        sys.host.pause_in = TRACE_STEPS
+        let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
+        if sys.host.trace_bytes.len() != 0u64 {
+            std.sys.Stdio.write_out(sys.host.trace_bytes.view_of())?
+            sys.host.trace_bytes.clear()
+        }
+        match stop {
+            nds.Stopped.Paused => {},
+            nds.Stopped.Frame { lines: _ } => break,
+            nds.Stopped.Error { why } => fail stopped(p, why),
+            _ => fail refused("frame ${p.frame - 1u64}: the core stopped where no stop was set"),
+        }
+    }
+    sys.host.pause_in = 0u64
+}

@@ -1,0 +1,557 @@
+/// A session: one console in a process of its own, which answers on its socket until it is
+/// closed, has had no request for `idle` seconds, or is told to end.
+namespace bloodmelon;
+
+const DEFAULT_IDLE_S: u32 = 1800
+const DEFAULT_POINTS_MB: u32 = 256
+
+const SAVE_NOTE: str = "a savestate holds less than a point: not the divider's and square root's operands, the audio resampler, the renderers' views or the picture, and not the firmware image"
+
+struct Session {
+    name: str,
+    dir: str,
+    /// The descriptor of the held lock.
+    lock: i32,
+    identity: observe.Identity,
+    state: str,
+    rom: str,
+    save: str = "",
+    bios: str = "",
+    /// Bytes of the recording before its first record, 0 without a recording.
+    header: u64 = 0,
+    /// Frames run since the session opened.
+    frame: u64 = 0,
+    /// Why no run can go on, or nothing.
+    broken: str = "",
+    points: Vec<Point> = Vec.new(),
+    points_bytes: u64 = 0,
+    limit_bytes: u64 = 0,
+    idle_s: u32 = 0,
+    closed: bool = false,
+    /// Why the session before under this name ended, if it crashed.
+    replaced: str = "",
+}
+
+fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if path == "" || std.text.starts_with(path, "/") { return path.clone() }
+    "${working_directory()}/$path"
+}
+
+fn find_point(s: Session, name: str) -> u64 fails { observe.Fail } {
+    let known: Vec<str> = []
+    for i in 0..s.points.len() {
+        if s.points[i].name == name { return i }
+        known.push(s.points[i].name.clone())
+    }
+    let near: str = observe.closest(name, known.view_of())
+    let next: str = if near != "" { "did you mean $near?" } else { "points lists them" }
+    fail observe.failure("no_point", "the session has no point $name", next)
+}
+
+fn check_whole(s: Session) fails { observe.Fail } {
+    if s.broken != "" {
+        fail observe.failure("session_broken", "cannot resume the console: ${s.broken}", "go back to a point, or close the session. Runs with frames 0 still read it")
+    }
+}
+
+/// What `sessions` lists.
+fn write_status(mut w: std.json.Writer, s: Session, busy: bool) needs { Posix } {
+    w.begin_object()
+    w.field_str("name", s.name)
+    w.field_u64("pid", std.os.current_pid().to_u64())
+    w.field_u64("frame", s.frame)
+    w.field_bool("busy", busy)
+    w.field_u64("points", s.points.len())
+    w.field_u64("idle_limit_s", s.idle_s.to_u64())
+    w.field_str("rom", s.rom)
+    w.field_str("state", s.state)
+    if s.broken != "" { w.field_str("broken", s.broken) }
+    w.end_object()
+}
+
+fn status_text(s: Session, busy: bool) -> str needs { Posix } {
+    let w: std.json.Writer = std.json.Writer.new()
+    write_status(mut w, s, busy)
+    w.finish()
+}
+
+fn begin_reply() -> std.json.Writer {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", true)
+    w
+}
+
+fn end_reply(move w: std.json.Writer) -> Reply {
+    w.end_object()
+    Reply { text: w.finish(), ok: true }
+}
+
+/// The object `text` with the crash of the session whose name this one took over, if any.
+fn with_replaced(text: str, s: Session) -> str {
+    if s.replaced == "" { return text.clone() }
+    joined_objects(text, "{\"replaced\":${quoted(s.replaced)}}")
+}
+
+/// Closes what only the session's own process may hold, for a child of `fork` that works for
+/// it: the socket, its connections, the descriptor of the signals and the lock.
+fn leave_session(s: Session, mut server: Server) needs { std.sys.Fs, Posix } {
+    server.forget()
+    close_raw(server.signal)
+    close_raw(s.lock)
+    // Diagnostics from a disposable child do not describe the session's exit.
+    try { open_as("/dev/null", std.sys.OpenHow.ReadWrite, 1i32)? } catch {
+        std.sys.IoError { path: _, kind: _ } => Posix.exit_now(1i32),
+    }
+}
+
+/// A run on the session's console. It goes on from where the last one stopped.
+fn session_run(args: std.json.Value, mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) -> Reply needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let own: [str; 1] = ["session"]
+    let q: observe.Request = observe.parse_run_on(args, own[0u64..1u64])?
+    if q.frames != 0u32 { check_whole(s)? }
+    check_outputs(q)?
+    let rec: recorder.Recorder = recorder.Recorder.new(q, s.identity)?
+    server.status = status_text(s, true)
+    server.stop = false
+    let before: u64 = s.frame
+    let ran: Ran = drive(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut server, mut rec)
+    server.status = ""
+    let frames: u64 = ran.results.frames.to_u64()
+    s.frame += frames
+    if sys.host.stream.on { feed.first_frame += frames }
+    if ran.mid_frame || sys.host.stream.fail != 0u32 {
+        s.broken = if ran.results.failed is .Some(f) { "${f.code}: ${f.message}" } else { "stopped" }
+    }
+    let kept: bool = keep_result(q.keep, s.identity, q, mut ran)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("session", s.name)
+    w.field_u64("session_frame", before)
+    w.field_u64("at", s.frame)
+    if s.broken != "" { w.field_str("broken", "no run goes on from here: go back to a point, or close") }
+    w.end_object()
+    let extra: str = joined_objects(w.finish(), ran.recorded)
+    let text: str = answer_within(s.identity, q, ran, REPLY_LIMIT, kept, extra)
+    // what the answer had to leave out stays readable
+    if q.keep == "" && q.record is .None && is_cut(text) {
+        let path: str = last_path(s.dir, s.name)
+        if keep_result(path, s.identity, q, mut ran) {
+            let k: std.json.Writer = std.json.Writer.new()
+            k.begin_object()
+            k.field_str("kept_in", path)
+            k.end_object()
+            text = answer_within(s.identity, q, ran, REPLY_LIMIT, true, joined_objects(extra, k.finish()))
+        } else {
+            text = answer_within(s.identity, q, ran, REPLY_LIMIT, false, extra)
+        }
+    }
+    Reply { text, ok: ran.results.failed is .None }
+}
+
+fn session_point(args: std.json.Value, mut s: Session, c9: nds.Cpu, c7: nds.Cpu, sys: nds.Sys, ar: nds.Arena, feed: nds.Feed) -> Reply fails { observe.Fail } {
+    let name: str = text_of(args, "name")?
+    check_label("name", name)?
+    let replace: bool = flag_of(args, "replace")?
+    check_whole(s)?
+    let old: u64 = s.points.len()
+    for i in 0..s.points.len() {
+        if s.points[i].name == name { old = i }
+    }
+    if old != s.points.len() && !replace {
+        fail observe.failure("point_exists", "the session has a point $name at frame ${s.points[old].frame}", "give \"replace\": true, or another name")
+    }
+    let point: Point = take_point(name, s.frame, c9, c7, sys, ar, feed)
+    let bytes: u64 = point_bytes(point)
+    let freed: u64 = if old != s.points.len() { point_bytes(s.points[old]) } else { 0u64 }
+    let total: u64 = s.points_bytes - freed + bytes
+    if total > s.limit_bytes {
+        fail observe.failure("points_full", "with this one the points would take $total bytes, more than the limit of ${s.limit_bytes}", "drop one, or open the session with a larger points_mb")
+    }
+    s.points_bytes = total
+    if old != s.points.len() { let _: Option<Point> = s.points.try_remove(old) }
+    s.points.push(move point)
+    let w: std.json.Writer = begin_reply()
+    w.field_str("point", name)
+    w.field_u64("frame", s.frame)
+    w.field_u64("bytes", bytes)
+    w.field_u64("total_bytes", total)
+    w.field_u64("limit_bytes", s.limit_bytes)
+    end_reply(move w)
+}
+
+fn session_back(args: std.json.Value, mut s: Session, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut feed: nds.Feed) -> Reply fails { observe.Fail } {
+    let name: str = text_of(args, "point")?
+    let i: u64 = find_point(s, name)?
+    restore_point(s.points[i], s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+    s.frame = s.points[i].frame
+    s.broken = ""
+    let w: std.json.Writer = begin_reply()
+    w.field_str("point", name)
+    w.field_u64("frame", s.frame)
+    end_reply(move w)
+}
+
+fn session_points(s: Session, args: std.json.Value) -> Reply fails { observe.Fail } {
+    let limit: u64 = number_of(args, "limit", 1u32, 256u32, 256u32)?.to_u64()
+    let start: u64 = number_of(args, "offset", 0u32, 0xFFFF_FFFFu32, 0u32)?.to_u64()
+    let end: u64 = if start + limit < s.points.len() { start + limit } else { s.points.len() }
+    let w: std.json.Writer = begin_reply()
+    w.key("points")
+    w.begin_array()
+    for i in start..end {
+        w.begin_object()
+        w.field_str("name", s.points[i].name)
+        w.field_u64("frame", s.points[i].frame)
+        w.field_u64("bytes", point_bytes(s.points[i]))
+        w.end_object()
+    }
+    w.end_array()
+    if end < s.points.len() {
+        w.field_bool("cut", true)
+        w.key("next")
+        w.begin_object()
+        w.field_str("session", s.name)
+        w.field_u64("limit", limit)
+        w.field_u64("offset", end)
+        w.end_object()
+    }
+    w.field_u64("total_bytes", s.points_bytes)
+    w.field_u64("limit_bytes", s.limit_bytes)
+    w.field_u64("frame", s.frame)
+    end_reply(move w)
+}
+
+fn session_drop(args: std.json.Value, mut s: Session) -> Reply fails { observe.Fail } {
+    let name: str = text_of(args, "point")?
+    let i: u64 = find_point(s, name)?
+    s.points_bytes -= point_bytes(s.points[i])
+    let _: Option<Point> = s.points.try_remove(i)
+    let w: std.json.Writer = begin_reply()
+    w.field_str("dropped", name)
+    w.field_u64("total_bytes", s.points_bytes)
+    end_reply(move w)
+}
+
+/// What a child of `fork` writes on its pipe, until it ends.
+fn read_report(fd: i32) -> str needs { std.os.Libc } {
+    let all: Vec<u8> = []
+    while read_some(fd, mut all) {}
+    std.text.from_utf8_lossy(all.view_of())
+}
+
+/// Writes a savestate so that no half of it is ever at `path`, and never over a file unless
+/// `replace`.
+fn write_state(path: str, replace: bool, bytes: [u8]) needs { std.sys.Fs, std.os.Libc, Posix } fails { observe.Fail, std.sys.IoError } {
+    if replace {
+        std.sys.Fs.write_atomic(path.clone(), bytes)?
+        return
+    }
+    let part: str = "$path.part-${std.os.current_pid()}"
+    defer remove_if_there(part)
+    std.sys.Fs.write_atomic(part.clone(), bytes)?
+    try { std.os.link_bytes(std.bytes.of_str(part), std.bytes.of_str(path))? } catch {
+        std.os.Errno { code } => {
+            if code == EEXIST {
+                fail observe.failure("file_exists", "$path is there, and save does not write over it", "name a new file, or give \"replace\": true")
+            }
+            fail observe.failure("io", "cannot make $path: error $code", "name a file on a filesystem with hard links, or give \"replace\": true")
+        },
+    }
+}
+
+/// Writes a point, or the console as it is, as a savestate. A child does it, so that the
+/// session's console stays where it is. It dies with the session.
+fn session_save(args: std.json.Value, mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) -> Reply needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let path: str = text_of(args, "file")?
+    if path == "" { fail observe.bad("file", "an empty path", "name the savestate to write") }
+    let replace: bool = flag_of(args, "replace")?
+    let name: str = text_of(args, "point")?
+    let at: u64 = s.points.len()
+    if name != "" { at = find_point(s, name)? } else { check_whole(s)? }
+    let Option.Some(pipe) = make_pipe() else { fail observe.failure("no_process", "cannot make a pipe", "close other sessions and try again") }
+    let parent: u32 = std.os.current_pid()
+    let child: i32 = Posix.fork()
+    if child == 0i32 {
+        die_with(parent)
+        close_raw(pipe.read)
+        leave_session(s, mut server)
+        let frame: u64 = s.frame
+        if at != s.points.len() {
+            restore_point(s.points[at], s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+            frame = s.points[at].frame
+        }
+        let bytes: Vec<u8> = nds.save_state(mut c9, mut c7, mut sys, mut ar)
+        let report: str = ""
+        try {
+            write_state(path, replace, bytes.view_of())?
+            let w: std.json.Writer = begin_reply()
+            w.field_str("file", path)
+            w.field_u64("bytes", bytes.len())
+            w.field_u64("frame", frame)
+            w.field_str("note", SAVE_NOTE)
+            report = end_reply(move w).text
+        } catch {
+            observe.Fail { code, message, next } => { report = error_text(observe.Fail { code, message, next }) },
+            std.sys.IoError { path: p, kind } => { report = error_text(io_failure(p, kind)) },
+        }
+        let _: bool = write_all_raw(pipe.write, std.bytes.of_str(report))
+        Posix.exit_now(0i32)
+    }
+    close_raw(pipe.write)
+    let report: str = if child > 0i32 { read_report(pipe.read) } else { "" }
+    close_raw(pipe.read)
+    if child > 0i32 { let _: Option<Ended> = reap(child, true) }
+    if report == "" { fail observe.failure("crashed", "the process that wrote $path ended before it was done", "try again") }
+    let ok: bool = !std.text.starts_with(report, "{\"ok\":false")
+    Reply { text: report, ok }
+}
+
+fn listen_on(dir: str, name: str) -> i32 needs { std.sys.Fs, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let path: str = socket_path(dir, name)?
+    // Bind under the lock before replacing the previous owner's log. Leave
+    // that owner's lock file in place for the next crash report.
+    let previous: bool = std.sys.Fs.exists(log_path(dir, name))?
+    errdefer { if !previous { remove_if_there(lock_path(dir, name)) } }
+    if std.sys.Fs.exists(path)? {
+        let entry: std.sys.Stat = std.sys.Fs.stat(path.clone())?
+        if entry.kind is .Other { remove_if_there(path) }
+    }
+    try { std.os.into_raw(std.os.unix_listen(path, 64i32)?) } catch {
+        std.os.Errno { code } => fail observe.failure("no_socket", "cannot listen at $path: error $code", "set BLOODMELON_DIR to a directory you can write"),
+    }
+}
+
+/// The new process of a branch takes over the console it was forked with, under its own
+/// name, lock and socket.
+fn become_branch(name: str, at: u64, mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    // the parent's lock is held through the parent's descriptor, not this one
+    close_raw(s.lock)
+    let lock: i32 = lock_file(lock_path(s.dir, name))?
+    if lock < 0i32 { fail observe.failure("session_exists", "a session $name is open", "close it, or name the new one otherwise") }
+    server.listen = listen_on(s.dir, name)?
+    errdefer remove_session_files(s.dir, name)
+    s.replaced = take_files(s.dir, name)?
+    if s.points.try_remove(at) is .Some(point) {
+        restore_point(point, s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+        s.frame = point.frame
+        s.broken = ""
+    }
+    s.lock = lock
+    s.name = name.clone()
+    s.points = Vec.new()
+    s.points_bytes = 0u64
+}
+
+/// Starts another session from a point, or from where this one is. It returns in both: the
+/// new one has let go of the client, whom this one answers.
+fn session_branch(args: std.json.Value, mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena) -> Reply needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    let name: str = text_of(args, "as")?
+    check_label("as", name)?
+    if name == s.name { fail observe.failure("session_exists", "$name is this session", "name the new one otherwise") }
+    let idle: u32 = number_of(args, "idle", 0u32, 0xFFFF_FFFFu32, s.idle_s)?
+    let point: str = text_of(args, "point")?
+    let at: u64 = s.points.len()
+    if point != "" { at = find_point(s, point)? } else { check_whole(s)? }
+    let _: str = socket_path(s.dir, name)?
+    let Option.Some(pipe) = make_pipe() else { fail observe.failure("no_process", "cannot make a pipe", "close other sessions and try again") }
+    let child: i32 = Posix.fork()
+    if child == 0i32 {
+        // a second fork leaves the new session no child of this one
+        let _: i32 = Posix.setsid()
+        if Posix.fork() != 0i32 { Posix.exit_now(0i32) }
+        close_raw(pipe.read)
+        server.forget()
+        s.replaced = ""
+        let reply: Reply = Reply { text: "", ok: false }
+        try {
+            become_branch(name, at, mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar)?
+            s.idle_s = idle
+            let w: std.json.Writer = begin_reply()
+            w.field_str("session", name)
+            w.field_u64("frame", s.frame)
+            w.field_u64("pid", std.os.current_pid().to_u64())
+            reply = end_reply(move w)
+        } catch {
+            observe.Fail { code, message, next } => { reply = failed(observe.Fail { code, message, next }) },
+            std.sys.IoError { path, kind } => { reply = failed(io_failure(path, kind)) },
+        }
+        let _: bool = write_all_raw(pipe.write, std.bytes.of_str(with_replaced(reply.text, s)))
+        if !reply.ok { Posix.exit_now(1i32) }
+        close_raw(pipe.write)
+        return reply
+    }
+    close_raw(pipe.write)
+    let report: str = if child > 0i32 { read_report(pipe.read) } else { "" }
+    close_raw(pipe.read)
+    if child > 0i32 { let _: Option<Ended> = reap(child, true) }
+    if report == "" { fail observe.failure("crashed", "the new session ended before it answered", "read its log in the sessions' directory") }
+    if std.text.starts_with(report, "{\"ok\":false") { return Reply { text: report, ok: false } }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("from", s.name)
+    if point != "" { w.field_str("point", point) }
+    w.end_object()
+    Reply { text: joined_objects(report, w.finish()), ok: true }
+}
+
+/// One request to an open session.
+fn operate(r: Incoming, mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    if r.cwd != "" && !change_directory(r.cwd) {
+        fail observe.failure("no_dir", "cannot enter ${r.cwd}", "run from a directory that is there")
+    }
+    let op: str = r.op.clone()
+    if op == "run" { return session_run(r.args, mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar)? }
+    if op == "batch" { return batch(r.args, Option.Some(s.name.clone()), mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare)? }
+    if op == "point" { return session_point(r.args, mut s, c9, c7, sys, ar, feed)? }
+    if op == "back" { return session_back(r.args, mut s, mut c9, mut c7, mut sys, mut ar, mut feed)? }
+    if op == "points" { return session_points(s, r.args)? }
+    if op == "drop" { return session_drop(r.args, mut s)? }
+    if op == "save" { return session_save(r.args, mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar)? }
+    if op == "branch" { return session_branch(r.args, mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar)? }
+    if op == "status" { return Reply { text: status_text(s, false), ok: true } }
+    if op == "stop" { return Reply { text: "{\"ok\":true,\"running\":false}", ok: true } }
+    if op == "open" {
+        fail observe.failure("session_exists", "a session ${s.name} is open", "close it, or open one of another name")
+    }
+    if op == "close" {
+        s.closed = true
+        let w: std.json.Writer = begin_reply()
+        w.field_str("session", s.name)
+        w.field_u64("frames", s.frame)
+        return end_reply(move w)
+    }
+    fail observe.failure("version", "this session does not know $op", "close it, then open it again")
+}
+
+/// Answers requests until the session is closed, idle too long or told to end.
+fn serve_requests(mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } {
+    let last: u64 = std.perf.now_ns()
+    while !s.closed && !server.ended {
+        if server.take() is .Some(r) {
+            let reply: Reply = Reply { text: "", ok: false }
+            try { reply = operate(r, mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare)? } catch {
+                observe.Fail { code, message, next } => { reply = failed(observe.Fail { code, message, next }) },
+                std.sys.IoError { path, kind } => { reply = failed(io_failure(path, kind)) },
+            }
+            // the files go first, so that the client finds them gone
+            if s.closed { remove_session_files(s.dir, s.name) }
+            server.reply(reply.text)
+            last = std.perf.now_ns()
+            continue
+        }
+        let left: i32 = if s.idle_s == 0u32 { -1i32 } else {
+            std.os.remaining_ms(last + s.idle_s.to_u64() * 1_000_000_000u64, std.perf.now_ns())
+        }
+        // a client that connected in time may still be sending
+        server.pump(if left == 0i32 && server.connections.len() != 0u64 { 1000i32 } else { left })
+        if left == 0i32 && server.connections.len() == 0u64 && server.queue.len() == 0u64 { break }
+    }
+    if !s.closed { remove_session_files(s.dir, s.name) }
+}
+
+/// The request that opens a session's console, as a run of no frames.
+fn open_request(args: std.json.Value) -> observe.Request fails { observe.Fail } {
+    let own: [str; 4] = ["session", "idle", "points_mb", "pictures"]
+    let q: observe.Request = observe.parse_request(object_without(args, own[0u64..4u64]))?
+    q.frames = 0u32
+    q
+}
+
+/// Loads the console the first request asks for and serves it.
+fn open_session(first: Incoming, mut s: Session, mut server: Server, mut ar: nds.Arena, mut spare: nds.Arena) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    if first.cwd != "" && !change_directory(first.cwd) {
+        fail observe.failure("no_dir", "cannot enter ${first.cwd}", "run from a directory that is there")
+    }
+    let q: observe.Request = open_request(first.args)?
+    s.idle_s = number_of(first.args, "idle", 0u32, 0xFFFF_FFFFu32, DEFAULT_IDLE_S)?
+    s.limit_bytes = number_of(first.args, "points_mb", 8u32, 16384u32, DEFAULT_POINTS_MB)?.to_u64() << 20u64
+    s.state = absolute(q.state)
+    s.rom = absolute(q.rom)
+    s.save = absolute(q.save)
+    s.bios = absolute(q.bios)
+    let rom: std.ReadMap = map_file("rom", q.rom)?
+    defer unmap(move rom)
+    let c9: nds.Cpu = nds.Cpu {}
+    let c7: nds.Cpu = nds.Cpu { num: nds.ARM7 }
+    let sys: nds.Sys = nds.Sys.new()
+    let feed: nds.Feed = nds.Feed { path: "" }
+    if flag_of(first.args, "pictures")? { nds.draw_pictures(mut sys) }
+    s.identity = load(q, rom.view_of(), mut c9, mut c7, mut sys, mut ar, mut feed)?
+    if sys.host.stream.on {
+        s.header = sys.host.stream.pos
+        // the recording is read as the session runs, from whatever directory a request came
+        feed.path = absolute(q.stream)
+    }
+    let none: Server = Server.none()
+    let rec: recorder.Recorder = recorder.Recorder.none()
+    let ran: Ran = drive(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut none, mut rec)
+    let ok: bool = ran.results.failed is .None
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if ok {
+        w.field_str("session", s.name)
+        w.field_u64("pid", std.os.current_pid().to_u64())
+    }
+    w.end_object()
+    let text: str = answer_within(s.identity, q, ran, REPLY_LIMIT, false, with_replaced(w.finish(), s))
+    if !ok { remove_session_files(s.dir, s.name) }
+    server.reply(text)
+    if ok { serve_requests(mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare) }
+}
+
+/// The first `open` to arrive. Others are told the session is not open yet. Nothing once
+/// `opener`, the process that started this one, is gone: another session of the name had
+/// answered it, or it was killed.
+fn first_request(s: Session, opener: str, mut server: Server) -> Option<Incoming> needs { Posix, std.os.Libc } {
+    while "${Posix.getppid()}" == opener && !server.ended {
+        server.pump(100i32)
+        while server.take() is .Some(r) {
+            if r.op == "open" { return Option.Some(move r) }
+            server.reply(error_text(observe.failure("no_session", "${s.name} is being opened", "ask again when open has answered")))
+        }
+    }
+    Option.None
+}
+
+/// The body of `bloodmelon serve DIR NAME OPENER`, which the process OPENER starts for `open`.
+fn serve(dir: str, name: str, opener: str, mut ar: nds.Arena, mut spare: nds.Arena) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Signals, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+    // what the caller of `open` had open would stay open as long as the session: a pipe it
+    // waits to see closed, or a lock it holds
+    let _: i32 = Posix.close_range(3u32, 0xFFFF_FFFFu32, 0i32)
+    let lock: i32 = lock_file(lock_path(dir, name))?
+    // another process serves this name
+    if lock < 0i32 { return 0u8 }
+    let server: Server = Server { listen: listen_on(dir, name)? }
+    errdefer remove_session_files(dir, name)
+    let replaced: str = take_files(dir, name)?
+    let signals: Vec<std.sys.Signal> = [std.sys.Signal.Term, std.sys.Signal.Int, std.sys.Signal.Hup]
+    let watcher: std.sys.SignalWatcher = std.sys.Signals.open(signals)?
+    defer close_watcher(move watcher)
+    if std.sys.Signals.poll_fd(watcher) is .Some(fd) { server.signal = fd.raw_fd() }
+    let s: Session = Session {
+        name: name.clone(), dir: dir.clone(), lock,
+        identity: observe.Identity { build: "", bios: "", rom: "", save: "", state: "", stream: "" },
+        state: "", rom: "", replaced,
+    }
+    let Option.Some(first) = first_request(s, opener, mut server) else {
+        remove_session_files(dir, name)
+        return 0u8
+    }
+    let refused: str = ""
+    try { open_session(first, mut s, mut server, mut ar, mut spare)? } catch {
+        observe.Fail { code, message, next } => { refused = error_text(observe.Fail { code, message, next }) },
+        std.sys.IoError { path, kind } => { refused = error_text(io_failure(path, kind)) },
+    }
+    if refused != "" {
+        remove_session_files(dir, name)
+        server.reply(with_replaced(refused, s))
+    }
+    0u8
+}
+
+fn close_watcher(move w: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    try { std.sys.Signals.close(move w)? } catch {
+        std.sys.IoError { path: _, kind: _ } => {},
+    }
+}
