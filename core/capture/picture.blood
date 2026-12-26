@@ -75,20 +75,38 @@ fn Pictures.load(mut p: Pictures, c: Capture, i: u64) fails { Error } {
     p.done = 0u64
 }
 
-fn Pictures.draw(mut p: Pictures, at: u64) fails { Error } {
-    let entries: u64 = p.dict.len() / TILE_BYTES
-    let t: u64 = 0u64
-    for ty in 0..PICTURE_HEIGHT / TILE {
-        for tx in 0..WIDTH / TILE {
-            let e: u64 = p.cur[t].to_u64()
-            if e >= entries { fail damaged(at, "a tile number is not in the dictionary") }
-            for r in 0..TILE {
-                let dst: u64 = ((ty * TILE + r) * WIDTH + tx * TILE) * 3u64
-                p.rgb.copy_from_slice(dst, p.dict.view_of(), e * TILE_BYTES + r * 24u64, 24u64)
-            }
-            t += 1u64
-        }
+/// For sequential comparison only. The first picture in a segment is
+/// absolute. In every other picture a zero delta leaves that tile untouched.
+fn Pictures.advance(mut p: Pictures, c: Capture, seq: u64) fails { Error } {
+    let i: u64 = c.segment_of(seq)
+    let s: SegmentEntry = c.index.segments[i]
+    if p.segment != i || p.done == 0u64 || seq != s.first + p.done {
+        p.seek(c, seq)?
+        return
     }
+    let base: u64 = p.done * SCREEN_TILES * 4u64
+    for t in 0..SCREEN_TILES * 2u64 {
+        let v: u32 = std.bytes.load_u16_le(p.numbers, base + t * 2u64).to_u32()
+        if v == 0u32 { continue }
+        p.cur[t] = p.cur[t] ^ v
+        p.draw_tile(t, s.offset)?
+    }
+    p.done += 1u64
+}
+
+fn Pictures.draw_tile(mut p: Pictures, t: u64, at: u64) fails { Error } {
+    let e: u64 = p.cur[t].to_u64()
+    if e >= p.dict.len() / TILE_BYTES { fail damaged(at, "a tile number is not in the dictionary") }
+    let tx: u64 = t % (WIDTH / TILE)
+    let ty: u64 = t / (WIDTH / TILE)
+    for r in 0..TILE {
+        let dst: u64 = ((ty * TILE + r) * WIDTH + tx * TILE) * 3u64
+        p.rgb.copy_from_slice(dst, p.dict.view_of(), e * TILE_BYTES + r * 24u64, 24u64)
+    }
+}
+
+fn Pictures.draw(mut p: Pictures, at: u64) fails { Error } {
+    for t in 0..SCREEN_TILES * 2u64 { p.draw_tile(t, at)? }
 }
 
 /// The pixel `i` of the frame last sought, as 0xRRGGBB. The bottom screen follows the top.

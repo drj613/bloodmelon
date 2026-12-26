@@ -2074,13 +2074,32 @@ class Mcp(Case):
             self.assertEqual(t["inputSchema"]["required"],
                              [a[1:] for a in shown[t["name"]]["arguments"] if a[0] == "*"])
 
+    def test_pixel_changes_in_a_crop(self):
+        pathlib.Path(self.dir, "steps.nds").write_bytes(build_rom(COLOUR9, LEVEL7))
+        self.call("run", {"rom": "steps.nds", "bios": "bios", "frames": 6,
+                          "record": {"file": "run.cap", "pictures": True}})
+        words = ["pixel-changes", "run.cap", "--crop", "10,2,80,7", "--from", "1", "--to", "5"]
+        for flags, count in [([], 3), (["--limit", "2"], 2), (["--count"], 3)]:
+            args = {"command": words + flags}
+            response, failed = self.tool("inspect", args)
+            self.assertFalse(failed, response)
+            self.assertEqual(json.loads(response), self.call("inspect", args))
+            page = json.loads(response)["result"]
+            self.assertEqual((page["compared"], page["count"]), (count, count))
+            self.assertEqual(page["cut"], count < 3)
+            self.assertEqual(page.get("next"), "--from 3" if count == 2 else None)
+            expected = [] if "--count" in flags else [(i + 2, 560) for i in range(count)]
+            self.assertEqual([(r["seq"], r["pixels"]) for r in page["rows"]], expected)
+
     def test_inspect_uses_the_same_queries_and_errors_on_both_connections(self):
         help_text, failed = self.tool("inspect", {"command": ["help"]})
         self.assertFalse(failed)
         self.assertEqual(json.loads(help_text), self.call("inspect", {"command": ["help"]}))
         self.assertIn("verify", json.loads(help_text)["commands"])
+        self.assertIn("pixel-changes", json.loads(help_text)["commands"])
         pathlib.Path(self.dir, "cut.cap").write_bytes(b"bad")
         for words, code in [(["verify", "cut.cap"], "damaged_capture"),
+                            (["pixel-changes", "run.cap", "--count", "--limit", "2"], "bad_request"),
                             (["wav", "cut.cap", ""], "bad_request"),
                             (["info", "cut.cap\0.c"], "bad_request"),
                             (["info", "cut.cap", "--unknown"], "bad_request")]:

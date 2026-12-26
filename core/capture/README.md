@@ -65,6 +65,7 @@ capture sprites FILE [--engine A|B] [--sprite N] [--from SEQ] [--to SEQ] [--onsc
 capture audio FILE [--from SEQ] [--to SEQ] [--samples] [--where OP PEAK] [--skip N] [--limit N]
 capture png FILE SEQ OUT [--crop X,Y,WIDTH,HEIGHT]
 capture changed FILE SEQ SEQ
+capture pixel-changes FILE [--crop X,Y,WIDTH,HEIGHT] [--from SEQ] [--to SEQ] [--limit N | --count]
 capture sheet FILE OUT SEQ... [--columns N] [--crop X,Y,WIDTH,HEIGHT]
 capture diff FILE FILE [--ignore STREAM]... [--first]
 capture wav FILE OUT [--from SEQ] [--to SEQ]
@@ -96,9 +97,9 @@ capture wav FILE OUT [--from SEQ] [--to SEQ]
 
 Every answer is one JSON object on standard output, written as it is produced, with the
 capture's path and identity in `capture`. `watch` and `rows` print at most 1000 rows,
-`sprites` and `audio` at most 128, unless `--limit` says otherwise. An answer that was cut
-has `"cut": true` and `next`, the options that go on from there. Add them to the end of the
-command, where they replace its own:
+`sprites`, `audio` and `pixel-changes` at most 128, unless `--limit` says otherwise.
+An answer that was cut has `"cut": true` and `next`, the options that go on from there. Add them
+to the end of the command, where they replace its own.
 
 ```json
 {"capture":{"path":"run.cap","build":"b1","rom":"","state":"","options":""},"watch":0,
@@ -117,6 +118,35 @@ finds damage, and 2 when the command line is not understood.
 
 The same queries are functions of the package (`watch_query`, `row_query`, `compare_query`
 and the rest), so another program can offer them.
+
+### Changes in a picture
+
+To check when part of the display changes, give a rectangle and a range of pictures.
+
+```sh
+capture pixel-changes run.cap --crop 10,2,80,7 --from 20 --to 24
+```
+
+This compares picture 20 with 21, 21 with 22 and 22 with 23. It reads neither 19 nor 24.
+The rectangle starts at column 10, row 2 and covers 80 columns and 7 rows. Omit
+`--crop` to compare both screens. Row 192 starts the lower screen. `changed` gives
+positions within each screen, so add 192 to the y coordinate of its `bottom` box.
+
+Each changed pair gives one row. The later picture supplies `seq` and `frame`.
+`previous_frame` identifies the earlier one. `pixels` counts a pixel once if any of
+its red, green or blue values changed. The range must include at least two pictures.
+
+`first` and `last` identify the pictures this page compared, even when none changed.
+When splitting a range by hand, start the next range at the last picture of the
+previous one. `frame_gaps` counts pairs whose frame numbers did not advance by one.
+`complete` and `error` describe the recording. An interrupted file may contain only
+a prefix of the run, even when all available pairs fit on one page.
+
+`count` gives the number of changed pairs on this page. `compared` counts all pairs
+on the page, including identical ones. With `--count`, both totals cover the entire
+range and the rows are empty. With `--limit N`, at most N rows appear. If `cut` is
+true, append `next` to the same command. It reads the baseline for the first pair
+on the next page. Summing each count across pages gives the corresponding total.
 
 ### Sprites
 

@@ -11,13 +11,14 @@ pub enum Command {
     Sprites { path: str, query: SpriteQuery },
     Audio { path: str, query: AudioQuery },
     Png { path: str, seq: u64, out: str, crop: Option<Crop> },
+    PixelChanges { path: str, query: PixelQuery },
     Changed { path: str, a: u64, b: u64 },
     Sheet { path: str, out: str, seqs: Vec<u64>, columns: u64, crop: Option<Crop> },
     Diff { a: str, b: str, query: CompareQuery },
     Wav { path: str, out: str, from: u64, to: Option<u64> },
 }
 
-pub const COMMANDS: str = "info, options, verify, watch, rows, sprites, audio, png, changed, sheet, diff, wav"
+pub const COMMANDS: str = "info, options, verify, watch, rows, sprites, audio, png, changed, pixel-changes, sheet, diff, wav"
 
 pub fn usage(command: str) -> str {
     match command {
@@ -30,6 +31,7 @@ pub fn usage(command: str) -> str {
         "audio" => "capture audio FILE [--from SEQ] [--to SEQ] [--samples] [--where OP PEAK] [--skip N] [--limit N]",
         "png" => "capture png FILE SEQ OUT [--crop X,Y,WIDTH,HEIGHT]",
         "changed" => "capture changed FILE SEQ SEQ",
+        "pixel-changes" => "capture pixel-changes FILE [--crop X,Y,WIDTH,HEIGHT] [--from SEQ] [--to SEQ] [--limit N | --count]",
         "sheet" => "capture sheet FILE OUT SEQ... [--columns N] [--crop X,Y,WIDTH,HEIGHT]",
         "diff" => "capture diff FILE FILE [--ignore STREAM]... [--first]",
         _ => "capture wav FILE OUT [--from SEQ] [--to SEQ]",
@@ -256,6 +258,31 @@ fn diff_command(mut w: Words) -> Command fails { Error } {
     Command.Diff { a: w.plain[0u64].clone(), b: w.plain[1u64].clone(), query: move query }
 }
 
+fn pixel_command(mut w: Words) -> Command fails { Error } {
+    let query: PixelQuery = PixelQuery {}
+    let limited: bool = false
+    while w.more() {
+        let word: str = w.next()
+        match word {
+            "--from" => query.from = w.number("--from")?,
+            "--to" => query.to = Option.Some(w.number("--to")?),
+            "--crop" => query.crop = Option.Some(crop(w.value("--crop", "X,Y,WIDTH,HEIGHT")?)?),
+            "--count" => query.count_only = true,
+            "--limit" => {
+                query.limit = w.limit()?
+                limited = true
+            }
+            _ => {
+                if word.starts_with("--") { fail w.unknown(word) }
+                w.plain.push(move word)
+            }
+        }
+    }
+    if limited && query.count_only { fail invalid("use --count for totals or --limit for rows") }
+    w.exactly(1u64)?
+    Command.PixelChanges { path: w.plain[0u64].clone(), query: move query }
+}
+
 fn picture_command(mut w: Words) -> Command fails { Error } {
     let area: Option<Crop> = Option.None
     let columns: u64 = 4u64
@@ -327,6 +354,7 @@ pub fn parse_command(words: [str]) -> Command fails { Error } {
         "rows" => rows_command(mut w)?,
         "sprites" => sprites_command(mut w)?,
         "audio" => audio_command(mut w)?,
+        "pixel-changes" => pixel_command(mut w)?,
         "png" | "changed" | "sheet" => picture_command(mut w)?,
         "diff" => diff_command(mut w)?,
         _ => fail invalid("there is no command $command; the commands are $COMMANDS"),

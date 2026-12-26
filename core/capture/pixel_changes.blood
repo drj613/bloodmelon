@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Consecutive pictures in one capture. Positions refer to the later picture.
+namespace capture;
+
+pub struct PixelQuery {
+    pub crop: Option<Crop> = Option.None,
+    pub from: u64 = 0u64,
+    pub to: Option<u64> = Option.None,
+    pub count_only: bool = false,
+    pub limit: u64 = MEDIA_LIMIT,
+}
+
+/// Count changed pixels, even if several channels change at once. Only the
+/// crop of the preceding picture needs to live past a seek.
+fn pixel_count(before: [u8], current: [u8], a: Crop) -> u64 {
+    let changed: u64 = 0u64
+    let row: u64 = a.width.to_u64() * 3u64
+    for y in 0..a.height.to_u64() {
+        let prev: u64 = row * y
+        let here: u64 = ((y + a.y.to_u64()) * WIDTH + a.x.to_u64()) * 3u64
+        if std.slice.eq(before[prev..prev + row], current[here..here + row]) { continue }
+        for x in 0..a.width.to_u64() {
+            let i: u64 = prev + x * 3u64
+            let j: u64 = here + x * 3u64
+            if before[i] != current[j] || before[i + 1u64] != current[j + 1u64] || before[i + 2u64] != current[j + 2u64] {
+                changed += 1u64
+            }
+        }
+    }
+    changed
+}
+
+fn put_endpoint(mut out: Json, key: str, seq: u64, frame: u64) {
+    out.key(key)
+    out.begin_object()
+    out.field_uint("seq", seq)
+    out.field_uint("frame", frame)
+    out.end_object()
+}
+
+fn crop_screen(a: Crop) -> str {
+    if a.y.to_u64() >= HEIGHT { return "bottom" }
+    if a.y.to_u64() + a.height.to_u64() <= HEIGHT { return "top" }
+    "both"
+}
+
+pub fn pixel_changes(c: Capture, q: PixelQuery, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    if !c.index.pictures { fail invalid("the capture holds no pictures") }
+    let (from, to) = frame_range(c, q.from, q.to)?
+    let a: Crop = area(q.crop)?
+    if to - from < 2u64 {
+        fail invalid("pixel-changes needs at least two pictures in the range. For positions 0 and 1 use --from 0 --to 2. This capture has ${c.index.frames} pictures.")
+    }
+    let p: Pictures = Pictures.new()
+    let s: SegmentData = SegmentData.new()
+    let before: Vec<u8> = Vec.zeroed_u8(a.width.to_u64() * a.height.to_u64() * 3u64)
+    let count: u64 = 0u64
+    let compared: u64 = 0u64
+    let first: u64 = 0u64
+    let gaps: u64 = 0u64
+    let previous: u64 = 0u64
+    let cut: bool = false
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_uint("from", from)
+    out.field_uint("to", to)
+    put_box(mut out, "crop", Option.Some(a))
+    out.field_string("screen", crop_screen(a))
+    out.field_bool("complete", c.index.complete)
+    out.field_string("error", c.index.error)
+    out.key("rows")
+    out.begin_array()
+    for seq in from..to {
+        if !s.holds(seq) { s.load(c, c.segment_of(seq), 0u32)? }
+        let frame: u64 = s.number[seq - s.first]
+        p.advance(c, seq)?
+        if seq == from {
+            first = frame
+        } else {
+            let n: u64 = pixel_count(before.view_of(), p.rgb.view_of(), a)
+            if n > 0u64 {
+                if !q.count_only && count == q.limit {
+                    // This pair belongs to the next page, including its baseline.
+                    cut = true
+                    break
+                }
+                count += 1u64
+                if !q.count_only {
+                    out.begin_object()
+                    out.field_uint("seq", seq)
+                    out.field_uint("frame", frame)
+                    out.field_uint("previous_frame", previous)
+                    out.field_uint("pixels", n)
+                    out.end_object()
+                    out.drain()?
+                }
+            }
+            if frame == 0u64 || frame - 1u64 != previous { gaps += 1u64 }
+            compared += 1u64
+        }
+        previous = frame
+        place(p.rgb.view_of(), a, mut before, a.width.to_u64(), 0u64, 0u64)
+    }
+    out.end_array()
+    out.field_bool("cut", cut)
+    if cut { out.field_string("next", "--from ${from + compared}") }
+    out.field_uint("compared", compared)
+    out.field_uint("count", count)
+    put_endpoint(mut out, "first", from, first)
+    put_endpoint(mut out, "last", from + compared, previous)
+    out.field_uint("frame_gaps", gaps)
+    out.end_object()
+    out.finish()?
+}

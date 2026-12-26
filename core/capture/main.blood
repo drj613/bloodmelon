@@ -88,6 +88,7 @@ fn run_on(c: Capture, command: Command, file: str, mut out: Json) needs { std.sy
             out.append(answer)
             out.finish()?
         }
+        Command.PixelChanges { path: _, query } => pixel_changes(c, query, mut out)?,
         Command.Changed { path: _, a, b } => changed_query(c, a, b, mut out)?,
         Command.Sheet { path: _, out: _, seqs, columns, crop } => {
             let answer: Json = Json.memory()
@@ -116,6 +117,7 @@ fn file_of(command: Command) -> str {
         Command.Sprites { path, query: _ } => path.clone(),
         Command.Audio { path, query: _ } => path.clone(),
         Command.Png { path, seq: _, out: _, crop: _ } => path.clone(),
+        Command.PixelChanges { path, query: _ } => path.clone(),
         Command.Changed { path, a: _, b: _ } => path.clone(),
         Command.Sheet { path, out: _, seqs: _, columns: _, crop: _ } => path.clone(),
         Command.Diff { a, b: _, query: _ } => a.clone(),
