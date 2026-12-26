@@ -13,6 +13,7 @@ usage: tools/check.sh --melonds DIR [--test-roms DIR]
 
 Build the emulator, the judge and the headless reference. Run the unit tests,
 the command and session tests, the judge tests and a synthetic ROM comparison.
+With clang and ld.lld, also check how saving a state affects the 3D display.
 Use a clean melonDS Git checkout at 94f9bf5. Pass --test-roms for the hardware suite.
 For a game, compare twice. Saving state every frame can affect picture reuse.
 With --rom, supply at least one savestate. --states reads .mln files
@@ -155,6 +156,18 @@ export BLOODMELON_REFCORE="$out/ref/refcore" BLOODMELON_BIN="$out/bloodmelon"
 (cd tools/judge && blood build --release -o "$out/judge" .)
 python3 -IBu tools/judge/tests/run.py "$out/judge"
 sha256sum "$out"/{bloodmelon,judged,judge,bios/*.bin} "$BLOODMELON_REFCORE" >"$out/builds.sha256"
+python3 -IBu tools/testroms/reuse/test_reuse.py
+if command -v clang >/dev/null && command -v ld.lld >/dev/null; then
+    echo "Checking 3D picture reuse with and without per-frame saves"
+    if ! python3 -IBu tools/testroms/reuse/reuse.py --judge "$out/judge" --reference "$BLOODMELON_REFCORE" \
+        --candidate "$out/judged" --bios "$out/bios" --out "$out/reuse"; then
+        failed+=(reuse)
+        echo "3D picture reuse check failed" | tee -a "$out/status" >&2
+    fi
+else
+    skips+=(reuse)
+    echo "3D picture reuse check skipped. It needs clang and ld.lld." | tee -a "$out/status"
+fi
 if [[ $test_roms ]]; then
     echo "Running the hardware suite"
     (cd core/nds && blood build --release --lto thin -o "$out/nds" .)

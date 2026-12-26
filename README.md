@@ -47,8 +47,12 @@ tools/check.sh --melonds /path/to/melonDS --test-roms /path/to/test-roms \
     --rom game.nds --save game.sav --states states --input keys.txt --frames 600
 ```
 
-This builds both sides, checks for lost writes, runs the core, client and judge tests,
-then checks the [hardware ROMs](tools/testroms/README.md). It runs the reference twice
+This builds both sides, checks for lost writes and runs the core, client and judge tests.
+With clang and ld.lld on the path, it also builds six small [3D display tests](tools/testroms/reuse/README.md).
+Two of them show a different picture when the emulator saves state every frame.
+The results for both modes are in `reuse/summary.json`.
+
+The command then checks the [hardware ROMs](tools/testroms/README.md). It runs the reference twice
 on the first state and compares both emulators on every frame of every state. The second
 comparison leaves out the per-frame save to check the ordinary rendering path too.
 
