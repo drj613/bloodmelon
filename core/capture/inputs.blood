@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The buttons and the pen of each frame.
+namespace capture;
+
+/// The names of the bits of `Input.keys`, spelled as in a run request.
+const KEY_NAMES: [str; 12] = ["A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y"]
+
+pub struct InputQuery {
+    pub from: u64 = 0u64,
+    pub to: Option<u64> = Option.None,
+    /// Only the first frame of the range and those whose input differs from the frame before.
+    pub changes: bool = false,
+    /// Most rows in one answer.
+    pub limit: u64 = MEDIA_LIMIT,
+}
+
+fn put_input_row(mut out: Json, seq: u64, frame: u64, word: u32) {
+    let i: Input = unpack_input(word)
+    out.begin_object()
+    out.field_uint("seq", seq)
+    out.field_uint("frame", frame)
+    out.field_uint("input", word.to_u64())
+    out.key("keys")
+    out.begin_array()
+    for k in 0..12u64 {
+        if (i.keys >> k.to_u32()) & 1u32 == 0u32 { out.string(KEY_NAMES[k]) }
+    }
+    out.end_array()
+    out.key("touch")
+    if i.touch {
+        out.begin_array()
+        out.uint(i.touch_x.to_u64())
+        out.uint(i.touch_y.to_u64())
+        out.end_array()
+    } else {
+        out.null()
+    }
+    out.end_object()
+}
+
+pub fn input_query(c: Capture, q: InputQuery, mut out: Json) needs { std.sys.Stdio } fails { Error } {
+    let (from, to) = frame_range(c, q.from, q.to)?
+    out.begin_object()
+    put_identity(mut out, "capture", c)
+    out.field_bool("complete", c.index.complete)
+    out.field_string("error", c.index.error)
+    out.key("rows")
+    out.begin_array()
+    let s: SegmentData = SegmentData.new()
+    let before: u32 = 0u32
+    let rows: u64 = 0u64
+    let next: str = ""
+    for seq in from..to {
+        if !s.holds(seq) { s.load(c, c.segment_of(seq), 0u32)? }
+        let word: u32 = s.input[seq - s.first]
+        if !q.changes || seq == from || word != before {
+            if rows == q.limit {
+                next = "--from $seq"
+                break
+            }
+            put_input_row(mut out, seq, s.number[seq - s.first], word)
+            rows += 1u64
+            out.drain()?
+        }
+        before = word
+    }
+    end_rows(mut out, next)
+    out.finish()?
+}

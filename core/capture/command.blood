@@ -8,6 +8,7 @@ pub enum Command {
     Verify { path: str },
     Watch { path: str, query: WatchQuery },
     Rows { path: str, query: RowQuery },
+    Inputs { path: str, query: InputQuery },
     Sprites { path: str, query: SpriteQuery },
     Audio { path: str, query: AudioQuery },
     Png { path: str, seq: u64, out: str, crop: Option<Crop> },
@@ -18,7 +19,7 @@ pub enum Command {
     Wav { path: str, out: str, from: u64, to: Option<u64> },
 }
 
-pub const COMMANDS: str = "info, options, verify, watch, rows, sprites, audio, png, changed, pixel-changes, sheet, diff, wav"
+pub const COMMANDS: str = "info, options, verify, watch, rows, inputs, sprites, audio, png, changed, pixel-changes, sheet, diff, wav"
 
 pub fn usage(command: str) -> str {
     match command {
@@ -27,6 +28,7 @@ pub fn usage(command: str) -> str {
         "verify" => "capture verify FILE",
         "watch" => "capture watch FILE WATCH [--from SEQ] [--to SEQ] [--field OFFSET:TYPE] [--changes] [--where OP VALUE] [--limit N]",
         "rows" => "capture rows FILE TABLE [--from SEQ] [--to SEQ] [--skip N] [--where COLUMN OP VALUE] [--limit N]",
+        "inputs" => "capture inputs FILE [--from SEQ] [--to SEQ] [--changes] [--limit N]",
         "sprites" => "capture sprites FILE [--engine A|B] [--sprite N] [--from SEQ] [--to SEQ] [--onscreen] [--changes] [--skip N] [--limit N]",
         "audio" => "capture audio FILE [--from SEQ] [--to SEQ] [--samples] [--where OP PEAK] [--skip N] [--limit N]",
         "png" => "capture png FILE SEQ OUT [--crop X,Y,WIDTH,HEIGHT]",
@@ -184,6 +186,25 @@ fn rows_command(mut w: Words) -> Command fails { Error } {
     w.exactly(2u64)?
     query.table = w.plain[1u64].clone()
     Command.Rows { path: w.plain[0u64].clone(), query: move query }
+}
+
+fn inputs_command(mut w: Words) -> Command fails { Error } {
+    let query: InputQuery = InputQuery {}
+    while w.more() {
+        let word: str = w.next()
+        match word {
+            "--from" => query.from = w.number("--from")?,
+            "--to" => query.to = Option.Some(w.number("--to")?),
+            "--changes" => query.changes = true,
+            "--limit" => query.limit = w.limit()?,
+            _ => {
+                if word.starts_with("--") { fail w.unknown(word) }
+                w.plain.push(move word)
+            }
+        }
+    }
+    w.exactly(1u64)?
+    Command.Inputs { path: w.plain[0u64].clone(), query: move query }
 }
 
 fn sprites_command(mut w: Words) -> Command fails { Error } {
@@ -352,6 +373,7 @@ pub fn parse_command(words: [str]) -> Command fails { Error } {
         "info" | "options" | "verify" | "wav" => file_command(mut w)?,
         "watch" => watch_command(mut w)?,
         "rows" => rows_command(mut w)?,
+        "inputs" => inputs_command(mut w)?,
         "sprites" => sprites_command(mut w)?,
         "audio" => audio_command(mut w)?,
         "pixel-changes" => pixel_command(mut w)?,

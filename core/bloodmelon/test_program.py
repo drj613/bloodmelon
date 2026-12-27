@@ -1776,6 +1776,51 @@ class Recording(Case):
                               record=dict(options["record"], file="again.cap")))
         self.assertTrue(self.inspect("diff", "run.cap", "again.cap")["same"])
 
+    def test_inputs_lists_the_keys_and_the_pen_of_each_frame(self):
+        self.recorded(frames=9, inputs=[
+            {"at": 2, "for": 3, "keys": ["Y", "A", "SELECT"], "touch": [10, 191]},
+            {"at": 5, "keys": ["A"]}])
+        first = self.inspect("info", "run.cap")["first_frame"]
+        files = sorted(os.listdir(self.dir))
+        held = [([], None)] * 2 + [(["A", "SELECT", "Y"], [10, 191])] * 3 \
+            + [(["A"], None)] + [([], None)] * 3
+        words = [0xFFF] * 2 + [0xBF0A27FA] * 3 + [0xFFE] + [0xFFF] * 3
+        want = [{"seq": n, "frame": first + n, "input": words[n], "keys": keys, "touch": touch}
+                for n, (keys, touch) in enumerate(held)]
+        answer = self.inspect("inputs", "run.cap")
+        self.assertEqual((answer["complete"], answer["error"], answer["cut"]), (True, "", False))
+        self.assertEqual(answer["rows"], want)
+        self.assertEqual(self.inspect("inputs", "run.cap", "--from", 4, "--to", 6)["rows"],
+                         want[4:6])
+        self.assertEqual(self.inspect("inputs", "run.cap", "--from", 9)["rows"], [])
+        page = self.inspect("inputs", "run.cap", "--changes", "--from", 2, "--limit", 2)
+        self.assertEqual((page["rows"], page["cut"], page["next"]),
+                         ([want[2], want[5]], True, "--from 6"))
+        rest = self.inspect("inputs", "run.cap", "--changes", "--from", 2, "--limit", 2,
+                            *page["next"].split())
+        self.assertEqual((rest["rows"], rest["cut"]), ([want[6]], False))
+        for words, code in [(["--skip", "1"], "bad_request"), (["--limit", "0"], "bad_request"),
+                            (["--from", "-1"], "bad_request"), (["--to", "10"], "capture")]:
+            self.refused(code, "inspect", {"command": ["inputs", "run.cap", *words]})
+        self.assertEqual(sorted(os.listdir(self.dir)), files)
+
+    def test_inputs_refuses_damage_and_says_when_the_file_is_cut(self):
+        self.recorded(frames=70)
+        path = pathlib.Path(self.dir, "run.cap")
+        whole = path.read_bytes()
+        second = whole.index(b"SEG1", whole.index(b"SEG1") + 4)
+        block = second + 12 + struct.unpack_from("<I", whole, second + 4)[0]
+        path.write_bytes(whole[:block] + bytes([whole[block] ^ 1]) + whole[block + 1:])
+        damaged = {"command": ["inputs", "run.cap", "--changes"]}
+        self.refused("damaged_capture", "inspect", damaged)
+        self.assertNotIn("result", json.loads(self.raw("inspect", damaged).stdout))
+        path.write_bytes(whole[:block])
+        answer = self.inspect("inputs", "run.cap", "--changes")
+        self.assertEqual((answer["complete"], len(answer["rows"])), (False, 1))
+        self.refused("capture", "inspect", {"command": ["inputs", "run.cap", "--to", "65"]})
+        path.write_bytes(whole[:20])
+        self.refused("capture", "inspect", {"command": ["inputs", "run.cap"]})
+
     def test_held_inputs_do_not_expand_in_the_header(self):
         plan = [{"at": 4, "for": 99996, "keys": ["A"]}]
         r = self.recorded(frames=100000, until=[KEYS, "==", 1022], inputs=plan)
@@ -2130,6 +2175,7 @@ class Mcp(Case):
         self.assertEqual(json.loads(help_text), self.call("inspect", {"command": ["help"]}))
         self.assertIn("verify", json.loads(help_text)["commands"])
         self.assertIn("pixel-changes", json.loads(help_text)["commands"])
+        self.assertIn("inputs", json.loads(help_text)["commands"])
         pathlib.Path(self.dir, "cut.cap").write_bytes(b"bad")
         for words, code in [(["verify", "cut.cap"], "damaged_capture"),
                             (["pixel-changes", "run.cap", "--count", "--limit", "2"], "bad_request"),

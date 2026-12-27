@@ -79,6 +79,7 @@ fn run_on(c: Capture, command: Command, file: str, mut out: Json) needs { std.sy
         Command.Options { path: _, from } => options_query(c, from, mut out)?,
         Command.Watch { path: _, query } => watch_query(c, query, mut out)?,
         Command.Rows { path: _, query } => row_query(c, query, mut out)?,
+        Command.Inputs { path: _, query } => input_query(c, query, mut out)?,
         Command.Sprites { path: _, query } => sprite_query(c, query, mut out)?,
         Command.Audio { path: _, query } => audio_query(c, query, mut out)?,
         Command.Png { path: _, seq, out: _, crop } => {
@@ -114,6 +115,7 @@ fn file_of(command: Command) -> str {
         Command.Verify { path } => path.clone(),
         Command.Watch { path, query: _ } => path.clone(),
         Command.Rows { path, query: _ } => path.clone(),
+        Command.Inputs { path, query: _ } => path.clone(),
         Command.Sprites { path, query: _ } => path.clone(),
         Command.Audio { path, query: _ } => path.clone(),
         Command.Png { path, seq: _, out: _, crop: _ } => path.clone(),

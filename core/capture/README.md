@@ -61,6 +61,7 @@ capture options FILE [--from BYTE]
 capture verify FILE
 capture watch FILE WATCH [--from SEQ] [--to SEQ] [--field OFFSET:TYPE] [--changes] [--where OP VALUE] [--limit N]
 capture rows FILE TABLE [--from SEQ] [--to SEQ] [--skip N] [--where COLUMN OP VALUE] [--limit N]
+capture inputs FILE [--from SEQ] [--to SEQ] [--changes] [--limit N]
 capture sprites FILE [--engine A|B] [--sprite N] [--from SEQ] [--to SEQ] [--onscreen] [--changes] [--skip N] [--limit N]
 capture audio FILE [--from SEQ] [--to SEQ] [--samples] [--where OP PEAK] [--skip N] [--limit N]
 capture png FILE SEQ OUT [--crop X,Y,WIDTH,HEIGHT]
@@ -85,6 +86,7 @@ capture wav FILE OUT [--from SEQ] [--to SEQ]
   before. With `--where` it lists the changed frames where the condition holds. The first
   frame where a condition holds is `--where ... --limit 1`.
 - `rows --where` takes `cpu`, `clock` or a number column.
+- `inputs` lists the buttons and the pen of each frame. See [Inputs](#inputs).
 - `sprites` decodes the watches of sprite memory (OAM): the 1024 bytes at 0x07000000 are
   engine A's 128 sprites, those at 0x07000400 engine B's. See [Sprites](#sprites).
 - `audio` lists each frame's sound, or each sample. See [Sound](#sound).
@@ -97,7 +99,7 @@ capture wav FILE OUT [--from SEQ] [--to SEQ]
 
 Every answer is one JSON object on standard output, written as it is produced, with the
 capture's path and identity in `capture`. `watch` and `rows` print at most 1000 rows,
-`sprites`, `audio` and `pixel-changes` at most 128, unless `--limit` says otherwise.
+`inputs`, `sprites`, `audio` and `pixel-changes` at most 128, unless `--limit` says otherwise.
 An answer that was cut has `"cut": true` and `next`, the options that go on from there. Add them
 to the end of the command, where they replace its own.
 
@@ -147,6 +149,20 @@ on the page, including identical ones. With `--count`, both totals cover the ent
 range and the rows are empty. With `--limit N`, at most N rows appear. If `cut` is
 true, append `next` to the same command. It reads the baseline for the first pair
 on the next page. Summing each count across pages gives the corresponding total.
+
+### Inputs
+
+```json
+{"seq":12,"frame":1012,"input":168439802,"keys":["A","SELECT"],"touch":[10,10]}
+```
+
+- `input` is the stored word. [Header](#header) lists its bits. A held button is 0 there.
+- `keys` names the held buttons, in bit order and as a `run` request spells them.
+- `touch` is the pen's x and y, or null while the pen is up.
+- `--changes` lists the first frame of the range, then each frame whose `input` differs from
+  the frame before. The frame before `--from` does not count.
+- `complete` and `error` say how the recording ended. If `complete` is false, the file was
+  cut and the answer has only the frames before the cut.
 
 ### Sprites
 

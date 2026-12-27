@@ -1085,3 +1085,132 @@ test "pixel changes: a late first seek rebuilds the baseline even with no tile c
         assert p.pixel(PIXELS + 5u64) == 0x40_5060u32
     }
 }
+
+/// Frame n has the input that `words[n]` packs.
+fn input_bytes(words: [u32]) -> Vec<u8> fails { Error } {
+    let setup: Setup = declarations(false)
+    setup.watches.clear()
+    let w: Writer = Writer.new(setup)?
+    let f: Frame = Frame.new()
+    let pixels: [u32] = []
+    for n in 0..words.len() {
+        f.clear()
+        f.number = 1000u64 + n
+        f.input = unpack_input(words[n])
+        w.add(f, pixels, pixels)?
+    }
+    w.finish("")
+    std.slice.to_vec(w.out)
+}
+
+fn input_row(seq: u64, word: u64, keys: str, touch: str) -> str {
+    "{\"seq\":$seq,\"frame\":${1000u64 + seq},\"input\":$word,\"keys\":[$keys],\"touch\":$touch}"
+}
+
+fn input_rows(c: Capture, options: str) -> str needs { std.sys.Stdio, std.sys.Fs } {
+    between(answer(c, "inputs run.cap$options"), "\"rows\":[", "],\"cut\":false}")
+}
+
+test "inputs: each of the 12 buttons has its name, and all of them keep the order" {
+    provide { std.sys.Host } {
+        let words: Vec<u32> = [0xFFFu32, 0u32]
+        for i in 0u32..12u32 { words.push(0xFFFu32 & ~(1u32 << i)) }
+        let c: Capture = opened(input_bytes(words)?)?
+        defer { c.close() }
+        let all: str = "\"A\",\"B\",\"SELECT\",\"START\",\"RIGHT\",\"LEFT\",\"UP\",\"DOWN\",\"R\",\"L\",\"X\",\"Y\""
+        let names: Vec<str> = all.split(",")
+        let want: Vec<str> = [input_row(0u64, 4095u64, "", "null"), input_row(1u64, 0u64, all, "null")]
+        for i in 0..12u64 { want.push(input_row(2u64 + i, words[2u64 + i].to_u64(), names[i], "null")) }
+        let out: str = answer(c, "inputs run.cap")
+        assert out.starts_with("{\"capture\":{\"path\":\"test\",")
+        assert out.contains("},\"complete\":true,\"error\":\"\",\"rows\":[")
+        assert between(out, "\"rows\":[", "],\"cut\":false}") == std.text.join(want, ",")
+    }
+}
+
+test "inputs: the pen has a place only while it is down" {
+    provide { std.sys.Host } {
+        // The third word keeps a place with the pen up. The last closes the lid.
+        let words: [u32; 5] = [0xFFFu32, 0xBFC8_2FFEu32, 0xBFC8_0FFFu32, 0x2FFFu32, 0x1FFFu32]
+        let c: Capture = opened(input_bytes(words)?)?
+        defer { c.close() }
+        let rows: Vec<str> = [
+            input_row(0u64, 4095u64, "", "null"),
+            input_row(1u64, 0xBFC8_2FFEu64, "\"A\"", "[200,191]"),
+            input_row(2u64, 0xBFC8_0FFFu64, "", "null"),
+            input_row(3u64, 0x2FFFu64, "", "[0,0]"),
+            input_row(4u64, 0x1FFFu64, "", "null"),
+        ]
+        assert input_rows(c, "") == std.text.join(rows, ",")
+        // Every word differs from the one before it.
+        assert input_rows(c, " --changes") == std.text.join(rows, ",")
+        assert input_rows(c, " --from 1 --to 2") == rows[1u64]
+        assert answer(c, "inputs run.cap --from 2 --to 2").contains("\"rows\":[],\"cut\":false}")
+        assert answer(c, "inputs run.cap --from 5").contains("\"rows\":[],\"cut\":false}")
+        let one: Capture = opened(input_bytes(words[1u64..2u64])?)?
+        defer { one.close() }
+        assert input_rows(one, " --changes") == input_row(0u64, 0xBFC8_2FFEu64, "\"A\"", "[200,191]")
+    }
+}
+
+test "inputs: changes start at --from and go on across a segment and a cut" {
+    provide { std.sys.Host } {
+        let words: Vec<u32> = []
+        for n in 0..70u64 {
+            words.push(if n < 10u64 { 0xFFFu32 } else if n < 63u64 { 0xFFEu32 } else if n < 65u64 { 0xFFDu32 } else { 0xFFFu32 })
+        }
+        let c: Capture = opened(input_bytes(words)?)?
+        defer { c.close() }
+        let at_10: str = input_row(10u64, 4094u64, "\"A\"", "null")
+        let at_63: str = input_row(63u64, 4093u64, "\"B\"", "null")
+        let at_65: str = input_row(65u64, 4095u64, "", "null")
+        let later: str = "$at_10,$at_63,$at_65"
+        assert input_rows(c, " --changes") == "${input_row(0u64, 4095u64, "", "null")},$later"
+        assert input_rows(c, " --changes --from 10") == later
+        // The first frame of the range is there even when it repeats the frame before it.
+        assert input_rows(c, " --changes --from 11 --to 65") == "${input_row(11u64, 4094u64, "\"A\"", "null")},$at_63"
+        assert input_rows(c, " --changes --from 64") == "${input_row(64u64, 4093u64, "\"B\"", "null")},$at_65"
+        assert answer(c, "inputs run.cap --changes --from 10 --limit 1").contains("\"rows\":[$at_10],\"cut\":true,\"next\":\"--from 63\"}")
+        assert answer(c, "inputs run.cap --from 62 --to 64 --limit 1").contains("],\"cut\":true,\"next\":\"--from 63\"}")
+        assert answer(c, "inputs run.cap --from 62 --to 64 --limit 2").contains("\"cut\":false}")
+        for limit in 1u64..5u64 { assert paged(c, "inputs run.cap --changes --from 10", limit) == later }
+        assert paged(c, "inputs run.cap", 9u64) == input_rows(c, "")
+        let long: Vec<u32> = Vec.filled(129u64, 0xFFFu32)
+        let d: Capture = opened(input_bytes(long)?)?
+        defer { d.close() }
+        assert answer(d, "inputs run.cap").contains("\"cut\":true,\"next\":\"--from 128\"}")
+    }
+}
+
+test "inputs: a bad option, a bad range and damage are refused, and a cut file says so" {
+    provide { std.sys.Host } {
+        let data: Vec<u8> = input_bytes(Vec.filled(70u64, 0xFFFu32))?
+        let c: Capture = opened(std.slice.to_vec(data.view_of()))?
+        defer { c.close() }
+        let q: str = "inputs run.cap"
+        let bad: [(str, str); 8] = [
+            ("inputs", "usage: capture inputs FILE [--from SEQ] [--to SEQ] [--changes] [--limit N]"),
+            ("$q 1", "usage: capture inputs FILE"),
+            ("$q --skip 1", "inputs does not take --skip"),
+            ("$q --limit 0", "--limit takes a number of at least 1"),
+            ("$q --from x", "--from takes a number, not x"),
+            ("$q --to", "--to takes a number; usage: capture inputs FILE"),
+            ("$q --to 71", "there are no positions 0 to 71"),
+            ("$q --from 3 --to 2", "there are no positions 3 to 2"),
+        ]
+        for i in 0..8u64 { assert answer(c, bad[i].0).starts_with(bad[i].1) }
+        let second: Segment = c.segment(1u64)?
+        let at: u64 = second.blocks[second.find(BLOCK_FRAMES, 0u64) ?? 0u64].at
+        let flipped: Vec<u8> = std.slice.to_vec(data.view_of())
+        flipped[at] = flipped[at] ^ 1u8
+        let damaged_one: Capture = opened(flipped)?
+        defer { damaged_one.close() }
+        assert answer(damaged_one, "$q --limit 500").starts_with("damaged at byte $at: ")
+        assert answer(damaged_one, "$q --from 64 --changes").starts_with("damaged at byte $at: ")
+        let short_one: Capture = opened(std.slice.to_vec(data[0u64..at]))?
+        defer { short_one.close() }
+        let part: str = answer(short_one, "$q --changes")
+        assert part.contains("},\"complete\":false,\"error\":\"\",\"rows\":[") && part.contains("\"cut\":false}")
+        assert answer(short_one, "$q --to 65").starts_with("there are no positions 0 to 65")
+    }
+}
