@@ -1293,17 +1293,19 @@ class Sessions(Case):
             found = wait_for(lambda: children(pid) or client.poll() is not None)
             if found is not True:
                 child = found[0]
-                stop(child)
-                # step it past what follows the fork
-                for _ in range(50):
-                    if not session_descriptors(child) or file.exists() or not alive(child):
-                        break
-                    os.kill(child, signal.SIGCONT)
+                # A STOP immediately after CONT can arrive before the child
+                # runs even one instruction. Let it drop the inherited handles
+                # before stopping it. Check them again while it is stopped.
+                wait_for(lambda: not session_descriptors(child) or file.exists() or not alive(child),
+                         timeout=2)
+                try:
                     stop(child)
-                if alive(child) and not file.exists():
-                    break
-                if alive(child):
-                    os.kill(child, signal.SIGCONT)
+                    if alive(child) and not file.exists():
+                        break
+                    if alive(child):
+                        os.kill(child, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass  # The complete save won the race. Try a new one.
             self.finish(client)
         else:
             self.fail("no save was stopped before its end")
