@@ -82,7 +82,7 @@ fn Console.frame(mut c: Console, q: observe.Request, frame: u32, mut g: GpuMedia
     g.begin(q, frame, mut c.sys)
     loop {
         let stop: nds.Stopped = nds.run(mut c.c9, mut c.c7, mut c.sys, mut ar)
-        if g.take_stop(q, frame, stop, mut c.sys, ar)? { continue }
+        if g.take_stop(q, frame, stop, mut c.sys, ar) { continue }
         if observe.take_stop(q, frame, stop, mut c.feed, mut c.c9, mut c.c7, mut c.sys, mut ar, mut out)? { break }
     }
     let _: bool = observe.end_frame(q, frame, c.sys, ar, mut out)
@@ -218,6 +218,18 @@ fn lines_that_are_not_drawn(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio
     moved.c9.r[8u64] = 50u32
     let out: observe.Results = observe.Results.new(q)
     nothing_left(moved.run(q, mut ar, mut out), "{} record_failed: media.gpu: frame 0: engine A composes line 20, not 51 | $WITHOUT_GPU")?
+
+    assert moved.sys.guest.conductor.frames == 1u32
+    assert moved.sys.host.until == NEVER
+    let _ = moved.recorded(1u32, mut ar)?
+    assert moved.sys.guest.conductor.frames == 2u32
+    std.sys.Fs.remove_tree("lines")?
+
+    let off: Console = Console.new()
+    off.start(CLOCK, mut ar)
+    off.sys.guest.conductor.off = true
+    let dark: observe.Results = observe.Results.new(q)
+    nothing_left(off.run(q, mut ar, mut dark), "{} record_failed: media.gpu: frame 0: the console powered off before drawing every line | $WITHOUT_GPU")?
 
     let back: Console = Console.new()
     back.start(SET_VCOUNT, mut ar)

@@ -207,7 +207,7 @@ fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: n
         mid_frame = true
         loop {
             let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
-            if gpu.take_stop(q, frame, stop, mut sys, ar)? { continue }
+            if gpu.take_stop(q, frame, stop, mut sys, ar) { continue }
             if observe.take_stop(q, frame, stop, mut feed, mut c9, mut c7, mut sys, mut ar, mut out)? { break }
         }
         mid_frame = false

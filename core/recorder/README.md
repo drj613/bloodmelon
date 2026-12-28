@@ -52,7 +52,7 @@ observe.begin_frame(q, frame, mut feed, mut sys, mut ar)?
 g.begin(q, frame, mut sys)
 loop {
     let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
-    if g.take_stop(q, frame, stop, mut sys, ar)? { continue }
+    if g.take_stop(q, frame, stop, mut sys, ar) { continue }
     if observe.take_stop(q, frame, stop, mut feed, mut c9, mut c7, mut sys, mut ar, mut out)? { break }
 }
 let goes_on: bool = observe.end_frame(q, frame, sys, ar, mut out)
@@ -64,7 +64,9 @@ let made: str = g.finish(mut sys, mut out)
 
 It uses `sys.host.until` to stop the console at each line's events, so the caller cannot use
 that too. A stop there changes nothing in the run. `finish` returns an object with the member
-`gpu_media`. When the run has failed it removes the folder and returns `{}`. Without
+`gpu_media` when it observed at least one frame. It reports a line error at the end of
+the frame so the session can continue. On a recording error or with no observed frames
+it removes the folder and returns `{}`. A later export error leaves the completed files. Without
 `media.gpu` all of these return at once, and the console never stops for them.
 
 ## What the file holds

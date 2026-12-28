@@ -2,7 +2,7 @@
 
 /// Records what the 2D engines read for each line of a run into a new folder of seven files
 /// (../gpu_media). The files grow with every frame. gpu-media.json comes last, so a folder
-/// without it is not a recording. A run or a write that fails leaves no folder.
+/// without it is not a recording. Only a completed recording with observed frames keeps the folder.
 ///
 ///     GpuMedia.new    for the request
 ///     start           after observe.prepare
@@ -31,6 +31,8 @@ pub struct GpuMedia {
     /// `start` has made the folder.
     made: bool,
     bytes: u64,
+    /// Keep the first line error until the frame ends. A session can resume there.
+    line_error: str = "",
     /// The flags of both windows of engine A and engine B as the line starts.
     windows: [[u8; 2]; 2],
 }
@@ -91,14 +93,23 @@ pub fn GpuMedia.begin(g: GpuMedia, q: observe.Request, frame: u32, mut sys: nds.
 
 /// Takes what `nds.run` stopped for. True when the stop was the recording's own, and the
 /// frame goes on.
-pub fn GpuMedia.take_stop(mut g: GpuMedia, q: observe.Request, frame: u32, stop: nds.Stopped, mut sys: nds.Sys, ar: nds.Arena) -> bool fails { observe.Fail } {
+pub fn GpuMedia.take_stop(mut g: GpuMedia, q: observe.Request, frame: u32, stop: nds.Stopped, mut sys: nds.Sys, ar: nds.Arena) -> bool {
     if !g.records(q, frame) || !(stop is .Target) { return false }
-    awake(frame, sys)?
+    if (sys.guest.conductor.cpu_stop & nds.STOP_SLEEP) != 0u32 {
+        g.line_error = SLEEP
+        sys.host.until = NEVER
+        return true
+    }
     let lcd: nds.Event = sys.guest.events.list[nds.EVENT_LCD.to_u64()]
     sys.host.until = lcd.time
     if (sys.guest.lcd.stat[0u64] & STAT_HBLANK) != 0u32 {
         // the next event is that of the next line
-        try { take_line(mut g.recorder, lcd.param - 1u32, g.windows, sys, ar)? } catch { e => fail not_recorded(frame, e) }
+        try { take_line(mut g.recorder, lcd.param - 1u32, g.windows, sys, ar)? } catch {
+            gpu_media.Fault { message } => {
+                g.line_error = message
+                sys.host.until = NEVER
+            }
+        }
     } else {
         for n in 0u64..2u64 { g.windows[n] = [sys.guest.video.engine[n].win0_active, sys.guest.video.engine[n].win1_active] }
     }
@@ -109,24 +120,25 @@ pub fn GpuMedia.take_stop(mut g: GpuMedia, q: observe.Request, frame: u32, stop:
 pub fn GpuMedia.end_frame(mut g: GpuMedia, q: observe.Request, frame: u32, mut sys: nds.Sys, ar: nds.Arena) needs { std.sys.Fs } fails { observe.Fail } {
     if !g.records(q, frame) { return }
     sys.host.until = NEVER
-    awake(frame, sys)?
+    if g.line_error != "" { fail not_recorded(frame, g.line_error) }
+    if (sys.guest.conductor.cpu_stop & nds.STOP_SLEEP) != 0u32 { fail not_recorded(frame, SLEEP) }
     try {
         g.recorder.end_frame(sys.guest.conductor.frames, ar.b[nds.OAM..nds.OAM + nds.OAM_LEN], ar.b[nds.PALETTE..nds.PALETTE + nds.PALETTE_LEN], frame_registers(sys))?
-    } catch { e => fail not_recorded(frame, e) }
+    } catch {
+        gpu_media.Fault { message } => {
+            if nds.powered_off(sys) { fail not_recorded(frame, "the console powered off before drawing every line") }
+            fail not_recorded(frame, message)
+        }
+    }
     g.write_out()?
 }
 
 const WITHOUT_GPU: str = "leave out media.gpu, or end the run before this frame"
 
-fn not_recorded(frame: u32, f: gpu_media.Fault) -> observe.Fail {
-    observe.failure("record_failed", "media.gpu: frame $frame: ${f.message}", WITHOUT_GPU)
-}
+const SLEEP: str = "the console sleeps and draws no lines"
 
-/// Sleep mode ends a frame without its lines.
-fn awake(frame: u32, sys: nds.Sys) fails { observe.Fail } {
-    if (sys.guest.conductor.cpu_stop & nds.STOP_SLEEP) != 0u32 {
-        fail observe.failure("record_failed", "media.gpu: frame $frame: the console sleeps and draws no lines", WITHOUT_GPU)
-    }
+fn not_recorded(frame: u32, message: str) -> observe.Fail {
+    observe.failure("record_failed", "media.gpu: frame $frame: $message", WITHOUT_GPU)
 }
 
 /// Ends the recording. The answer is an object with the member `gpu_media`, or an empty one
@@ -141,6 +153,10 @@ pub fn GpuMedia.finish(mut g: GpuMedia, mut sys: nds.Sys, mut out: observe.Resul
         }
     }
     g.files.clear()
+    if g.recorder.frames() == 0u64 {
+        g.remove(opened)
+        return "{}"
+    }
     if out.failed is .None {
         try { g.describe()? } catch {
             std.sys.IoError { path: _, kind } => out.fail_with(g.lost(0u64, kind)),

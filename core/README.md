@@ -127,11 +127,16 @@ The reply names the folder in `gpu_media` with its frames and bytes. The run nee
 and gives the same results with a recording as without. It can also have `record`, `keep`,
 pictures, sound, breaks and watches. A session or a variant of a batch can write one too.
 
-The files grow while the run goes on, and `gpu-media.json` comes last. If the run or a write
-fails, the folder is removed. A killed run leaves a folder without `gpu-media.json`. These are
-refused with an error: a folder that is already there, a frame in which the console sleeps, a
-frame whose lines are drawn out of order because the program sets VCOUNT, and more than 128 MiB
-of distinct content.
+The files grow while the run goes on. A complete recording ends with `gpu-media.json`.
+The recorder removes its files on failure, or if the run stops before `from` and there
+are no observed frames. In the latter case the answer omits `gpu_media`. A killed run can
+leave an incomplete folder. A later PNG export or result write can fail independently
+of a completed recording.
+
+Use a new folder. Recording fails when the console sleeps, powers off before drawing
+every line, draws lines out of order after a change to VCOUNT, or exceeds 128 MiB of
+distinct content. A line error ends the request at the end of that frame. You can
+continue the session without recording.
 
 ### Recording a run
 

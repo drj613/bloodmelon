@@ -666,6 +666,49 @@ class LinesOfTheEngines(Case):
         self.assertEqual(rows[2]["gpu_media"]["folder"], "two")
         self.assertEqual((self.folder("one"), self.folder("two")), (whole, whole))
 
+    def test_a_line_read_error_leaves_the_session_at_the_frame_boundary(self):
+        # Once, when VCOUNT reaches 50, set it to 20. The first bad line is 51.
+        write_vcount = [
+            0xE3A00301,  # mov r0, #0x04000000
+            0xE3A06014,  # mov r6, #20
+            0xE3A08032,  # mov r8, #50
+            0xE1D050B6,  # ldrh r5, [r0, #6]
+            0xE1550008,  # cmp r5, r8
+            0x01C060B6,  # strheq r6, [r0, #6]
+            0x03A08A01,  # moveq r8, #0x1000
+            0xEAFFFFFA,  # b ldrh
+        ]
+        pathlib.Path(self.dir, "change.nds").write_bytes(build_rom(write_vcount))
+        boot = {"rom": "change.nds", "bios": "bios"}
+        self.call("open", dict(boot, session="move"))
+        error = self.refused("record_failed", "run",
+                             {"session": "move", "frames": 3, "media": {"gpu": "x"}})
+        self.assertIn("engine A composes line 20, not 51", error["message"])
+        self.assertFalse(pathlib.Path(self.dir, "x").exists())
+        next_frame = self.call("run", {"session": "move", "frames": 1, "hashes": True})
+        control = self.call("run", dict(boot, frames=2, hashes=True))
+        self.assertEqual(self.frame("move"), 2)
+        self.assertEqual(next_frame["hashes"], control["hashes"][1:])
+        self.call("close", {"session": "move"})
+
+    def test_stop_before_first_requested_line_produces_no_recording(self):
+        run = dict(self.CONSOLE, frames=6, until=[KEYS, "==", 1022],
+                   inputs=[{"at": 1, "keys": ["A"]}], **{"from": 4})
+        plain = self.call("run", run)
+        self.assertEqual((plain["stopped"], plain["frames"]), ("until", 2))
+        self.assertEqual(self.call("run", dict(run, media={"gpu": "x"})), plain)
+        self.assertFalse(pathlib.Path(self.dir, "x").exists())
+
+    def test_a_later_export_error_preserves_the_completed_gpu_recording(self):
+        _, expected = self.lines("ok", frames=2)
+        self.refused("io", "run", dict(self.CONSOLE, frames=2,
+                                        media={"gpu": "lines", "png": "missing/output.png"}))
+        self.assertEqual(self.folder("lines"), expected)
+        # A missing keep directory is refused before the run.
+        self.refused("io", "run", dict(self.CONSOLE, frames=2, keep="missing/output.json",
+                                        media={"gpu": "absent"}))
+        self.assertFalse(pathlib.Path(self.dir, "absent").exists())
+
     def test_what_is_refused_makes_no_folder(self):
         before = sorted(os.listdir(self.dir))
         for media in ({"gpu": ""}, {"gpu": True}, {"gpu": "a\x00b"}, {"gpu": "x", "png": "./x"}):
