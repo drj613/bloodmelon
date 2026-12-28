@@ -2200,6 +2200,10 @@ class Recording(Case):
             self.assertNotEqual(stamp, empty)
             stamps.append(stamp)
         self.assertEqual(stamps[0], stamps[1])
+        direct = self.call("run", dict(rom, state="sprite.mln", sprite_prelude={"frames": 2},
+                                       frames=1, media={"png": "direct.png"}))
+        self.assertEqual(stamps[0], direct["id"]["sprite_lines"])
+        self.assertEqual(self.screens("direct.png")[0], bytes([251, 0, 0]) * 8 + bytes(256 * 192 * 3 - 24))
         for kind, carry in (("kept", True), ("plain", False)):
             if not carry:
                 self.call("back", {"session": "draw", "point": "start"})
@@ -2209,6 +2213,56 @@ class Recording(Case):
             red = bytes([251, 0, 0]) * 8 if carry else bytes(24)
             self.assertEqual(top[:24], red)
             self.assertEqual(top[24:], bytes(len(top) - 24))
+
+    def test_a_failed_first_sound_write_cannot_create_a_false_load_point(self):
+        def no_room():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (512, 512))
+
+        a = {"session": "a"}
+        self.call("open", dict(self.CONSOLE, **a), preexec=no_room)
+        self.call("point", dict(a, name="safe"))
+        record = {"file": "failed.cap", "sound": True}
+        # Make the header itself bigger than the limit, so writing the
+        # held sound sample fails before instruction execution starts.
+        trace = {f"counter_at_load_{i}": COUNT for i in range(40)}
+        self.refused("record_failed", "run", dict(a, frames=1, record=record, trace=trace,
+                                                 pokes=[{"at": 0, "addr": COUNT, "value": 1234}]))
+        self.assertEqual(self.frame("a"), 0)
+        self.refused("session_broken", "point", dict(a, name="unsafe"))
+        self.call("back", dict(a, point="safe"))
+        self.call("point", dict(a, name="good"))
+        self.assertEqual(self.call("run", dict(a, frames=1))["at"], 1)
+
+    def test_a_sprite_prelude_is_part_of_the_recording(self):
+        p = {"frames": 3, "inputs": [{"at": 1, "keys": ["A"]}]}
+        run = dict(self.CONSOLE, frames=2, record=self.RECORD, sprite_prelude=p)
+        result = self.call("run", run)
+        stamp = result["id"]["sprite_lines"]
+        self.assertRegex(stamp, "^[0-9a-f]{16}$")
+        options = json.loads(self.inspect("info", "run.cap")["capture"]["options"])
+        self.assertEqual(options["sprite_prelude"], p)
+        self.assertEqual(options["sprite_lines"], stamp)
+        self.open("a")
+        self.call("point", {"session": "a", "name": "base"})
+        self.call("run", dict(p, session="a"))
+        back = self.call("back", {"session": "a", "point": "base", "keep_sprite_lines": True})
+        self.assertEqual(stamp, back["sprite_lines"])
+        self.assertEqual(self.call("run", {"session": "a", "frames": 2})["id"], result["id"])
+        self.refused("bad_request", "run", {"session": "a", "frames": 2, "sprite_prelude": p})
+        self.assertEqual(self.frame("a"), 2)
+
+    def test_sprite_prelude_rejects_unreplayable_requests_before_recording(self):
+        for prior in (False, {}, {"frames": 0}, {"frames": 100001},
+                      {"frames": 1, "inputs": [{"at": 1, "keys": ["B"]}]},
+                      {"frames": 1, "record": self.RECORD}, {"frames": 1, "pokes": []}):
+            with self.subTest(prior=prior):
+                self.refused("bad_request", "run", dict(self.CONSOLE, frames=1,
+                                                       sprite_prelude=prior, record=self.RECORD))
+        for extra in ({"state": ""}, {"stream": "not_read"}):
+            self.refused("bad_request", "run", dict(self.CONSOLE, frames=1,
+                                                   sprite_prelude={"frames": 2}, record=self.RECORD, **extra))
+        self.assertFalse(pathlib.Path(self.dir, "run.cap").exists())
 
     def test_carry_requires_a_loaded_point_and_a_boolean(self):
         self.open("a")

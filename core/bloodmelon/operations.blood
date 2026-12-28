@@ -33,6 +33,7 @@ fn parameters() -> Vec<Param> {
         param("save", "string", "Its save memory at insertion; a savestate replaces it and nothing writes the file."),
         param("bios", "string", "A directory with bios9.bin and bios7.bin. The firmware is the one melonDS generates."),
         param("stream", "string", "Check the run against a tools/refcore recording that starts at this savestate. Optional."),
+        param("sprite_prelude", "object", "Standalone state only, without a stream. Run {\"frames\":N,\"inputs\":[...]} first, then restore the state keeping only the two prepared sprite lines. N is 1 to 100000."),
         param("frames", "integer", "Frames to run, default 60, at most 100000. 0 runs nothing and reads the console as it is."),
         param("from", "integer", "First frame to observe. The frames before run as usual. Frame 0 is the first frame of this run."),
         param("inputs", "array", "Keys and pen, in frames of this run: {\"at\":10,\"for\":2,\"keys\":[\"B\"],\"touch\":[128,96]} holds them; for is 1 by default. \"every\":8,\"times\":5 repeats it. {\"at\":0,\"each\":[[\"A\"],[],{\"touch\":[1,2]}]} gives one entry a frame. All of it must lie inside the run. Keys: A B SELECT START RIGHT LEFT UP DOWN R L X Y."),
@@ -113,6 +114,7 @@ fn operations() -> Vec<Operation> {
     let console: Vec<str> = ["session", "state", "rom", "save", "bios", "stream"]
     let run: Vec<str> = joined_names(console.view_of(), RUN[0u64..RUN.len])
     let batch: Vec<str> = joined_names(run.view_of(), names(["point", "*variants", "table", "processes"]).view_of())
+    run.push("sprite_prelude")
     let open: Vec<str> = joined_names(CONSOLE[0u64..5u64], names(["*session", "idle", "points_mb", "pictures", "expect", "at_load"]).view_of())
     [
         operation("run",

@@ -202,9 +202,11 @@ fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: n
             sys.host.audio.overflow = false
         }
         observe.begin_frame(q, frame, mut feed, mut sys, mut ar)?
+        // The frame's pokes and inputs have taken effect even if the first
+        // write of the recording now fails.
+        mid_frame = true
         rec.begin(q, frame, mut sys, mut out)?
         gpu.begin(q, frame, mut sys)
-        mid_frame = true
         loop {
             let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
             if gpu.take_stop(q, frame, stop, mut sys, ar) { continue }
@@ -395,7 +397,7 @@ fn cut_to(move text: str, budget: u64, next: str) -> str {
 }
 
 /// `run` without a session: a console for this one request.
-fn run_alone(q: observe.Request, mut ar: nds.Arena) -> Reply needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+fn run_alone(q: observe.Request, prior: Option<observe.Request>, mut ar: nds.Arena) -> Reply needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
     check_outputs(q)?
     let rom: std.ReadMap = map_file("rom", q.rom)?
     defer unmap(move rom)
@@ -404,8 +406,21 @@ fn run_alone(q: observe.Request, mut ar: nds.Arena) -> Reply needs { std.sys.Fs,
     let sys: nds.Sys = nds.Sys.new()
     let feed: nds.Feed = nds.Feed { path: "" }
     let id: observe.Identity = load(q, rom.view_of(), mut c9, mut c7, mut sys, mut ar, mut feed)?
-    let rec: recorder.Recorder = recorder.Recorder.new(q, id)?
     let server: Server = Server.none()
+    if prior is .Some(first) {
+        let snap: Vec<nds.Snapshot> = Vec.new()
+        snap.push(nds.Snapshot {})
+        nds.take_snapshot(mut snap[0u64], c9, c7, sys, ar)
+        let none: recorder.Recorder = recorder.Recorder.none()
+        let before: Ran = drive(first, mut feed, mut c9, mut c7, mut sys, mut ar, mut server, mut none)
+        if before.results.failed is .Some(f) { fail f.clone() }
+        if before.mid_frame || before.results.frames != first.frames {
+            fail observe.failure("sprite_prelude_incomplete", "the preceding run stopped early", "check the preceding inputs in a separate run")
+        }
+        nds.restore_with_sprites(snap[0u64], mut c9, mut c7, mut sys, mut ar)
+        id.sprite_lines = sprite_lines_digest(sys)
+    }
+    let rec: recorder.Recorder = recorder.Recorder.new(q, id)?
     let ran: Ran = drive(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut server, mut rec)
     let kept: bool = keep_result(q.keep, id, q, mut ran)
     let ok: bool = ran.results.failed is .None

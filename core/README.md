@@ -74,6 +74,17 @@ bloodmelon close  '{"session":"a"}'
   frame zero marks the run even if the lines have no visible pixels. Save the
   preceding inputs separately. The digest identifies their effect and cannot
   replay them. A point with carried lines cannot be used as a fresh load point.
+- For a standalone run from a state, `sprite_prelude` does both runs in one
+  process. Give it a frame count from 1 to 100,000 and any preceding `inputs`.
+  For example, this runs 12 frames, restores the state keeping the prepared
+  sprite lines, then records just one frame.
+
+      bloodmelon run '{"state":"state.mln","rom":"game.nds","bios":"bios","sprite_prelude":{"frames":12,"inputs":[{"at":0,"keys":["A"]}]},"frames":1,"record":{"file":"one.cap","pictures":true}}'
+
+  Only the main run uses the outer inputs, pokes, checks and recording settings.
+  The prelude starts from the same state and cannot use a reference stream.
+  Capture options include both the preceding inputs and the resulting digest.
+  Omit the result field `sprite_lines` when using the options as a new request.
 - `sessions` and `points` list up to 256 entries at once. Set `limit` to request fewer.
   If `cut` is true, pass the whole `next` object to the same command. `sessions` resumes
   in name order after the last name and leaves crash reports on later pages intact.

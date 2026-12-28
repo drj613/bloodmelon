@@ -312,7 +312,8 @@ fn batch_alone(args: std.json.Value, mut ar: nds.Arena, mut spare: nds.Arena) ->
 
 fn run_or_batch(name: str, args: std.json.Value, mut ar: nds.Arena, mut spare: nds.Arena) -> Reply needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
     if name == "batch" { return batch_alone(args, mut ar, mut spare)? }
-    run_alone(observe.parse_request(args)?, mut ar)?
+    let (q, prior) = observe.parse_standalone(args)?
+    run_alone(q, prior, mut ar)?
 }
 
 /// The answer of the operation `name` with the arguments `args`.

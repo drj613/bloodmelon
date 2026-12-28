@@ -730,6 +730,28 @@ fn parse_record(v: std.json.Value, given: std.json.Value, frames: u32) -> Record
 /// Checks a `run` request that loads its own console.
 pub fn parse_request(v: std.json.Value) -> Request fails { Fail } {
     members("", v, RUN_FIELDS[0u64..RUN_FIELDS.len])?
+    parse_console(v)?
+}
+
+/// A standalone run can reproduce the sprite lines prepared before a state
+/// reload. A session or batch already has its initial console.
+pub fn parse_standalone(v: std.json.Value) -> (Request, Option<Request>) fails { Fail } {
+    let .Some(prior) = member(v, "sprite_prelude") else { return (parse_request(v)?, .None) }
+    let names: Vec<str> = []
+    for i in 0u64..RUN_FIELDS.len { names.push(RUN_FIELDS[i].clone()) }
+    names.push("sprite_prelude")
+    members("", v, names.view_of())?
+    let q: Request = parse_console(v)?
+    if q.state == "" || q.stream != "" {
+        fail bad("sprite_prelude", "requires a state without a stream", "use the state to run both sets of inputs")
+    }
+    let fields: [str; 2] = ["frames", "inputs"]
+    members("sprite_prelude", prior, fields[0u64..2u64])?
+    let _: u32 = u32_value("sprite_prelude.frames", required("sprite_prelude", prior, "frames")?, 1u32, MAX_FRAMES)?
+    (move q, .Some(parse_body(prior)?))
+}
+
+fn parse_console(v: std.json.Value) -> Request fails { Fail } {
     let state: str = path_field(v, "state")?
     let rom: str = path_field(v, "rom")?
     if state == "" && rom == "" { fail bad("state", "missing", "name the savestate to run from, or a ROM to boot") }
