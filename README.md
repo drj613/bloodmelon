@@ -11,7 +11,8 @@ branch into another session.
 
 The console renders both screens, mixes sound and captures display lines into
 video memory. A run can write a [recording](core/recorder/README.md) for later
-[queries](core/capture/README.md). See the [known limits](core/README.md#known-limits)
+[queries](core/capture/README.md), or [what the 2D engines read](core/gpu_media/README.md) for
+each line. See the [known limits](core/README.md#known-limits)
 and the [comparison with melonDS](core/README.md#judged). There is no window yet.
 
 | Path | What it is |

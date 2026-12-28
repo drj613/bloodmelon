@@ -6,19 +6,27 @@ pub struct Media {
     pub pictures: bool = false,
     pub sound: bool = false,
     pub png: str = "",
+    /// A new folder for what the 2D engines read for each line.
+    pub gpu: str = "",
+}
+
+/// The path of a new file or folder.
+fn new_path(path: str, v: std.json.Value, what: str) -> str fails { Fail } {
+    let out: str = string(path, v)?
+    if out == "" { fail bad(path, "an empty path", "name a new $what") }
+    for i in 0..out.len() {
+        if out.byte(i) == 0u8 { fail bad(path, "a zero byte", "remove it") }
+    }
+    out
 }
 
 fn read_media(v: std.json.Value, frames: u32, keep: str) -> Media fails { Fail } {
     let Option.Some(m) = member(v, "media") else { return Media {} }
-    let allowed: [str; 3] = ["pictures", "sound", "png"]
-    members("media", m, allowed[0u64..3u64])?
+    let allowed: [str; 4] = ["pictures", "sound", "png", "gpu"]
+    members("media", m, allowed[0u64..4u64])?
     let result: Media = Media {}
     if member(m, "png") is .Some(x) {
-        result.png = string("media.png", x)?
-        if result.png == "" { fail bad("media.png", "an empty path", "name a new file") }
-        for i in 0..result.png.len() {
-            if result.png.byte(i) == 0u8 { fail bad("media.png", "a zero byte", "remove it") }
-        }
+        result.png = new_path("media.png", x, "file")?
         if result.png == keep { fail bad("media.png", "also named by keep", "give them different paths") }
         result.pictures = true
     }
@@ -29,11 +37,15 @@ fn read_media(v: std.json.Value, frames: u32, keep: str) -> Media fails { Fail }
         }
     }
     if member(m, "sound") is .Some(x) { result.sound = boolean("media.sound", x)? }
-    if !result.pictures && !result.sound {
-        fail bad("media", "nothing requested", "set pictures or sound to true, or name a new file in png")
+    if member(m, "gpu") is .Some(x) { result.gpu = new_path("media.gpu", x, "folder")? }
+    if !result.pictures && !result.sound && result.gpu == "" {
+        fail bad("media", "nothing requested", "set pictures or sound to true, or name a new file in png or a new folder in gpu")
     }
     if frames == 0u32 && result.sound {
         fail bad("media.sound", "no audio is produced in zero frames", "ask for pictures alone or run at least one frame")
+    }
+    if frames == 0u32 && result.gpu != "" {
+        fail bad("media.gpu", "no lines are drawn in zero frames", "leave it out or run at least one frame")
     }
     result
 }

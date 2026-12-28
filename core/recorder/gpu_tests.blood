@@ -1,0 +1,329 @@
+/// Recordings of what the 2D engines read, on a console that runs a small program: no game,
+/// no BIOS. The files are in memory.
+///
+/// The ARM9 reads DISPSTAT and VCOUNT as one word and stores it where engine A's sprites
+/// come from, and its complement where engine B's do, again and again. So what a line read
+/// tells when it was read.
+namespace recorder;
+
+extern service TestGpuEntry {
+    @c_symbol("core_recorder_gpu_test") fn enter() -> std.ffi.CFn<u64>;
+}
+
+extern service TestGpuCall {
+    @indirect fn enter(fp: u64, addr: u64, number: u64) -> u32;
+}
+
+const CLOCK: [u32; 9] = [
+    0xE590_5004,        // 00  ldr r5, [r0, #4]
+    0xE581_5000,        // 04  str r5, [r1]
+    0xE582_5000,        // 08  str r5, [r2]
+    0xE583_5000,        // 0C  str r5, [r3]
+    0xE1E0_6005,        // 10  mvn r6, r5
+    0xE581_6400,        // 14  str r6, [r1, #0x400]
+    0xE582_6400,        // 18  str r6, [r2, #0x400]
+    0xE584_6000,        // 1C  str r6, [r4]
+    0xEAFF_FFF6,        // 20  b 00
+]
+/// Sets VCOUNT to r6 when it reaches r8, once.
+const SET_VCOUNT: [u32; 5] = [
+    0xE1D0_50B6,        // 00  ldrh r5, [r0, #6]
+    0xE155_0008,        // 04  cmp r5, r8
+    0x01C0_60B6,        // 08  strheq r6, [r0, #6]
+    0x03A0_8A01,        // 0C  moveq r8, #0x1000
+    0xEAFF_FFFA,        // 10  b 00
+]
+/// Where the program finds the display registers, OBJ palettes, OAM and the OBJ VRAM of
+/// engine A and engine B.
+const PLACES: [u32; 5] = [0x0400_0000, 0x0500_0200, 0x0700_0000, 0x0640_0000, 0x0660_0000]
+const SPIN: u32 = 0xEAFF_FFFE
+
+/// What the program reads just before the HBlank of line `vcount`. Both CPUs ask for a
+/// match with line 0, which sets bit 2.
+fn clock_word(vcount: u32) -> u32 { (vcount << 16u32) | (if vcount == 0u32 { 4u32 } else { 0u32 }) }
+
+fn write9(mut sys: nds.Sys, mut ar: nds.Arena, width: u32, addr: u32, val: u32) {
+    nds.io_write(mut sys, mut ar, nds.ARM9, width, addr, val)
+}
+
+struct Console {
+    c9: nds.Cpu,
+    c7: nds.Cpu,
+    sys: nds.Sys,
+    feed: nds.Feed,
+}
+
+fn Console.new() -> Console {
+    Console { c9: nds.Cpu {}, c7: nds.Cpu { num: nds.ARM7 }, sys: nds.Sys.new(), feed: nds.Feed { path: "" } }
+}
+
+/// Resets the console with a program about to run, both engines on and the screens swapped.
+fn Console.start(mut c: Console, program: [u32], mut ar: nds.Arena) {
+    nds.console_reset(mut c.c9, mut c.c7, mut c.sys, mut ar)
+    for i in 0u64..program.len() { std.bytes.store_u32_le_slice(mut ar.b, nds.MAIN_RAM + i * 4u64, program[i]) }
+    std.bytes.store_u32_le_slice(mut ar.b, nds.MAIN_RAM + 0x38_0000u64, SPIN)
+    nds.jump9(mut c.c9, mut c.sys, mut ar, 0x0200_0000u32, false)
+    nds.jump7(mut c.c7, mut c.sys, mut ar, 0x0238_0000u32, false)
+    for i in 0u64..5u64 { c.c9.r[i] = PLACES[i] }
+    write9(mut c.sys, mut ar, 16u32, 0x0400_0304u32, 0x8203u32)
+    // the extended palettes are filled while banks F and I are the CPU's
+    nds.vram_cnt_write(mut c.sys, 5u32, 0x80u32)
+    nds.vram_cnt_write(mut c.sys, 8u32, 0x80u32)
+    write9(mut c.sys, mut ar, 32u32, 0x0689_0000u32, 0xAAAA_0001u32)
+    write9(mut c.sys, mut ar, 32u32, 0x068A_0000u32, 0xBBBB_0002u32)
+    nds.vram_cnt_write(mut c.sys, 0u32, 0x82u32)
+    nds.vram_cnt_write(mut c.sys, 3u32, 0x84u32)
+    nds.vram_cnt_write(mut c.sys, 5u32, 0x85u32)
+    nds.vram_cnt_write(mut c.sys, 8u32, 0x83u32)
+}
+
+fn Console.frame(mut c: Console, q: observe.Request, frame: u32, mut g: GpuMedia, mut ar: nds.Arena, mut out: observe.Results) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError } {
+    observe.begin_frame(q, frame, mut c.feed, mut c.sys, mut ar)?
+    g.begin(q, frame, mut c.sys)
+    loop {
+        let stop: nds.Stopped = nds.run(mut c.c9, mut c.c7, mut c.sys, mut ar)
+        if g.take_stop(q, frame, stop, mut c.sys, ar)? { continue }
+        if observe.take_stop(q, frame, stop, mut c.feed, mut c.c9, mut c.c7, mut c.sys, mut ar, mut out)? { break }
+    }
+    let _: bool = observe.end_frame(q, frame, c.sys, ar, mut out)
+    g.end_frame(q, frame, mut c.sys, ar)?
+}
+
+/// Runs `q` and gives its answer, or its error.
+fn Console.run(mut c: Console, q: observe.Request, mut ar: nds.Arena, mut out: observe.Results) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let g: GpuMedia = GpuMedia.new(q)
+    try {
+        observe.prepare(q, mut c.sys, mut ar, mut out)?
+        g.start()?
+        for frame in 0u32..q.frames { c.frame(q, frame, mut g, mut ar, mut out)? }
+    } catch {
+        observe.Fail { code, message, next } => out.fail_with(observe.Fail { code, message, next }),
+        std.sys.IoError { path, kind } => out.fail_with(observe.failure("io", "$path: $kind", "")),
+    }
+    let answer: str = g.finish(mut c.sys, mut out)
+    if out.failed is .Some(f) { "$answer ${f.code}: ${f.message} | ${f.next}" } else { answer }
+}
+
+/// The recording of `frames` frames.
+fn Console.recorded(mut c: Console, frames: u32, mut ar: nds.Arena) -> gpu_media.Recording needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError, gpu_media.Fault } {
+    let q: observe.Request = asked(",\"frames\":$frames,\"media\":{\"gpu\":\"lines\"}")?
+    let out: observe.Results = observe.Results.new(q)
+    let answer: str = c.run(q, mut ar, mut out)
+    let files: Vec<Vec<u8>> = gpu_media.read_folder("lines")?
+    let bytes: u64 = 0u64
+    for i in 0u64..files.len() { bytes += files[i].len() }
+    is_text(answer, "{\"gpu_media\":{\"folder\":\"lines\",\"frames\":$frames,\"bytes\":$bytes}}")
+    assert c.sys.host.until == NEVER
+    gpu_media.Recording.new(files)?
+}
+
+fn first_word(bytes: [u8]) -> u32 { std.bytes.load_u32_le(bytes, 0u64) }
+
+/// Three frames of the program.
+fn lines_tell_the_time(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError, gpu_media.Fault } {
+    let c: Console = Console.new()
+    c.start(CLOCK, mut ar)
+    let read: gpu_media.Recording = c.recorded(3u32, mut ar)?
+    is_text("${read.nds_frame(0u64)} ${read.nds_frame(1u64)} ${read.nds_frame(2u64)}", "1 2 3")
+    for frame in 0u64..3u64 {
+        for line in 0u32..192u32 {
+            for e in 0u64..2u64 {
+                let flip: u32 = if e == 0u64 { 0u32 } else { 0xFFFF_FFFFu32 }
+                let composed: gpu_media.Span = read.line(frame, e, gpu_media.COMPOSE, line)
+                let palette: u32 = first_word(read.blob(composed.content[0u64])) ^ flip
+                let ext_palette: u32 = first_word(read.blob(composed.content[1u64]))
+                is_text("frame $frame, engine $e composes line $line: $palette $ext_palette",
+                    "frame $frame, engine $e composes line $line: ${clock_word(line)} ${[0xAAAA_0001u32, 0xBBBB_0002u32][e]}")
+                if frame == 0u64 && line == 0u32 { continue }
+                let drawn: gpu_media.Span = read.line(frame, e, gpu_media.SPRITES, line)
+                let oam: u32 = first_word(read.blob(drawn.content[0u64])) ^ flip
+                let vram: u32 = first_word(read.page(drawn.content[1u64], 0u64)) ^ flip
+                let due: u32 = clock_word(if line == 0u32 { 262u32 } else { line - 1u32 })
+                is_text("frame $frame, engine $e draws line $line: $oam $vram", "frame $frame, engine $e draws line $line: $due $due")
+            }
+        }
+        // the program sees the HBlank flag before the frame ends
+        for (at, due) in [(0u64, " 02000601"), (0x400u64, " fdfff9fe"), (0xA00u64, " 02000601"), (0xE00u64, " fdfff9fe")] {
+            is_text(words(read.after(frame)[at..at + 4u64]), due)
+        }
+    }
+}
+
+/// Every register the files name has a value of its own here.
+fn registers_have_their_places(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError, gpu_media.Fault } {
+    let c: Console = Console.new()
+    c.start(CLOCK, mut ar)
+    write9(mut c.sys, mut ar, 32u32, 0x0400_0000u32, 0x0001_7300u32)      // DISPCNT: windows 0 and 1, OBJ, BG1, BG0
+    write9(mut c.sys, mut ar, 32u32, 0x0400_1000u32, 0x0001_1000u32)
+    write9(mut c.sys, mut ar, 32u32, 0x0400_0040u32, 0x2010_0800u32)      // WIN0H, WIN1H: both from the right
+    write9(mut c.sys, mut ar, 32u32, 0x0400_0044u32, 0x7882_3264u32)      // WIN0V 50 to 100, WIN1V 120 to 130
+    write9(mut c.sys, mut ar, 32u32, 0x0400_0048u32, 0x330F_2A15u32)      // WININ, WINOUT
+    write9(mut c.sys, mut ar, 16u32, 0x0400_004Cu32, 0x3200u32)           // MOSAIC: OBJ 3 wide and 4 high
+    write9(mut c.sys, mut ar, 32u32, 0x0400_0050u32, 0x0C05_3F41u32)      // BLDCNT, BLDALPHA
+    write9(mut c.sys, mut ar, 16u32, 0x0400_0054u32, 0x0007u32)           // BLDY
+    write9(mut c.sys, mut ar, 16u32, 0x0400_006Cu32, 0x4007u32)           // MASTER_BRIGHT
+    write9(mut c.sys, mut ar, 16u32, 0x0400_106Cu32, 0x8003u32)
+    let read: gpu_media.Recording = c.recorded(2u32, mut ar)?
+    is_text(registers_of(read, 1u64, 0u64, gpu_media.COMPOSE, 60u32), " 00730100 13000101 413f050c 050c0703 08003264 20107882 152a0f33 02020300 07400000")
+    is_text(registers_of(read, 1u64, 1u64, gpu_media.COMPOSE, 60u32), " 00100100 10000101 00000000 10000000 00000000 00000000 00000000 00000000 03800000")
+    // a mosaic block of four lines, counted from the top
+    for line in 0u32..192u32 {
+        is_text(registers_of(read, 1u64, 0u64, gpu_media.SPRITES, line), " 00730100 01010000 0${line % 4u32}000000")
+        is_text(registers_of(read, 1u64, 1u64, gpu_media.SPRITES, line), " 00100100 01010000 00000000")
+    }
+    // the banks, the screen swap and both DISPCNTs
+    is_text(words(read.registers(1u64)), " 82000084 00850000 83010073 01000010 0100")
+    // bit 0: the line is inside the window. Bit 1 is what the line before left, and nothing
+    // was composed before the first
+    for (frame, line, due) in [(0u64, 0u32, "0 0"), (0u64, 1u32, "2 2"), (0u64, 49u32, "2 2"), (0u64, 50u32, "3 2"), (0u64, 99u32, "3 2"), (0u64, 100u32, "2 2"), (0u64, 120u32, "2 3"), (0u64, 130u32, "2 2"), (1u64, 0u32, "2 2")] {
+        let s: gpu_media.Span = read.line(frame, 0u64, gpu_media.COMPOSE, line)
+        is_text("windows of line $line of frame $frame: ${s.registers[15u64]} ${s.registers[28u64]}", "windows of line $line of frame $frame: $due")
+    }
+}
+
+fn registers_of(read: gpu_media.Recording, frame: u64, engine: u64, stream: u64, line: u32) -> str {
+    words(read.line(frame, engine, stream, line).registers.view_of())
+}
+
+/// Bytes in hexadecimal, four to a word.
+fn words(bytes: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0u64..bytes.len() {
+        if i % 4u64 == 0u64 { out.push_byte(' ') }
+        out.push_hex(bytes[i].to_u64(), 2u64, std.enc.Case.Lower)
+    }
+    out.into_str_lossy()
+}
+
+/// A run that fails leaves no folder.
+fn nothing_left(answer: str, due: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    is_text(answer, due)
+    assert !std.sys.Fs.exists("lines")?
+}
+
+/// Sleep mode ends a frame without a line, and no recording can hold it. VBlank lines whose
+/// VCOUNT is set back count through the picture again, but the engines draw nothing more. A
+/// VCOUNT set among the lines that are drawn draws them out of turn.
+fn lines_that_are_not_drawn(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError, gpu_media.Fault } {
+    let q: observe.Request = asked(",\"frames\":2,\"media\":{\"gpu\":\"lines\"}")?
+    let asleep: Console = Console.new()
+    asleep.start(CLOCK, mut ar)
+    let early: observe.Results = observe.Results.new(q)
+    nds.enter_sleep(mut asleep.sys)
+    nothing_left(asleep.run(q, mut ar, mut early), "{} record_failed: media.gpu: frame 0: the console sleeps and draws no lines | $WITHOUT_GPU")?
+
+    let moved: Console = Console.new()
+    moved.start(SET_VCOUNT, mut ar)
+    moved.c9.r[6u64] = 20u32
+    moved.c9.r[8u64] = 50u32
+    let out: observe.Results = observe.Results.new(q)
+    nothing_left(moved.run(q, mut ar, mut out), "{} record_failed: media.gpu: frame 0: engine A composes line 20, not 51 | $WITHOUT_GPU")?
+
+    let back: Console = Console.new()
+    back.start(SET_VCOUNT, mut ar)
+    back.c9.r[6u64] = 100u32
+    back.c9.r[8u64] = 200u32
+    let one: observe.Request = asked(",\"frames\":1,\"media\":{\"gpu\":\"first\"}")?
+    let first: observe.Results = observe.Results.new(one)
+    assert back.run(one, mut ar, mut first).starts_with("{\"gpu_media\":")
+    // 201 lines, then those from 100 to the end
+    assert back.sys.guest.lcd.total_scanlines == 364u32
+    let _ = back.recorded(1u32, mut ar)?
+    assert back.sys.guest.lcd.total_scanlines == 263u32
+}
+
+/// Breaks, watches, traces and `from` with and without a recording: the same results, and the
+/// same console after them. The recording holds the observed frames.
+fn recording_changes_nothing(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError, gpu_media.Fault } {
+    let members: str = ",\"frames\":4,\"from\":2,\"max_hits\":2000,\"trace\":{\"oam\":\"0x07000000@u32\"},\"breaks\":[{\"name\":\"b\",\"pc\":\"0x02000010\"}],\"watches\":[{\"name\":\"w\",\"addr\":\"0x07000400\",\"len\":4}]"
+    let texts: Vec<str> = []
+    let states: Vec<Vec<u8>> = []
+    for media in ["", ",\"media\":{\"gpu\":\"lines\"}"] {
+        let q: observe.Request = asked("$members$media")?
+        let c: Console = Console.new()
+        c.start(CLOCK, mut ar)
+        let out: observe.Results = observe.Results.new(q)
+        let answer: str = c.run(q, mut ar, mut out)
+        assert out.failed is .None && (answer == "{}") == (media == "")
+        let w: std.json.Writer = std.json.Writer.new()
+        observe.write_answer(mut w, made_by(), q, out, observe.EVERY, true)
+        texts.push(w.finish())
+        nds.remove_hook(mut c.sys.host.hooks[nds.ARM9.to_u64()], q.breaks[0u64].pc)
+        states.push(nds.save_state(mut c.c9, mut c.c7, mut c.sys, mut ar))
+    }
+    assert texts[0u64] == texts[1u64]
+    assert texts[0u64].contains("\"hits\":")
+    assert states[0u64] == states[1u64]
+    let read: gpu_media.Recording = gpu_media.Recording.new(gpu_media.read_folder("lines")?)?
+    is_text("${read.frames()} ${read.nds_frame(0u64)}", "2 3")
+}
+
+/// A folder that is there stays as it is. A disk that is full at a header, in the first
+/// frame's rows or at the description, and a close that fails, leave none.
+fn folders_that_fail(mut ar: nds.Arena) needs { std.sys.Fs, std.sys.Stdio } fails { observe.Fail, std.sys.IoError } {
+    let q: observe.Request = asked(",\"frames\":2,\"media\":{\"gpu\":\"lines\"}")?
+    let full: [(str, str); 4] = [("sequence\tnds_frame\tpost", "gpu-frames.tsv"), ("0\t1\t0\tobj", "gpu-spans.tsv"), ("0\t0\t", "gpu-vram-sets.tsv"), ("{\"version\"", "gpu-media.json")]
+    for i in 0u64..4u64 {
+        let (magic, file) = full[i]
+        let c: Console = Console.new()
+        c.start(CLOCK, mut ar)
+        let out: observe.Results = observe.Results.new(q)
+        let answer: str = provide { FullAt(magic) } { c.run(q, mut ar, mut out) }
+        nothing_left(answer, "{} record_failed: media.gpu: lines/$file: No space left on device | make room and run again")?
+        assert c.sys.host.until == NEVER
+    }
+    let c: Console = Console.new()
+    c.start(CLOCK, mut ar)
+    let out: observe.Results = observe.Results.new(q)
+    nothing_left(provide { FailClose } { c.run(q, mut ar, mut out) }, "{} record_failed: media.gpu: lines/gpu-blobs.bin: Input/output error | make room and run again")?
+
+    std.sys.Fs.create_dir_mode("lines", 0x1EDu32)?
+    std.sys.Fs.write("lines/mine", [1u8])?
+    let again: Console = Console.new()
+    again.start(CLOCK, mut ar)
+    let none: observe.Results = observe.Results.new(q)
+    is_text(again.run(q, mut ar, mut none), "{} file_exists: media.gpu: lines already exists | name a new folder")
+    assert std.sys.Fs.list("lines")?.len() == 1u64
+    assert try { std.sys.Fs.create_dir_mode("no/such", 0x1EDu32)?; false } catch { _ => true }
+}
+
+/// The arena is too large for a stack, so each test maps one.
+@c_fn("core_recorder_gpu_test")
+fn core_recorder_gpu_test(mut ar: nds.Arena, number: u64) -> u32 {
+    provide { std.sys.Host } {
+        try {
+            provide { std.sys.MemFs } {
+                match number {
+                    0u64 => lines_tell_the_time(mut ar)?,
+                    1u64 => registers_have_their_places(mut ar)?,
+                    2u64 => lines_that_are_not_drawn(mut ar)?,
+                    3u64 => recording_changes_nothing(mut ar)?,
+                    _ => folders_that_fail(mut ar)?,
+                }
+            }
+            1u32
+        } catch {
+            gpu_media.Fault { message } => { std.sys.Stdio.eprintln("test $number: $message"); 0u32 },
+            observe.Fail { code, message, .. } => { std.sys.Stdio.eprintln("test $number: $code: $message"); 0u32 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("test $number: $path: $kind"); 0u32 },
+        }
+    }
+}
+
+/// Runs one of the five above on an arena of its own.
+fn on_an_arena(number: u64) -> bool needs { std.Unsafe, TestOs, TestGpuEntry, TestGpuCall } {
+    let at: i64 = TestOs.mmap(0u64, std.mem.size_of<nds.Arena>(), 3i32, 34i32, -1i32, 0i64)
+    assert at > 0i64
+    TestGpuCall.enter(std.ffi.CFn.raw(TestGpuEntry.enter()), at.to_u64(), number) == 1u32
+}
+
+test "the recording of a console tells what each line read, and when" {
+    provide { std.os.Libc } {
+        provide { std.Unsafe } {
+            provide { std.sys.Host, TestOs, TestGpuEntry, TestGpuCall } {
+                std.os.raise_stack_limit(64u64 * 1024u64 * 1024u64)
+                for number in 0u64..5u64 { assert on_an_arena(number) }
+            }
+        }
+    }
+}

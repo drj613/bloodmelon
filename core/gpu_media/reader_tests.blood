@@ -1,0 +1,56 @@
+/// The reader on a recording of the made-up GPU with an error planted.
+namespace gpu_media;
+
+/// An edit of a text file, and part of what reading then says.
+const EDITS: [(u64, str, str, str); 14] = [
+    (DESCRIPTION, "\"frames\":2", "\"frames\":3", "gpu-media.json does not describe 2 frames of this format"),
+    (BLOB_TABLE, "crc32\n", "crc\n", "gpu-blobs.tsv does not name its columns"),
+    (BLOB_TABLE, "\t512\t8192\t", "\t512\t8192", "gpu-blobs.tsv, row 1: 4 columns, not 5"),
+    (BLOB_TABLE, "\n0\tpal\t", "\n0\tpals\t", "gpu-blobs.tsv, row 0: `pals` is not a kind of blob"),
+    (VRAM_SET_TABLE, "\n0\t0\t2,", "\n0\t0\t3,", "gpu-vram-sets.tsv, row 0: blob 3 is not of kind page"),
+    (VRAM_SET_TABLE, "\n0\t0\t2,", "\n0\t0\t", "gpu-vram-sets.tsv, row 0: no engine 0 sees 255 pages"),
+    (VRAM_SET_TABLE, "\n0\t0\t2,", "\n1\t0\t2,", "gpu-vram-sets.tsv, row 0: `1\t0\t2,"),
+    (SPAN_TABLE, "\t0\tobj\t0\t0\t0\t-", "\t0\tobj\t0\t0\t1\t-", "gpu-spans.tsv, row 0: `0\t500\t0\tobj\t0\t0\t1\t-"),
+    (SPAN_TABLE, "\n0\t500\t0\tobj\t1\t50\t1\t3\t0\t", "\n0\t500\t0\tobj\t1\t50\t1\t3\t1\t", "gpu-spans.tsv, row 1: VRAM set 1 is not one of engine A"),
+    (SPAN_TABLE, "\t0\tobj\t137\t191\t", "\t0\tobj\t137\t192\t", "gpu-spans.tsv, row 5: no lines 137 to 192"),
+    (SPAN_TABLE, "\t0\tobj\t51\t51\t", "\t0\tobj\t51\t50\t", "gpu-spans.tsv, row 2: no lines 51 to 50"),
+    (SPAN_TABLE, "\t0\tobj\t51\t51\t", "\t0\tobj\t52\t51\t", "gpu-spans.tsv, row 2: `0\t500\t0\tobj\t52\t51\t"),
+    (FRAME_TABLE, "\n1\t501\t", "\n1\t502\t", ": `1\t501\t0\tobj\t0\t"),
+    (FRAME_TABLE, "\t0001020304", "\t000102030", "gpu-frames.tsv, row 0: `"),
+]
+
+/// What reading `made` says with `edited` for one of its files.
+fn refusal(made: Vec<Vec<u8>>, file: u64, edited: [u8]) -> str {
+    let files: Vec<Vec<u8>> = made.clone()
+    files[file] = std.slice.to_vec(edited)
+    message_of(try { let _ = Recording.new(files)? })
+}
+
+test "an error in any file is found" {
+    let made: Vec<Vec<u8>> = made_recording(2u32)?
+    for (file, from, to, says) in EDITS {
+        let text: str = std.text.from_utf8_lossy(made[file].view_of())
+        let edited: str = std.text.replace(text, from, to)
+        assert edited != text
+        let told: str = refusal(made, file, std.bytes.of_str(edited).view_of())
+        if !told.contains(says) { assert told == says }
+    }
+    // one bit of a page, and of what the second frame left
+    for (file, at, says) in [(BLOBS, 9000u64, "gpu-blobs.tsv, row 2: `2\tpage\t8704\t1024\t"), (AFTER_FRAMES, 5000u64, "gpu-frames.tsv, row 1: `1\t501\t")] {
+        let edited: Vec<u8> = made[file].clone()
+        edited[at] ^= 1u8
+        assert refusal(made, file, edited.view_of()).starts_with(says)
+    }
+    // one byte short
+    for (file, says) in [(BLOBS, "gpu-blobs.bin ends before the blob does"), (AFTER_FRAMES, "gpu-post.bin has 8191 bytes for 2 frames"), (SPAN_TABLE, "gpu-spans.tsv ends inside a row")] {
+        assert refusal(made, file, made[file].view_of()[0u64..made[file].len() - 1u64]).ends_with(says)
+    }
+    // more than the tables speak of
+    let longer: Vec<u8> = made[BLOBS].clone()
+    longer.push(0u8)
+    assert refusal(made, BLOBS, longer.view_of()) == "gpu-blobs.bin goes on after its last blob"
+    let spans: str = std.text.from_utf8_lossy(made[SPAN_TABLE].view_of())
+    assert refusal(made, SPAN_TABLE, std.bytes.of_str("${spans}2\t502\n").view_of()) == "gpu-spans.tsv goes on after the last frame"
+    let first_rows: Vec<str> = spans.split("\n")
+    assert refusal(made, SPAN_TABLE, std.bytes.of_str("${first_rows[0u64]}\n${first_rows[1u64]}\n").view_of()) == "gpu-spans.tsv ends after row 1, before the last frame does"
+}

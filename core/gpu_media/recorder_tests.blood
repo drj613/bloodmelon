@@ -1,0 +1,143 @@
+/// A made-up GPU changes what its engines read in the middle of frames. The hashes are of the
+/// files that the recorder of a melonDS build wrote for the same GPU, whose format this is.
+namespace gpu_media;
+
+/// Two of each, for engine A and engine B: OAM, VRAM, palettes, extended palettes, sprite
+/// registers and compose registers.
+struct MadeGpu {
+    seed: u32,
+    parts: Vec<Vec<u8>>,
+}
+
+fn made_gpu() -> MadeGpu {
+    let g: MadeGpu = MadeGpu { seed: 0x2545_F491u32, parts: [] }
+    for n in [1024u64, 1024u64, 0x4_0000u64, 0x2_0000u64, 512u64, 512u64, 8192u64, 8192u64, 12u64, 12u64, 36u64, 36u64] {
+        g.parts.push(std.Vec.filled(n, 0u8))
+    }
+    g
+}
+
+/// One line in eight flips the low bit of one of twelve bytes, so contents come back.
+@overflow(wrap)
+fn MadeGpu.step(mut g: MadeGpu) {
+    g.seed ^= g.seed << 13u32
+    g.seed ^= g.seed >> 17u32
+    g.seed ^= g.seed << 5u32
+    let r: u32 = g.seed
+    if (r & 7u32) != 0u32 { return }
+    let part: u64 = (((r >> 3u32) % 6u32) * 2u32 + ((r >> 9u32) & 1u32)).to_u64()
+    let quarter: u64 = g.parts[part].len() / 4u64
+    let at: u64 = quarter * ((r >> 10u32) & 3u32).to_u64() + ((r >> 12u32) % 3u32).to_u64()
+    g.parts[part][at] ^= 1u8
+}
+
+fn MadeGpu.draw(g: MadeGpu, line: u32, mut r: Recorder) fails { Fault } {
+    for e in 0u64..2u64 { r.sprites(e, line, g.parts[e].view_of(), g.parts[2u64 + e].view_of(), g.parts[8u64 + e].view_of())? }
+}
+
+/// Line `vcount` as the console goes through it: both engines compose it, then both draw the
+/// sprites of the next.
+fn MadeGpu.line(g: MadeGpu, frame: u32, vcount: u32, mut r: Recorder) fails { Fault } {
+    if vcount < LINES {
+        for e in 0u64..2u64 { r.compose(e, vcount, g.parts[4u64 + e].view_of(), g.parts[6u64 + e].view_of(), g.parts[10u64 + e].view_of())? }
+        if vcount < LINES - 1u32 { g.draw(vcount + 1u32, mut r)? }
+    } else if vcount == 262u32 {
+        g.draw(0u32, mut r)?
+    } else if vcount == 263u32 {
+        g.end_frame(frame, mut r)?
+    }
+}
+
+fn MadeGpu.end_frame(g: MadeGpu, frame: u32, mut r: Recorder) fails { Fault } {
+    let oam: Vec<u8> = std.Vec.filled(2048u64, 0u8)
+    let palette: Vec<u8> = std.Vec.filled(2048u64, 0u8)
+    let registers: Vec<u8> = []
+    for i in 0u32..18u32 { registers.push((frame * 16u32 + i).to_u8()) }
+    for e in 0u64..2u64 {
+        let _ = std.slice.copy_bytes(mut oam[e * 1024u64..e * 1024u64 + 1024u64], g.parts[e].view_of())
+        let _ = std.slice.copy_bytes(mut palette[e * 1024u64 + 512u64..e * 1024u64 + 1024u64], g.parts[4u64 + e].view_of())
+    }
+    r.end_frame(500u32 + frame, oam.view_of(), palette.view_of(), registers.view_of())?
+}
+
+fn made_recording(frames: u32) -> Vec<Vec<u8>> fails { Fault } {
+    let g: MadeGpu = made_gpu()
+    let r: Recorder = Recorder.new()
+    let files: Vec<Vec<u8>> = [[], [], [], [], [], [], []]
+    for frame in 0u32..frames {
+        for vcount in 0u32..264u32 {
+            if vcount < 263u32 { g.step() }
+            g.line(frame, vcount, mut r)?
+        }
+        // every second frame, so one call also gives two frames
+        if frame % 2u32 == 0u32 { append(mut files, r.taken()) }
+    }
+    append(mut files, r.taken())
+    files[DESCRIPTION] = std.bytes.of_str(r.description())
+    files
+}
+
+fn append(mut files: Vec<Vec<u8>>, taken: Vec<Vec<u8>>) {
+    for i in 0u64..taken.len() { files[i + 1u64].push_bytes(taken[i].view_of()) }
+}
+
+/// The SHA-256 of each file of that build for six frames.
+const OLD_FILES: [str; 7] = [
+    "7dad47851d4c040d7fc2fec6a38993daa2942b1246d8bcc2de5d211ec3722a11",
+    "a241b05002713e81a3a62ca6d19b71cf56099516e97d5cc9b4eaf8bc5a0a6952",
+    "bfa07ed525f34785c1e571a624204178e79f251160d2bb1353c7b6d0b7ad4926",
+    "61a9a3d55a79be79ac4237e2ab20a941810bc9354daf700f26c85e1c122932a0",
+    "4177b402ef122ea7384264c71253cea4e95eb061f1b994c10ad5caf8efacefd3",
+    "0ed5baeaff84a9f68e84119c513698ffecee3f004836dceeb778362a60dbd4f5",
+    "933ae684d811e74b6f79b87b921094577d1f1532e661cbf8aed69af838442b52",
+]
+
+test "six frames of the made-up GPU give the files of that build" {
+    let files: Vec<Vec<u8>> = made_recording(6u32)?
+    for i in 0u64..7u64 { assert "${FILES[i]} ${std.enc.hex_str(std.crypto.sha256(files[i].view_of()))}" == "${FILES[i]} ${OLD_FILES[i]}" }
+}
+
+fn message_of(r: Result<(), Fault>) -> str {
+    match r {
+        .Ok(_) => "no fault",
+        .Err(f) => f.message.clone(),
+    }
+}
+
+test "a line out of turn and a frame cut short are refused" {
+    let g: MadeGpu = made_gpu()
+    let r: Recorder = Recorder.new()
+    // line 0 of the first frame was drawn before the recording began
+    assert message_of(try { g.line(0u32, 262u32, mut r)? }) == "no fault"
+    assert message_of(try { g.line(0u32, 0u32, mut r)? }) == "no fault"
+    assert message_of(try { g.line(0u32, 2u32, mut r)? }) == "engine A composes line 2, not 1"
+    assert message_of(try { g.draw(3u32, mut r)? }) == "engine A draws the sprites of line 3, not 2"
+    assert message_of(try { g.draw(0u32, mut r)? }) == "engine A draws the sprites of line 0, not 1"
+    assert message_of(try { g.end_frame(0u32, mut r)? }) == "the frame ends when engine A has yet to compose line 1 and to draw the sprites of line 2"
+}
+
+test "a second frame needs the line drawn at the end of the first" {
+    let g: MadeGpu = made_gpu()
+    let r: Recorder = Recorder.new()
+    for vcount in 0u32..264u32 { if vcount != 262u32 { g.line(0u32, vcount, mut r)? } }
+    assert message_of(try { g.draw(1u32, mut r)? }) == "engine A draws the sprites of line 1, not 0"
+}
+
+test "a run that never repeats itself stops at the limit" {
+    let g: MadeGpu = made_gpu()
+    let r: Recorder = Recorder.new()
+    r.blobs.limit = 9000u64
+    assert message_of(try { g.line(0u32, 0u32, mut r)? }) == "more than 9000 bytes of distinct content"
+}
+
+test "two contents with the same CRC-32 are two blobs" {
+    let one: Vec<u8> = std.Vec.filled(PAGE_BYTES, 0u8)
+    let other: Vec<u8> = one.clone()
+    // the polynomial itself, lowest bit first
+    for (at, bits) in [(100u64, 0x41u8), (101u64, 0x06u8), (102u64, 0x71u8), (103u64, 0xDBu8), (104u64, 0x01u8)] { other[at] = bits }
+    assert std.hash.crc32(one.view_of()) == std.hash.crc32(other.view_of())
+    let r: Recorder = Recorder.new()
+    assert r.blobs.number(PAGE, one.view_of())? == 0u32
+    assert r.blobs.number(PAGE, other.view_of())? == 1u32
+    assert r.blobs.number(PAGE, one.view_of())? == 0u32
+}

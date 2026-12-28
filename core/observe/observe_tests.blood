@@ -597,7 +597,15 @@ fn clocks_of_writers() {
 
 /// Each bad request and its whole answer: the message, then what to do.
 fn bad_requests() needs { std.sys.Stdio } {
-    let cases: [(str, str); 58] = [
+    let cases: [(str, str); 62] = [
+        (",\"media\":{\"line\":\"a\"}",
+            "media.line: unknown field; the fields here are pictures, sound, png or gpu | use pictures, sound, png or gpu"),
+        (",\"media\":{\"pictures\":false}",
+            "media: nothing requested | set pictures or sound to true, or name a new file in png or a new folder in gpu"),
+        (",\"media\":{\"gpu\":\"\"}",
+            "media.gpu: an empty path | name a new folder"),
+        (",\"media\":{\"gpu\":\"a\"},\"frames\":0",
+            "media.gpu: no lines are drawn in zero frames | leave it out or run at least one frame"),
         (",\"frames\":0,\"inputs\":[{\"at\":0,\"keys\":[\"A\"]}]",
             "inputs[0].at: frame 0 is past the run, which has no frames | ask for more frames"),
         (",\"frame\":3",
@@ -715,7 +723,7 @@ fn bad_requests() needs { std.sys.Stdio } {
         (",\"record\":{\"file\":\"a\"},\"max_hits\":5",
             "max_hits: a recorded run stores every hit and write | leave out max_hits, or leave out record"),
     ]
-    for i in 0u64..58u64 {
+    for i in 0u64..62u64 {
         let (members, answer) = cases[i]
         try {
             let _: Request = parse_request(request(members))?

@@ -113,10 +113,10 @@ fn remove_if_there(path: str) needs { std.sys.Fs } {
 /// several spellings of its parent can already refer to the same directory.
 fn reserve_outputs(q: observe.Request, mut used: Vec<str>) needs { std.sys.Fs } fails { observe.Fail } {
     let file: str = if q.record is .Some(to) { to.file.clone() } else { "" }
-    let paths: [str; 3] = [file, q.media.png.clone(), q.keep.clone()]
-    let keys: [str; 3] = ["record.file", "media.png", "keep"]
+    let paths: [str; 4] = [file, q.media.png.clone(), q.media.gpu.clone(), q.keep.clone()]
+    let keys: [str; 4] = ["record.file", "media.png", "media.gpu", "keep"]
     let names: Vec<str> = []
-    for i in 0u64..3u64 {
+    for i in 0u64..4u64 {
         if paths[i] == "" { continue }
         let name: str = try { std.sys.Fs.resolve(paths[i].clone())? } catch {
             std.sys.IoError { path, kind } => fail io_failure(path, kind),

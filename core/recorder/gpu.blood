@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Records what the 2D engines read for each line of a run into a new folder of seven files
+/// (../gpu_media). The files grow with every frame. gpu-media.json comes last, so a folder
+/// without it is not a recording. A run or a write that fails leaves no folder.
+///
+///     GpuMedia.new    for the request
+///     start           after observe.prepare
+///     begin           after observe.begin_frame
+///     take_stop       for each stop of the console, before observe.take_stop
+///     end_frame       after observe.end_frame, also when that ends the run
+///     finish          after the run, whatever ended it
+///
+/// A request without `media.gpu` goes through the same calls, which then do nothing.
+///
+/// The engines read a line's memory and registers in the LCD's HBlank event. A stop at the
+/// time of that event comes before either CPU goes on, so everything is still as it was
+/// read, but for bit 1 of the windows' flags, which composing the line moves. Those are
+/// taken when the line starts.
+namespace recorder;
+
+const STAT_HBLANK: u32 = 2          // of DISPSTAT
+const NEVER: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+pub struct GpuMedia {
+    /// The request's `media.gpu`.
+    folder: str,
+    recorder: gpu_media.Recorder,
+    /// The open files after the first in `gpu_media.FILES`. Without any nothing is recorded.
+    files: Vec<i32>,
+    /// `start` has made the folder.
+    made: bool,
+    bytes: u64,
+    /// The flags of both windows of engine A and engine B as the line starts.
+    windows: [[u8; 2]; 2],
+}
+
+pub fn GpuMedia.new(q: observe.Request) -> GpuMedia {
+    GpuMedia { folder: q.media.gpu.clone(), recorder: gpu_media.Recorder.new(), files: [], made: false, bytes: 0u64, windows: [[0u8; 2]; 2] }
+}
+
+fn GpuMedia.path(g: GpuMedia, file: u64) -> str { "${g.folder}/${gpu_media.FILES[file]}" }
+
+/// Makes the folder and the files.
+pub fn GpuMedia.start(mut g: GpuMedia) needs { std.sys.Fs } fails { observe.Fail } {
+    if g.folder == "" { return }
+    try { std.sys.Fs.create_dir_mode(g.folder.clone(), 0x1EDu32)? } catch {
+        std.sys.IoError { path: _, kind } => {
+            if kind is .Exists { fail observe.failure("file_exists", "media.gpu: ${g.folder} already exists", "name a new folder") }
+            fail observe.failure("io", "media.gpu: ${g.folder}: $kind", "check the path and its permissions")
+        }
+    }
+    g.made = true
+    for i in 1u64..gpu_media.FILES.len {
+        let fd: i32 = try { std.os.into_raw(std.sys.Fs.open(g.path(i), std.sys.OpenHow.CreateNew)?) } catch {
+            std.sys.IoError { path: _, kind } => fail g.lost(i, kind),
+        }
+        g.files.push(fd)
+    }
+    g.write_out()?
+}
+
+/// The error of a write that failed.
+fn GpuMedia.lost(g: GpuMedia, file: u64, kind: std.sys.IoKind) -> observe.Fail {
+    observe.failure("record_failed", "media.gpu: ${g.path(file)}: $kind", "make room and run again")
+}
+
+/// Appends what the recorder has finished.
+fn GpuMedia.write_out(mut g: GpuMedia) needs { std.sys.Fs } fails { observe.Fail } {
+    let taken: Vec<Vec<u8>> = g.recorder.taken()
+    for i in 0u64..taken.len() {
+        if taken[i].len() == 0u64 { continue }
+        let file: std.os.Fd = std.os.from_raw(g.files[i])
+        let failed: Option<std.sys.IoKind> = try { std.sys.Fs.write_all(file, taken[i].view_of())?; Option.None } catch {
+            std.sys.IoError { path: _, kind } => Option.Some(kind),
+        }
+        let _: i32 = std.os.into_raw(move file)
+        if failed is .Some(kind) { fail g.lost(i + 1u64, kind) }
+        g.bytes += taken[i].len()
+    }
+}
+
+/// Whether frame `frame` of the run is recorded.
+fn GpuMedia.records(g: GpuMedia, q: observe.Request, frame: u32) -> bool { g.files.len() != 0u64 && frame >= q.from }
+
+/// Frame `frame` is about to run.
+pub fn GpuMedia.begin(g: GpuMedia, q: observe.Request, frame: u32, mut sys: nds.Sys) {
+    // line 0 starts with the frame, without an event of its own
+    if g.records(q, frame) { sys.host.until = sys.guest.events.now + 1u64 }
+}
+
+/// Takes what `nds.run` stopped for. True when the stop was the recording's own, and the
+/// frame goes on.
+pub fn GpuMedia.take_stop(mut g: GpuMedia, q: observe.Request, frame: u32, stop: nds.Stopped, mut sys: nds.Sys, ar: nds.Arena) -> bool fails { observe.Fail } {
+    if !g.records(q, frame) || !(stop is .Target) { return false }
+    awake(frame, sys)?
+    let lcd: nds.Event = sys.guest.events.list[nds.EVENT_LCD.to_u64()]
+    sys.host.until = lcd.time
+    if (sys.guest.lcd.stat[0u64] & STAT_HBLANK) != 0u32 {
+        // the next event is that of the next line
+        try { take_line(mut g.recorder, lcd.param - 1u32, g.windows, sys, ar)? } catch { e => fail not_recorded(frame, e) }
+    } else {
+        for n in 0u64..2u64 { g.windows[n] = [sys.guest.video.engine[n].win0_active, sys.guest.video.engine[n].win1_active] }
+    }
+    true
+}
+
+/// Stores frame `frame`, which has run.
+pub fn GpuMedia.end_frame(mut g: GpuMedia, q: observe.Request, frame: u32, mut sys: nds.Sys, ar: nds.Arena) needs { std.sys.Fs } fails { observe.Fail } {
+    if !g.records(q, frame) { return }
+    sys.host.until = NEVER
+    awake(frame, sys)?
+    try {
+        g.recorder.end_frame(sys.guest.conductor.frames, ar.b[nds.OAM..nds.OAM + nds.OAM_LEN], ar.b[nds.PALETTE..nds.PALETTE + nds.PALETTE_LEN], frame_registers(sys))?
+    } catch { e => fail not_recorded(frame, e) }
+    g.write_out()?
+}
+
+const WITHOUT_GPU: str = "leave out media.gpu, or end the run before this frame"
+
+fn not_recorded(frame: u32, f: gpu_media.Fault) -> observe.Fail {
+    observe.failure("record_failed", "media.gpu: frame $frame: ${f.message}", WITHOUT_GPU)
+}
+
+/// Sleep mode ends a frame without its lines.
+fn awake(frame: u32, sys: nds.Sys) fails { observe.Fail } {
+    if (sys.guest.conductor.cpu_stop & nds.STOP_SLEEP) != 0u32 {
+        fail observe.failure("record_failed", "media.gpu: frame $frame: the console sleeps and draws no lines", WITHOUT_GPU)
+    }
+}
+
+/// Ends the recording. The answer is an object with the member `gpu_media`, or an empty one
+/// when nothing was recorded or the run has failed.
+pub fn GpuMedia.finish(mut g: GpuMedia, mut sys: nds.Sys, mut out: observe.Results) -> str needs { std.sys.Fs } {
+    if !g.made { return "{}" }
+    sys.host.until = NEVER
+    let opened: u64 = g.files.len()
+    for i in 0u64..opened {
+        try { std.sys.Fs.close(std.os.from_raw(g.files[i]))? } catch {
+            std.sys.IoError { path: _, kind } => { if out.failed is .None { out.fail_with(g.lost(i + 1u64, kind)) } }
+        }
+    }
+    g.files.clear()
+    if out.failed is .None {
+        try { g.describe()? } catch {
+            std.sys.IoError { path: _, kind } => out.fail_with(g.lost(0u64, kind)),
+        }
+    }
+    if out.failed is .Some(_) {
+        g.remove(opened)
+        return "{}"
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("gpu_media")
+    w.begin_object()
+    w.field_str("folder", g.folder)
+    w.field_u64("frames", g.recorder.frames())
+    w.field_u64("bytes", g.bytes)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+fn GpuMedia.describe(mut g: GpuMedia) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text: str = g.recorder.description()
+    let file: std.os.Fd = std.sys.Fs.open(g.path(0u64), std.sys.OpenHow.CreateNew)?
+    {
+        errdefer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+    }
+    std.sys.Fs.close(move file)?
+    g.bytes += text.len()
+}
+
+/// Removes the files the recording has made, and the folder unless something else is in it.
+fn GpuMedia.remove(g: GpuMedia, opened: u64) needs { std.sys.Fs } {
+    for i in 0u64..opened + 1u64 { let _ = try std.sys.Fs.remove(g.path(i)) }
+    let _ = try std.sys.Fs.remove(g.folder.clone())
+}
+
+/// What the HBlank event of line `line` of the frame made the engines read. A program can
+/// set VCOUNT, so it need not be the same line.
+fn take_line(mut r: gpu_media.Recorder, line: u32, windows: [[u8; 2]; 2], sys: nds.Sys, ar: nds.Arena) fails { gpu_media.Fault } {
+    let vcount: u32 = sys.guest.lcd.vcount
+    if vcount < gpu_media.LINES {
+        if line < gpu_media.LINES {
+            r.compose(0u64, vcount, ar.b[nds.PALETTE + 0x200u64..nds.PALETTE + 0x400u64], ar.vram_a.obj_ext_pal, compose_registers(sys.guest.video, 0u64, windows[0u64]))?
+            r.compose(1u64, vcount, ar.b[nds.PALETTE + 0x600u64..nds.PALETTE + 0x800u64], ar.vram_b.obj_ext_pal, compose_registers(sys.guest.video, 1u64, windows[1u64]))?
+        }
+        if line < gpu_media.LINES - 1u32 { take_sprites(mut r, line + 1u32, sys, ar)? }
+    } else if vcount == 262u32 {
+        take_sprites(mut r, 0u32, sys, ar)?
+    }
+}
+
+fn take_sprites(mut r: gpu_media.Recorder, line: u32, sys: nds.Sys, ar: nds.Arena) fails { gpu_media.Fault } {
+    let half: u64 = gpu_media.OAM_BYTES
+    r.sprites(0u64, line, ar.b[nds.OAM..nds.OAM + half], ar.vram_a.obj, sprite_registers(sys.guest.video.engine[0u64], line))?
+    r.sprites(1u64, line, ar.b[nds.OAM + half..nds.OAM + 2u64 * half], ar.vram_b.obj, sprite_registers(sys.guest.video.engine[1u64], line))?
+}
+
+fn bit(b: bool) -> u8 { if b { 1u8 } else { 0u8 } }
+
+fn sprite_registers(e: render2d.Engine, line: u32) -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    std.bytes.store_u32_le_slice(mut out, 0u64, e.disp_cnt)
+    out[4u64] = e.obj_enable
+    out[5u64] = bit(e.enabled)
+    // how far above the line the mosaic takes its sprites from
+    std.bytes.store_u32_le_slice(mut out, 8u64, line.wrapping_sub(e.obj_mosaic_line) & 0xFFu32)
+    out
+}
+
+fn compose_registers(v: nds.Video, n: u64, windows: [u8; 2]) -> [u8; 36] {
+    let out: [u8; 36] = [0u8; 36]
+    std.bytes.store_u32_le_slice(mut out, 0u64, v.engine[n].disp_cnt)
+    out[4u64] = v.engine[n].layer_enable
+    out[5u64] = v.engine[n].forced_blank
+    out[6u64] = bit(v.engine[n].enabled)
+    out[7u64] = bit(v.screen_swap)
+    std.bytes.store_u16_le_slice(mut out, 8u64, v.engine[n].blend_cnt)
+    std.bytes.store_u16_le_slice(mut out, 10u64, v.engine[n].blend_alpha)
+    out[12u64] = v.engine[n].eva
+    out[13u64] = v.engine[n].evb
+    out[14u64] = v.engine[n].evy
+    out[15u64] = windows[0u64]
+    for i in 0u64..4u64 {
+        out[16u64 + i] = v.engine[n].win0_coords[i]
+        out[20u64 + i] = v.engine[n].win1_coords[i]
+        out[24u64 + i] = v.engine[n].win_cnt[i]
+    }
+    out[28u64] = windows[1u64]
+    out[29u64] = v.engine[n].obj_mosaic_size[0u64]
+    out[30u64] = v.engine[n].obj_mosaic_size[1u64]
+    std.bytes.store_u16_le_slice(mut out, 32u64, if n == 0u64 { v.master_brightness_a } else { v.master_brightness_b })
+    out
+}
+
+fn frame_registers(sys: nds.Sys) -> [u8; 18] {
+    let out: [u8; 18] = [0u8; 18]
+    for bank in 0u64..9u64 { out[bank] = sys.guest.vram.cnt[bank] }
+    out[9u64] = bit(sys.guest.video.screen_swap)
+    std.bytes.store_u32_le_slice(mut out, 10u64, sys.guest.video.engine[0u64].disp_cnt)
+    std.bytes.store_u32_le_slice(mut out, 14u64, sys.guest.video.engine[1u64].disp_cnt)
+    out
+}

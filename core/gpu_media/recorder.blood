@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Turns what the 2D engines read for each line into the files, every distinct content once.
+/// The caller appends what `taken` gives after each frame. Only the blobs stay in memory,
+/// because new content is compared with them.
+namespace gpu_media;
+
+/// More content than any recording needs: a run that never repeats itself stops here.
+const BLOB_LIMIT: u64 = 0x800_0000
+const NONE: u32 = 0xFFFF_FFFF
+
+struct BlobStore {
+    bytes: Vec<u8>,
+    table: std.bytes.Bytes,
+    starts: Vec<u64>,
+    /// The blobs that share a kind (bits 32 and up) and a CRC-32.
+    alike: std.Map<u64, Vec<u32>>,
+    limit: u64,
+    /// The bytes that `taken` has given.
+    given: u64,
+}
+
+fn BlobStore.holds(s: BlobStore, blob: u32, content: [u8]) -> bool {
+    if blob == NONE { return false }
+    let start: u64 = s.starts[blob.to_u64()]
+    std.slice.eq(s.bytes.view_of()[start..start + content.len()], content)
+}
+
+/// The number of the blob with this content, which is a new one if there is none.
+fn BlobStore.number(mut s: BlobStore, kind: u64, content: [u8]) -> u32 fails { Fault } {
+    let key: u64 = (kind << 32u64) | std.hash.crc32(content).to_u64()
+    if s.alike.lookup(key) is .Some(blobs) {
+        for blob in blobs { if s.holds(blob, content) { return blob } }
+    }
+    let start: u64 = s.bytes.len()
+    if start + content.len() > s.limit { fail fault("more than ${s.limit} bytes of distinct content") }
+    let blob: u64 = s.starts.len()
+    push_row(mut s.table, blob_row(blob, kind, start, content))
+    s.bytes.push_bytes(content)
+    s.starts.push(start)
+    s.alike.push_entry(key, blob.to_u32())
+    blob.to_u32()
+}
+
+fn table(columns: str) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_row(mut out, columns)
+    out
+}
+
+fn push_row(mut table: std.bytes.Bytes, row: str) {
+    table.push_str(row)
+    table.push_byte('\n')
+}
+
+/// The line that has to follow `spans`, which begin with line `first`.
+fn line_due(spans: [Span], first: u32) -> u32 {
+    if spans.len() == 0u64 { first } else { spans[spans.len() - 1u64].last + 1u32 }
+}
+
+fn add_line(mut spans: Vec<Span>, line: u32, content: [u32; 2], registers: [u8]) {
+    let n: u64 = spans.len()
+    if n != 0u64 && spans[n - 1u64].content == content && std.slice.eq(spans[n - 1u64].registers.view_of(), registers) {
+        spans[n - 1u64].last = line
+    } else {
+        spans.push(Span { first: line, last: line, content, registers: std.slice.to_vec(registers) })
+    }
+}
+
+/// Every pair here is engine A and engine B.
+pub struct Recorder {
+    blobs: BlobStore,
+    set_table: std.bytes.Bytes,
+    /// The number of each VRAM set, by `pages_text`.
+    sets: std.Map<str, u32>,
+    /// What each engine read last: a blob for each page of OBJ VRAM, the set they make, and
+    /// a blob for each of the others.
+    pages: Vec<Vec<u32>>,
+    set: [u32; 2],
+    oam: [u32; 2],
+    palette: [u32; 2],
+    ext_palette: [u32; 2],
+    /// The lines of the frame that is being drawn.
+    drawn: Vec<Vec<Span>>,
+    composed: Vec<Vec<Span>>,
+    /// Line 0 of the frame after it.
+    drawn_ahead: Vec<Vec<Span>>,
+    span_table: std.bytes.Bytes,
+    after_frames: Vec<u8>,
+    frame_table: std.bytes.Bytes,
+    frames: u64,
+}
+
+pub fn Recorder.new() -> Recorder {
+    Recorder {
+        blobs: BlobStore { bytes: [], table: table(BLOB_COLUMNS), starts: [], alike: std.Map.new<u64, Vec<u32>>(), limit: BLOB_LIMIT, given: 0u64 },
+        set_table: table(VRAM_SET_COLUMNS),
+        sets: std.Map.new<str, u32>(),
+        pages: [std.Vec.filled(PAGES[0u64], NONE), std.Vec.filled(PAGES[1u64], NONE)],
+        set: [NONE, NONE],
+        oam: [NONE, NONE],
+        palette: [NONE, NONE],
+        ext_palette: [NONE, NONE],
+        drawn: [[], []],
+        composed: [[], []],
+        drawn_ahead: [[], []],
+        span_table: table(SPAN_COLUMNS),
+        after_frames: [],
+        frame_table: table(FRAME_COLUMNS),
+        frames: 0u64,
+    }
+}
+
+/// The sprites of line 0 are drawn at the end of the frame before, so a recording has none
+/// for its first frame.
+fn Recorder.first_drawn(r: Recorder) -> u32 { if r.frames == 0u64 { 1u32 } else { 0u32 } }
+
+/// Takes what an engine reads to compose a line.
+pub fn Recorder.compose(mut r: Recorder, engine: u64, line: u32, palette: [u8], ext_palette: [u8], registers: [u8]) fails { Fault } {
+    let due: u32 = line_due(r.composed[engine].view_of(), 0u32)
+    if line != due { fail fault("engine ${ENGINES[engine]} composes line $line, not $due") }
+    if !r.blobs.holds(r.palette[engine], palette) { r.palette[engine] = r.blobs.number(PALETTE, palette)? }
+    if !r.blobs.holds(r.ext_palette[engine], ext_palette) { r.ext_palette[engine] = r.blobs.number(EXT_PALETTE, ext_palette)? }
+    add_line(mut r.composed[engine], line, [r.palette[engine], r.ext_palette[engine]], registers)
+}
+
+/// Takes what an engine reads to draw the sprites of a line: of line 0, for the next frame.
+pub fn Recorder.sprites(mut r: Recorder, engine: u64, line: u32, oam: [u8], vram: [u8], registers: [u8]) fails { Fault } {
+    let due: u32 = if line == 0u32 { line_due(r.drawn_ahead[engine].view_of(), 0u32) } else { line_due(r.drawn[engine].view_of(), r.first_drawn()) }
+    if line != due { fail fault("engine ${ENGINES[engine]} draws the sprites of line $line, not $due") }
+    r.take_vram(engine, vram)?
+    if !r.blobs.holds(r.oam[engine], oam) { r.oam[engine] = r.blobs.number(OAM, oam)? }
+    let content: [u32; 2] = [r.oam[engine], r.set[engine]]
+    if line == 0u32 {
+        add_line(mut r.drawn_ahead[engine], line, content, registers)
+    } else {
+        add_line(mut r.drawn[engine], line, content, registers)
+    }
+}
+
+fn Recorder.take_vram(mut r: Recorder, engine: u64, vram: [u8]) fails { Fault } {
+    let changed: bool = false
+    for p in 0u64..PAGES[engine] {
+        let page: [u8] = vram[p * PAGE_BYTES..(p + 1u64) * PAGE_BYTES]
+        if !r.blobs.holds(r.pages[engine][p], page) {
+            r.pages[engine][p] = r.blobs.number(PAGE, page)?
+            changed = true
+        }
+    }
+    if !changed { return }
+    let pages: str = pages_text(engine, r.pages[engine].view_of())
+    if r.sets.lookup(pages) is .Some(set) {
+        r.set[engine] = set
+        return
+    }
+    let set: u32 = r.sets.len().to_u32()
+    push_row(mut r.set_table, "$set\t$pages")
+    r.sets.insert(pages, set)
+    r.set[engine] = set
+}
+
+/// Ends a frame. `oam` and `palette` are the whole memories as the frame leaves them.
+pub fn Recorder.end_frame(mut r: Recorder, nds_frame: u32, oam: [u8], palette: [u8], registers: [u8]) fails { Fault } {
+    let frame: u64 = r.frames
+    for e in 0u64..2u64 {
+        let drawn: u32 = line_due(r.drawn[e].view_of(), r.first_drawn())
+        let composed: u32 = line_due(r.composed[e].view_of(), 0u32)
+        if drawn != LINES || composed != LINES {
+            fail fault("the frame ends when engine ${ENGINES[e]} has yet to compose line $composed and to draw the sprites of line $drawn")
+        }
+    }
+    for e in 0u64..2u64 {
+        if frame == 0u64 { push_row(mut r.span_table, unseen_row(nds_frame, e)) }
+        for s in r.drawn[e] { push_row(mut r.span_table, span_row(frame, nds_frame, e, SPRITES, s)) }
+        for s in r.composed[e] { push_row(mut r.span_table, span_row(frame, nds_frame, e, COMPOSE, s)) }
+        r.drawn[e].clear()
+        r.composed[e].clear()
+    }
+    std.mem.swap(mut r.drawn, mut r.drawn_ahead)
+    let start: u64 = r.after_frames.len()
+    r.after_frames.push_bytes(oam)
+    r.after_frames.push_bytes(palette)
+    push_row(mut r.frame_table, frame_row(frame, nds_frame, r.after_frames.view_of()[start..start + AFTER_BYTES], registers))
+    r.frames += 1u64
+}
+
+/// The bytes of a table, which begins again without any.
+fn emptied(mut table: std.bytes.Bytes) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(std.mem.replace(mut table, std.bytes.Bytes.new()))
+}
+
+/// What has come to each file but the description since the last call, in the order of `FILES`.
+/// Between two frames that is all of the frames so far.
+pub fn Recorder.taken(mut r: Recorder) -> Vec<Vec<u8>> {
+    let blobs: Vec<u8> = std.slice.to_vec(r.blobs.bytes.view_of()[r.blobs.given..r.blobs.bytes.len()])
+    r.blobs.given = r.blobs.bytes.len()
+    [
+        move blobs,
+        emptied(mut r.blobs.table),
+        emptied(mut r.set_table),
+        emptied(mut r.span_table),
+        std.mem.replace(mut r.after_frames, []),
+        emptied(mut r.frame_table),
+    ]
+}
+
+/// The file that describes the frames that have ended. It is the one to write last.
+pub fn Recorder.description(r: Recorder) -> str { description(r.frames) }
+
+pub fn Recorder.frames(r: Recorder) -> u64 { r.frames }

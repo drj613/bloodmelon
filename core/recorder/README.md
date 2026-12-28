@@ -36,6 +36,37 @@ has failed already.
 A request without `record` can go through the same calls. They do nothing. `Recorder.none()` is
 for a console whose runs cannot be recorded, and its `start` refuses a request that asks for it.
 
+## What the 2D engines read
+
+`GpuMedia` records what the 2D engines read for each line, for a request with
+[`media.gpu`](../README.md#what-the-2d-engines-read), into a folder in the format of
+[core/gpu_media](../gpu_media/README.md). It needs no recorder beside it.
+
+```blood
+let g: recorder.GpuMedia = recorder.GpuMedia.new(q)
+observe.prepare(q, mut sys, mut ar, mut out)?
+g.start()?                                                 // makes the folder
+
+// Each frame:
+observe.begin_frame(q, frame, mut feed, mut sys, mut ar)?
+g.begin(q, frame, mut sys)
+loop {
+    let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
+    if g.take_stop(q, frame, stop, mut sys, ar)? { continue }
+    if observe.take_stop(q, frame, stop, mut feed, mut c9, mut c7, mut sys, mut ar, mut out)? { break }
+}
+let goes_on: bool = observe.end_frame(q, frame, sys, ar, mut out)
+g.end_frame(q, frame, mut sys, ar)?                        // also when goes_on is false
+
+// At the end, whatever ended the run:
+let made: str = g.finish(mut sys, mut out)
+```
+
+It uses `sys.host.until` to stop the console at each line's events, so the caller cannot use
+that too. A stop there changes nothing in the run. `finish` returns an object with the member
+`gpu_media`. When the run has failed it removes the folder and returns `{}`. Without
+`media.gpu` all of these return at once, and the console never stops for them.
+
 ## What the file holds
 
 | Part | Content |

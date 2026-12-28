@@ -31,6 +31,10 @@ fn check_media(q: observe.Request, sys: nds.Sys) needs { std.sys.Fs } fails { ob
     if path != "" && std.sys.Fs.exists(path)? {
         fail observe.failure("file_exists", "media.png: $path already exists", "name a new output file")
     }
+    let folder: str = q.media.gpu
+    if folder != "" && std.sys.Fs.exists(folder)? {
+        fail observe.failure("file_exists", "media.gpu: $folder already exists", "name a new folder")
+    }
 }
 
 const SCREEN: u64 = 49152

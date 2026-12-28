@@ -28,6 +28,7 @@ fn io_failure(path: str, kind: std.sys.IoKind) -> observe.Fail {
 /// The object `a` with the members of the object `b` after its own.
 fn joined_objects(a: str, b: str) -> str {
     if b == "{}" { return a.clone() }
+    if a == "{}" { return b.clone() }
     let head: str = std.text.strip_suffix(a, "}") ?? a.clone()
     let tail: str = std.text.strip_prefix(b, "{") ?? b.clone()
     "$head,$tail"
@@ -64,7 +65,7 @@ fn unmap(move m: std.ReadMap) {
 
 /// Reject colliding names before a failed run can itself produce a kept result.
 fn check_outputs(q: observe.Request) needs { std.sys.Fs } fails { observe.Fail, std.sys.IoError } {
-    if q.media.png != "" && (q.keep != "" || q.record is .Some(_)) {
+    if (q.media.png != "" || q.media.gpu != "") && (q.keep != "" || q.record is .Some(_) || (q.media.png != "" && q.media.gpu != "")) {
         let used: Vec<str> = []
         reserve_outputs(q, mut used)?
     }
@@ -180,13 +181,14 @@ struct Ran {
     media: MediaLog,
     /// The run stopped inside a frame, so the console is not at a frame's end.
     mid_frame: bool,
-    /// What the recorder adds to the answer, as an object.
+    /// What the recordings add to the answer, as an object.
     recorded: str,
 }
 
-fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut server: Server, mut rec: recorder.Recorder, mut out: observe.Results, mut ran: Vec<str>, mut media: MediaLog, mut mid_frame: bool) needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut server: Server, mut rec: recorder.Recorder, mut gpu: recorder.GpuMedia, mut out: observe.Results, mut ran: Vec<str>, mut media: MediaLog, mut mid_frame: bool) needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
     observe.prepare(q, mut sys, mut ar, mut out)?
     check_media(q, sys)?
+    gpu.start()?
     rec.start(q)?
     if q.frames == 0u32 {
         observe.sample_present(q, sys, ar, mut out)
@@ -201,9 +203,11 @@ fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: n
         }
         observe.begin_frame(q, frame, mut feed, mut sys, mut ar)?
         rec.begin(q, frame, mut sys, mut out)?
+        gpu.begin(q, frame, mut sys)
         mid_frame = true
         loop {
             let stop: nds.Stopped = nds.run(mut c9, mut c7, mut sys, mut ar)
+            if gpu.take_stop(q, frame, stop, mut sys, ar)? { continue }
             if observe.take_stop(q, frame, stop, mut feed, mut c9, mut c7, mut sys, mut ar, mut out)? { break }
         }
         mid_frame = false
@@ -215,6 +219,7 @@ fn run_frames(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: n
         }
         let goes_on: bool = observe.end_frame(q, frame, sys, ar, mut out)
         rec.add(q, frame, hash, sys, ar, mut out)?
+        gpu.end_frame(q, frame, mut sys, ar)?
         if (q.media.pictures || q.media.sound) && frame >= q.from { media.add(q, frame, mut sys)? }
         if !goes_on { break }
         if frame + 1u32 < q.frames && server.asked_to_stop() {
@@ -230,14 +235,16 @@ fn drive(q: observe.Request, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cp
     let out: observe.Results = observe.Results.new(q)
     let hashes: Vec<str> = []
     let mid_frame: bool = false
+    let gpu: recorder.GpuMedia = recorder.GpuMedia.new(q)
     let media: MediaLog = MediaLog { retain: q.keep != "" || (server.listen >= 0i32 && q.record is .None) }
     try {
-        run_frames(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut server, mut rec, mut out, mut hashes, mut media, mut mid_frame)?
+        run_frames(q, mut feed, mut c9, mut c7, mut sys, mut ar, mut server, mut rec, mut gpu, mut out, mut hashes, mut media, mut mid_frame)?
     } catch {
         observe.Fail { code, message, next } => out.fail_with(observe.Fail { code, message, next }),
         std.sys.IoError { path, kind } => out.fail_with(io_failure(path, kind)),
     }
     let recorded: str = rec.finish(q, mid_frame, mut sys, ar, mut out)
+    recorded = joined_objects(recorded, gpu.finish(mut sys, mut out))
     if out.failed is .None && q.media.png != "" && media.total != 0u64 {
         try {
             export_picture(q.media.png, sys)?
@@ -362,7 +369,7 @@ fn write_kept(path: str, id: observe.Identity, q: observe.Request, ran: Ran) nee
 }
 
 /// The members that say what happened: an answer that is cut still has them.
-const CUT_KEEPS: [str; 11] = ["error", "session", "pid", "session_frame", "at", "broken", "kept_in", "replaced", "recorded", "frames", "stopped"]
+const CUT_KEEPS: [str; 12] = ["error", "session", "pid", "session_frame", "at", "broken", "kept_in", "replaced", "recorded", "gpu_media", "frames", "stopped"]
 
 /// The answer `text` when it fits in `budget` bytes, else its start, its length and the
 /// members of `CUT_KEEPS`. `next` says how to get the rest.

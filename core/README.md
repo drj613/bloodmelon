@@ -4,7 +4,8 @@ The emulator core, in Blood. `nds/` is the console. `geometry/`, `render2d/` and
 are parts of the video hardware. `bloodmelon/` is a program that runs a savestate and reports
 what it is asked about, and `observe/` is the library behind it. `capture/` is the [file format
 for recorded runs](capture/README.md), with its writer, reader and queries, and `recorder/`
-[writes a run into it](recorder/README.md). `judged/` runs the core under the [lockstep
+[writes a run into it](recorder/README.md). `gpu_media/` is the [format for what the 2D engines
+read](gpu_media/README.md). `judged/` runs the core under the [lockstep
 comparer](../tools/judge/README.md).
 
 ## bloodmelon
@@ -111,6 +112,27 @@ To request pictures in an existing session, include `"pictures":true` when
 opening it. A run can then omit pictures and ask for them again later. The
 core reports an error if it cannot reconstruct a visible row.
 
+### What the 2D engines read
+
+`media.gpu` names a new folder. The run writes everything the 2D engines read for the sprites
+of each line of each observed frame into it: OAM, OBJ VRAM, the OBJ palettes and extended
+palettes, and the display registers. The folder has [seven files](gpu_media/README.md).
+
+```sh
+bloodmelon run '{"state":"state.mln","rom":"game.nds","bios":"bios","frames":600,
+    "media":{"gpu":"lines"}}'
+```
+
+The reply names the folder in `gpu_media` with its frames and bytes. The run needs no pictures,
+and gives the same results with a recording as without. It can also have `record`, `keep`,
+pictures, sound, breaks and watches. A session or a variant of a batch can write one too.
+
+The files grow while the run goes on, and `gpu-media.json` comes last. If the run or a write
+fails, the folder is removed. A killed run leaves a folder without `gpu-media.json`. These are
+refused with an error: a folder that is already there, a frame in which the console sleeps, a
+frame whose lines are drawn out of order because the program sets VCOUNT, and more than 128 MiB
+of distinct content.
+
 ### Recording a run
 
 `record` writes each observed frame of a `run` to a new file while the run goes on. The file
@@ -128,7 +150,7 @@ bytes in the file. Leave out `keep` and `max_hits` when recording. Use `inspect`
 earlier rows. In a session, open with `"pictures":true` before recording pictures. A clip
 starts at the current console frame. Replaying a clip needs the same starting point, including
 any inputs before the clip. In a batch, give each variant its own `record.file`. Use
-distinct destinations for `record.file`, `keep` and `media.png` across the batch.
+distinct destinations for `record.file`, `keep`, `media.png` and `media.gpu` across the batch.
 
 If a run stops inside a frame, the batch table still gives the last completed
 frame's traces and walks. The capture marks its partial frame. When the run
@@ -498,7 +520,8 @@ write.
 | `nds replay --pause SEED` | Stopping and resuming changes nothing |
 | `blood test` | Direct boot of two ROMs, stops, savestates, snapshots, the loop's scheduling rules, and the places of the sound unit, the cartridge slots and the chips on the serial ports in the console; the Wi-Fi unit's savestate load and host queues |
 | `blood test` in `observe/` | Requests, answers and queries, and that an observed run changes nothing, on a program the test makes |
-| `blood test` in `recorder/` | Every part of a recorded frame reads back, and a write that fails, a frame that does not fit and a run that stops inside a frame each leave a file that reads and says so |
+| `blood test` in `recorder/` | Every part of a recorded frame reads back, and a write that fails, a frame that does not fit and a run that stops inside a frame each leave a file that reads and says so. What the 2D engines read is recorded at the right line, changes nothing in the run, and leaves no folder when it fails |
+| `blood test` in `gpu_media/` | The files are those of the melonDS build the format comes from, byte for byte, on a GPU the test makes up, and the reader finds a planted error in each |
 | [tools/spu-vectors](../tools/spu-vectors/README.md) | The sound unit matches the reference's, call for call and sample for sample |
 | [tools/spi-rtc-vectors](../tools/spi-rtc-vectors/README.md) | The SPI bus, its chips, the microphone and the clock match the reference's |
 | [tools/wifi-vectors](../tools/wifi-vectors/README.md) | The Wi-Fi unit matches the reference's, call for call, with the frames it sends and its state |

@@ -580,6 +580,137 @@ class LiveMedia(Case):
         self.assertNotIn("top", report["last"])
 
 
+class LinesOfTheEngines(Case):
+    """media.gpu: what the 2D engines read for each line."""
+
+    FILES = ["gpu-blobs.bin", "gpu-blobs.tsv", "gpu-frames.tsv", "gpu-media.json",
+             "gpu-post.bin", "gpu-spans.tsv", "gpu-vram-sets.tsv"]
+
+    def folder(self, name):
+        there = pathlib.Path(self.dir, name)
+        files = {f.name: f.read_bytes() for f in there.iterdir()}
+        self.assertEqual(sorted(files), self.FILES)
+        return files
+
+    def lines(self, name, **more):
+        """The answer of a run that records, and its files."""
+        media = dict(more.pop("media", {}), gpu=name)
+        answer = self.call("run", dict(dict(self.CONSOLE, media=media), **more))
+        files = self.folder(name)
+        self.assertEqual(answer["gpu_media"], {
+            "folder": name, "frames": json.loads(files["gpu-media.json"])["frames"],
+            "bytes": sum(map(len, files.values()))})
+        return answer, files
+
+    def console_frames(self, files):
+        return [int(r.split("\t")[1]) for r in files["gpu-frames.tsv"].decode().splitlines()[1:]]
+
+    def test_a_recording_changes_nothing_else(self):
+        run = dict(self.CONSOLE, frames=5, hashes=True, trace={"n": COUNT}, max_hits=9,
+                   breaks=[{"name": "key", "pc": "0x02000820", "cpu": 9}],
+                   watches=[{"name": "ctr", "addr": "0x02000000", "len": 4}])
+        answer, alone = self.lines("alone", **dict(run, keep="with"))
+        plain = self.call("run", dict(run, keep="without"))
+        self.assertNotIn("gpu_media", plain)
+        del answer["gpu_media"]
+        self.assertEqual(dict(answer, kept_in=""), dict(plain, kept_in=""))
+        self.assertEqual(pathlib.Path(self.dir, "with").read_bytes(),
+                         pathlib.Path(self.dir, "without").read_bytes())
+        both = {"pictures": True, "sound": True}
+        drawn, files = self.lines("drawn", frames=5, media=dict(both, png="last.png"))
+        self.assertEqual(files, alone)
+        control = self.call("run", dict(self.CONSOLE, frames=5, media=both))
+        self.assertEqual(drawn["media"]["rows"], control["media"]["rows"])
+        first = control["media"]["rows"][0]["console_frame"]
+        self.assertEqual(self.console_frames(alone), list(range(first, first + 5)))
+        self.assertEqual(len(alone["gpu-post.bin"]), 5 * 4096)
+
+    def test_it_works_beside_a_capture(self):
+        record = {"pictures": True, "sound": True}
+        self.lines("lines", frames=4, record=dict(record, file="with.cap"))
+        self.call("run", dict(self.CONSOLE, frames=4, record=dict(record, file="without.cap")))
+        self.assertEqual(pathlib.Path(self.dir, "with.cap").read_bytes(),
+                         pathlib.Path(self.dir, "without.cap").read_bytes())
+
+    def test_it_has_the_observed_frames(self):
+        whole = self.console_frames(self.lines("whole", frames=6)[1])
+        self.assertEqual(self.console_frames(self.lines("end", frames=6, **{"from": 4})[1]), whole[4:])
+        answer, files = self.lines("early", frames=6, until=[KEYS, "==", 1022],
+                                   inputs=[{"at": 2, "keys": ["A"]}])
+        self.assertEqual((answer["stopped"], answer["frames"]), ("until", 3))
+        self.assertEqual(self.console_frames(files), whole[:3])
+
+    def test_sessions_and_batches(self):
+        whole = self.lines("whole", frames=5)[1]
+        self.open("a")
+        run = {"session": "a", "frames": 3}
+        first = self.call("run", dict(run, media={"gpu": "first"}))
+        self.assertEqual(first["gpu_media"]["frames"], 3)
+        self.call("point", {"session": "a", "name": "p"})
+        for name in ("second", "again"):
+            self.call("run", dict(run, frames=2, media={"gpu": name}))
+            self.call("back", {"session": "a", "point": "p"})
+        self.assertEqual(self.folder("second"), self.folder("again"))
+        for name in ("gpu-post.bin", "gpu-spans.tsv", "gpu-blobs.bin"):
+            self.assertTrue(whole[name].startswith(self.folder("first")[name]))
+        self.assertEqual(whole["gpu-post.bin"],
+                         self.folder("first")["gpu-post.bin"] + self.folder("second")["gpu-post.bin"])
+        # a run without it goes on after one that had it
+        self.call("run", dict(run, frames=2))
+        self.assertEqual(self.frame("a"), 5)
+        self.call("close", {"session": "a"})
+        one, clash, two = (dict(media={"gpu": n}) for n in ("one", "./one", "two"))
+        result = self.raw("batch", dict(self.CONSOLE, frames=5, variants=[one, clash, two]))
+        rows = [v["result"] for v in json.loads(result.stdout)["variants"]]
+        self.assertEqual([v.get("error", {}).get("code") for v in rows], [None, "bad_request", None])
+        self.assertEqual(rows[2]["gpu_media"]["folder"], "two")
+        self.assertEqual((self.folder("one"), self.folder("two")), (whole, whole))
+
+    def test_what_is_refused_makes_no_folder(self):
+        before = sorted(os.listdir(self.dir))
+        for media in ({"gpu": ""}, {"gpu": True}, {"gpu": "a\x00b"}, {"gpu": "x", "png": "./x"}):
+            self.refused("bad_request", "run", dict(self.CONSOLE, frames=1, media=media))
+        lines = {"media": {"gpu": "x"}}
+        self.refused("bad_request", "run", dict(self.CONSOLE, frames=0, **lines))
+        self.refused("bad_request", "run", dict(self.CONSOLE, frames=1, keep="./x", **lines))
+        self.refused("bad_request", "run", dict(self.CONSOLE, frames=1, record={"file": "./x"}, **lines))
+        self.refused("expect_failed", "run", dict(self.CONSOLE, frames=1, expect=[[COUNT, "==", 77]], **lines))
+        self.refused("io", "run", dict(self.CONSOLE, frames=1, media={"gpu": "no/x"}))
+        self.assertEqual(sorted(os.listdir(self.dir)), before)
+        there = pathlib.Path(self.dir, "x")
+        there.mkdir()
+        self.refused("file_exists", "run", dict(self.CONSOLE, frames=1, record={"file": "r.cap"}, **lines))
+        self.assertEqual(list(there.iterdir()), [])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "r.cap")))
+
+    def test_a_failure_leaves_no_folder(self):
+        def no_room():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 20, 1 << 20))
+
+        before = sorted(os.listdir(self.dir))
+        # gpu-post.bin takes 4 KiB a frame
+        run = dict(self.CONSOLE, frames=300, media={"gpu": "x"})
+        error = self.refused("record_failed", "run", run, preexec=no_room)
+        self.assertIn("x/gpu-post.bin: File too large", error["message"])
+        self.assertEqual(sorted(os.listdir(self.dir)), before)
+        # on frame 3 the held poke has lost its pointer
+        error = self.refused("poke_failed", "run", dict(run, frames=9, pokes=[
+            {"at": 0, "addr": "0x02000100@u32", "value": 0x02200000},
+            {"at": 3, "addr": "0x02000100@u32", "value": 0},
+            {"at": 0, "addr": "[0x02000100]@u8", "value": 1, "hold": True}]))
+        self.assertEqual(sorted(os.listdir(self.dir)), before)
+
+    def test_a_killed_run_leaves_no_description(self):
+        client = self.start("run", dict(self.CONSOLE, frames=LONG, media={"gpu": "x"}))
+        after = pathlib.Path(self.dir, "x", "gpu-post.bin")
+        self.assertTrue(wait_for(lambda: after.exists() and after.stat().st_size >= 8192))
+        client.kill()
+        client.communicate()
+        self.assertEqual(sorted(p.name for p in after.parent.iterdir()),
+                         [n for n in self.FILES if n != "gpu-media.json"])
+
+
 class Sessions(Case):
     def test_refused_pictures_cannot_crash_a_run_with_load_reads(self):
         self.open("a")

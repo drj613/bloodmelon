@@ -1,3 +1,3 @@
 Workspace {
-    members: ["bloodmelon", "capture", "geometry", "judged", "nds", "observe", "recorder", "render2d", "render3d"]
+    members: ["bloodmelon", "capture", "geometry", "gpu_media", "judged", "nds", "observe", "recorder", "render2d", "render3d"]
 }

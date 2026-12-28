@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Reads a recording back. A row has to be the one the recorder writes for what the row says
+/// and what the other files hold, so a wrong number, checksum or line is an error.
+namespace gpu_media;
+
+pub struct VramSet {
+    engine: u64,
+    pages: Vec<u32>,
+}
+
+pub struct Recording {
+    bytes: Vec<u8>,
+    /// The kind of each blob and where it starts.
+    blobs: Vec<(u64, u64)>,
+    sets: Vec<VramSet>,
+    /// For each frame four lists: engine A's sprites and composed lines, then engine B's.
+    spans: Vec<Vec<Span>>,
+    nds_frames: Vec<u32>,
+    after_registers: Vec<Vec<u8>>,
+    after_frames: Vec<u8>,
+}
+
+/// Takes the files in the order of `FILES`.
+pub fn Recording.new(files: Vec<Vec<u8>>) -> Recording fails { Fault } {
+    let r: Recording = Recording { bytes: files[BLOBS].clone(), blobs: [], sets: [], spans: [], nds_frames: [], after_registers: [], after_frames: files[AFTER_FRAMES].clone() }
+    r.read_blobs(Table.new(files, BLOB_TABLE, BLOB_COLUMNS)?)?
+    r.read_sets(Table.new(files, VRAM_SET_TABLE, VRAM_SET_COLUMNS)?)?
+    r.read_frames(Table.new(files, FRAME_TABLE, FRAME_COLUMNS)?)?
+    r.read_spans(Table.new(files, SPAN_TABLE, SPAN_COLUMNS)?)?
+    if std.text.from_utf8_lossy(files[DESCRIPTION].view_of()) != description(r.frames()) {
+        fail fault("${FILES[DESCRIPTION]} does not describe ${r.frames()} frames of this format")
+    }
+    r
+}
+
+/// A table's lines, of which the first names the columns and the last is empty.
+struct Table {
+    name: str,
+    lines: Vec<str>,
+    columns: u64,
+}
+
+fn Table.new(files: Vec<Vec<u8>>, file: u64, columns: str) -> Table fails { Fault } {
+    let lines: Vec<str> = std.text.split(std.text.from_utf8_lossy(files[file].view_of()), "\n")
+    if lines[0u64] != columns { fail fault("${FILES[file]} does not name its columns") }
+    if lines[lines.len() - 1u64] != "" { fail fault("${FILES[file]} ends inside a row") }
+    Table { name: FILES[file].clone(), lines: move lines, columns: columns.split("\t").len() }
+}
+
+fn Table.rows(t: Table) -> u64 { t.lines.len() - 2u64 }
+
+fn Table.row(t: Table, row: u64) -> Vec<str> fails { Fault } {
+    if row >= t.rows() { fail fault("${t.name} ends after row $row, before the last frame does") }
+    let words: Vec<str> = t.lines[row + 1u64].split("\t")
+    if words.len() != t.columns { fail t.wrong(row, "${words.len()} columns, not ${t.columns}") }
+    words
+}
+
+fn Table.wrong(t: Table, row: u64, what: str) -> Fault { fault("${t.name}, row $row: $what") }
+
+fn Table.check(t: Table, row: u64, due: str) fails { Fault } {
+    if t.lines[row + 1u64] != due { fail t.wrong(row, "`${t.lines[row + 1u64]}` is not `$due`") }
+}
+
+fn Table.number(t: Table, row: u64, word: str) -> u32 fails { Fault } {
+    try { std.num.parse_u32(word)? } catch { _ => fail t.wrong(row, "`$word` is not a number") }
+}
+
+fn Table.registers(t: Table, row: u64, word: str, bytes: u64) -> Vec<u8> fails { Fault } {
+    let out: Vec<u8> = try { std.text.from_hex(word)? } catch { _ => fail t.wrong(row, "`$word` is not hexadecimal") }
+    if out.len() != bytes { fail t.wrong(row, "${out.len()} bytes of registers, not $bytes") }
+    out
+}
+
+fn Recording.read_blobs(mut r: Recording, t: Table) fails { Fault } {
+    let start: u64 = 0u64
+    for blob in 0u64..t.rows() {
+        let word: str = t.row(blob)?[1u64].clone()
+        let kind: u64 = 0u64
+        while kind < KINDS.len() && KINDS[kind].0 != word { kind += 1u64 }
+        if kind == KINDS.len() { fail t.wrong(blob, "`$word` is not a kind of blob") }
+        let end: u64 = start + KINDS[kind].1
+        if end > r.bytes.len() { fail t.wrong(blob, "${FILES[BLOBS]} ends before the blob does") }
+        t.check(blob, blob_row(blob, kind, start, r.bytes.view_of()[start..end]))?
+        r.blobs.push((kind, start))
+        start = end
+    }
+    if start != r.bytes.len() { fail fault("${FILES[BLOBS]} goes on after its last blob") }
+}
+
+/// The blob of a kind that a row names.
+fn Recording.reference(r: Recording, t: Table, row: u64, word: str, kind: u64) -> u32 fails { Fault } {
+    let blob: u32 = t.number(row, word)?
+    if blob.to_u64() >= r.blobs.len() || r.blobs[blob.to_u64()].0 != kind { fail t.wrong(row, "blob $blob is not of kind ${KINDS[kind].0}") }
+    blob
+}
+
+fn Recording.read_sets(mut r: Recording, t: Table) fails { Fault } {
+    for set in 0u64..t.rows() {
+        let words: Vec<str> = t.row(set)?
+        let engine: u64 = t.number(set, words[1u64])?.to_u64()
+        let pages: Vec<u32> = []
+        for word in words[2u64].split(",") { pages.push(r.reference(t, set, word, PAGE)?) }
+        if engine > 1u64 || pages.len() != PAGES[engine] { fail t.wrong(set, "no engine $engine sees ${pages.len()} pages") }
+        t.check(set, "$set\t${pages_text(engine, pages.view_of())}")?
+        r.sets.push(VramSet { engine, pages: move pages })
+    }
+}
+
+fn Recording.read_frames(mut r: Recording, t: Table) fails { Fault } {
+    if r.after_frames.len() != t.rows() * AFTER_BYTES { fail fault("${FILES[AFTER_FRAMES]} has ${r.after_frames.len()} bytes for ${t.rows()} frames") }
+    for frame in 0u64..t.rows() {
+        let words: Vec<str> = t.row(frame)?
+        let nds_frame: u32 = t.number(frame, words[1u64])?
+        let registers: Vec<u8> = t.registers(frame, words[3u64], FRAME_REGISTERS)?
+        t.check(frame, frame_row(frame, nds_frame, r.after(frame), registers.view_of()))?
+        r.nds_frames.push(nds_frame)
+        r.after_registers.push(move registers)
+    }
+}
+
+/// Every engine's lines have to be there, in order and once.
+fn Recording.read_spans(mut r: Recording, t: Table) fails { Fault } {
+    let row: u64 = 0u64
+    for frame in 0u64..r.frames() {
+        let nds_frame: u32 = r.nds_frames[frame]
+        for engine in 0u64..2u64 {
+            for stream in 0u64..2u64 {
+                let spans: Vec<Span> = []
+                let due: u32 = 0u32
+                if frame == 0u64 && stream == SPRITES {
+                    let _ = t.row(row)?
+                    t.check(row, unseen_row(nds_frame, engine))?
+                    row += 1u64
+                    due = 1u32
+                }
+                while due < LINES {
+                    let s: Span = r.read_span(t, row, engine, stream, due)?
+                    t.check(row, span_row(frame, nds_frame, engine, stream, s))?
+                    if s.last < due || s.last >= LINES { fail t.wrong(row, "no lines $due to ${s.last}") }
+                    row += 1u64
+                    due = s.last + 1u32
+                    spans.push(move s)
+                }
+                r.spans.push(move spans)
+            }
+        }
+    }
+    if row != t.rows() { fail fault("${t.name} goes on after the last frame") }
+}
+
+fn Recording.read_span(r: Recording, t: Table, row: u64, engine: u64, stream: u64, first: u32) -> Span fails { Fault } {
+    let words: Vec<str> = t.row(row)?
+    let last: u32 = t.number(row, words[5u64])?
+    if stream == COMPOSE {
+        let content: [u32; 2] = [r.reference(t, row, words[9u64], PALETTE)?, r.reference(t, row, words[10u64], EXT_PALETTE)?]
+        return Span { first, last, content, registers: t.registers(row, words[11u64], COMPOSE_REGISTERS)? }
+    }
+    let set: u32 = t.number(row, words[8u64])?
+    if set.to_u64() >= r.sets.len() || r.sets[set.to_u64()].engine != engine { fail t.wrong(row, "VRAM set $set is not one of engine ${ENGINES[engine]}") }
+    Span { first, last, content: [r.reference(t, row, words[7u64], OAM)?, set], registers: t.registers(row, words[11u64], SPRITE_REGISTERS)? }
+}
+
+pub fn Recording.frames(r: Recording) -> u64 { r.nds_frames.len() }
+
+/// The console's own number of a frame.
+pub fn Recording.nds_frame(r: Recording, frame: u64) -> u32 { r.nds_frames[frame] }
+
+/// The display registers after a frame.
+pub fn Recording.registers(r: Recording, frame: u64) -> [u8] { r.after_registers[frame].view_of() }
+
+pub fn Recording.blob(r: Recording, blob: u32) -> [u8] {
+    let (kind, start) = r.blobs[blob.to_u64()]
+    r.bytes.view_of()[start..start + KINDS[kind].1]
+}
+
+/// A page of a VRAM set.
+pub fn Recording.page(r: Recording, set: u32, page: u64) -> [u8] { r.blob(r.sets[set.to_u64()].pages[page]) }
+
+/// OAM and palette RAM after a frame.
+pub fn Recording.after(r: Recording, frame: u64) -> [u8] { r.after_frames.view_of()[frame * AFTER_BYTES..(frame + 1u64) * AFTER_BYTES] }
+
+/// The span that holds a line. Line 0 of the first frame's sprites is in none.
+pub fn Recording.line(r: Recording, frame: u64, engine: u64, stream: u64, line: u32) -> Span {
+    let i: u64 = 0u64
+    while r.spans[frame * 4u64 + engine * 2u64 + stream][i].last < line { i += 1u64 }
+    r.spans[frame * 4u64 + engine * 2u64 + stream][i].clone()
+}

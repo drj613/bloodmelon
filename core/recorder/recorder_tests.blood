@@ -301,7 +301,7 @@ fn refusals() needs { std.sys.Stdio } {
 /// Fails a write whose bytes begin with `magic` after six of them.
 priv layer FullAt(magic: str): std.sys.Fs needs { std.sys.Fs } {
     fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
-        if std.slice.eq(bytes[0u64..magic.len()], std.bytes.of_str(magic)) {
+        if bytes.len() >= magic.len() && std.slice.eq(bytes[0u64..magic.len()], std.bytes.of_str(magic)) {
             std.sys.Fs.write_all(fd, bytes[0u64..6u64])?
             fail std.sys.io_of(std.os.ENOSPC, "")
         }

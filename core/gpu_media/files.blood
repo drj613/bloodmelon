@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// A recording of GPU media is seven files. Tables are tab-separated text under a line of
+/// column names. Numbers are decimal, CRC-32s too. Registers are bytes in hexadecimal.
+///
+/// | File | Holds |
+/// |---|---|
+/// | gpu-media.json | the format's version and sizes, and the number of frames |
+/// | gpu-blobs.bin | every distinct content once, one after the other |
+/// | gpu-blobs.tsv | what each blob is and where it starts |
+/// | gpu-vram-sets.tsv | the blob of each 1 KiB page of an engine's OBJ VRAM |
+/// | gpu-spans.tsv | which lines of a frame read what |
+/// | gpu-post.bin | OAM and palette RAM after each frame, 4 KiB a frame |
+/// | gpu-frames.tsv | the console's frame number and the display registers after each frame |
+///
+/// Blobs and VRAM sets are numbered in the order the lines of a run first read them. So all
+/// files but the first only grow, and those of a run's first frames are the start of those of
+/// the whole run.
+namespace gpu_media;
+
+pub const FILES: [str; 7] = ["gpu-media.json", "gpu-blobs.bin", "gpu-blobs.tsv", "gpu-vram-sets.tsv", "gpu-spans.tsv", "gpu-post.bin", "gpu-frames.tsv"]
+const DESCRIPTION: u64 = 0
+const BLOBS: u64 = 1
+const BLOB_TABLE: u64 = 2
+const VRAM_SET_TABLE: u64 = 3
+const SPAN_TABLE: u64 = 4
+const AFTER_FRAMES: u64 = 5
+const FRAME_TABLE: u64 = 6
+
+const BLOB_COLUMNS: str = "blob\tkind\toffset\tlength\tcrc32"
+const VRAM_SET_COLUMNS: str = "set\tengine\tpages"
+const SPAN_COLUMNS: str = "sequence\tnds_frame\tengine\tstream\tfirst_line\tlast_line\tobserved\toam\tvram_set\tpal\textpal\tregs_hex"
+const FRAME_COLUMNS: str = "sequence\tnds_frame\tpost_crc32\tpost_regs_hex"
+
+/// Lines of output a frame has.
+pub const LINES: u32 = 192
+/// One engine's half of OAM.
+pub const OAM_BYTES: u64 = 1024
+/// One engine's OBJ palettes.
+pub const PALETTE_BYTES: u64 = 512
+pub const EXT_PALETTE_BYTES: u64 = 8192
+pub const PAGE_BYTES: u64 = 1024
+/// Pages of OBJ VRAM that engine A and engine B see.
+pub const PAGES: [u64; 2] = [256, 128]
+/// Both halves of OAM, then all of palette RAM.
+const AFTER_BYTES: u64 = 4096
+
+pub const SPRITE_REGISTERS: u64 = 12
+pub const COMPOSE_REGISTERS: u64 = 36
+pub const FRAME_REGISTERS: u64 = 18
+
+/// What an engine does for a line: it draws the sprites one line ahead, and then composes
+/// the line from them.
+pub const SPRITES: u64 = 0
+pub const COMPOSE: u64 = 1
+const STREAMS: [str; 2] = ["obj", "compose"]
+
+/// The kinds of blob and the length of each.
+const KINDS: [(str, u64); 4] = [("oam", OAM_BYTES), ("pal", PALETTE_BYTES), ("extpal", EXT_PALETTE_BYTES), ("page", PAGE_BYTES)]
+const OAM: u64 = 0
+const PALETTE: u64 = 1
+const EXT_PALETTE: u64 = 2
+const PAGE: u64 = 3
+
+/// Lines in a row that read the same.
+pub struct Span {
+    pub first: u32,
+    pub last: u32,
+    /// For sprites the OAM blob and the VRAM set, for composing the blobs of the palettes and
+    /// of the extended palettes.
+    pub content: [u32; 2],
+    pub registers: Vec<u8>,
+}
+
+fn description(frames: u64) -> str {
+    "{\"version\":1,\"frames\":$frames,\"page_bytes\":$PAGE_BYTES,\"vram_pages\":[${PAGES[0u64]},${PAGES[1u64]}],\"sprite_reg_bytes\":$SPRITE_REGISTERS,\"compose_reg_bytes\":$COMPOSE_REGISTERS,\"post_reg_bytes\":$FRAME_REGISTERS}\n"
+}
+
+fn blob_row(blob: u64, kind: u64, start: u64, content: [u8]) -> str {
+    "$blob\t${KINDS[kind].0}\t$start\t${content.len()}\t${std.hash.crc32(content)}"
+}
+
+/// A row of the VRAM set table without its number.
+fn pages_text(engine: u64, pages: [u32]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("$engine\t")
+    for i in 0u64..pages.len() {
+        if i != 0u64 { out.push_byte(',') }
+        out.push_u64(pages[i].to_u64())
+    }
+    out.into_str_lossy()
+}
+
+/// Sprites that a recording's first frame shows and that were drawn before it.
+fn unseen_row(nds_frame: u32, engine: u64) -> str { "0\t$nds_frame\t$engine\tobj\t0\t0\t0\t-\t-\t-\t-\t-" }
+
+fn span_row(frame: u64, nds_frame: u32, engine: u64, stream: u64, s: Span) -> str {
+    let content: str = "${s.content[0u64]}\t${s.content[1u64]}"
+    let columns: str = if stream == SPRITES { "$content\t-\t-" } else { "-\t-\t$content" }
+    "$frame\t$nds_frame\t$engine\t${STREAMS[stream]}\t${s.first}\t${s.last}\t1\t$columns\t${std.enc.hex_str(s.registers.view_of())}"
+}
+
+fn frame_row(frame: u64, nds_frame: u32, after: [u8], registers: [u8]) -> str {
+    "$frame\t$nds_frame\t${std.hash.crc32(after)}\t${std.enc.hex_str(registers)}"
+}
+
+/// Why a run cannot be recorded, or a recording cannot be read.
+pub struct Fault {
+    pub message: str,
+}
+
+fn fault(message: str) -> Fault { Fault { message: message.clone() } }
+
+/// The engines as messages name them.
+const ENGINES: [str; 2] = ["A", "B"]
+
+/// The files of a recording, in the order of `FILES`.
+pub fn read_folder(folder: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Vec<u8>> = []
+    for name in FILES { out.push(std.sys.Fs.read("$folder/$name")?) }
+    out
+}
