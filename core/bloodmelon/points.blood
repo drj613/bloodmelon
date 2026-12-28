@@ -17,12 +17,13 @@ struct Point {
     name: str,
     /// Frames the session had run.
     frame: u64,
+    sprite_lines: str,
     place: Place,
     /// One snapshot; it does not fit in a frame of the stack.
     snap: Vec<nds.Snapshot>,
 }
 
-fn take_point(name: str, frame: u64, c9: nds.Cpu, c7: nds.Cpu, sys: nds.Sys, ar: nds.Arena, feed: nds.Feed) -> Point {
+fn take_point(name: str, s: Session, c9: nds.Cpu, c7: nds.Cpu, sys: nds.Sys, ar: nds.Arena, feed: nds.Feed) -> Point {
     let snap: Vec<nds.Snapshot> = Vec.new()
     snap.push(nds.Snapshot {})
     nds.take_snapshot(mut snap[0u64], c9, c7, sys, ar)
@@ -36,7 +37,7 @@ fn take_point(name: str, frame: u64, c9: nds.Cpu, c7: nds.Cpu, sys: nds.Sys, ar:
         pictures: sys.host.stream.pictures,
         lines: sys.host.stream.lines,
     }
-    Point { name: name.clone(), frame, place, snap: move snap }
+    Point { name: name.clone(), frame: s.frame, sprite_lines: s.identity.sprite_lines.clone(), place, snap: move snap }
 }
 
 /// Puts the console of `p` back. `header` is the length of the recording's header.
@@ -62,4 +63,20 @@ fn restore_point(p: Point, header: u64, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sy
 /// The memory a point takes.
 fn point_bytes(p: Point) -> u64 {
     nds.snapshot_bytes(p.snap[0u64])
+}
+
+/// XXH64 over the two prepared lines, in engine order. Include the object
+/// window even where no sprite contributes a colour.
+fn sprite_lines_digest(sys: nds.Sys) -> str {
+    let bytes: Vec<u8> = Vec.new()
+    for n in 0u64..2u64 {
+        for x in 0u64..256u64 { push_u32(mut bytes, sys.guest.video.sprites[n].pixels[x]) }
+        for x in 0u64..256u64 { bytes.push(sys.guest.video.sprites[n].window[x]) }
+        push_u32(mut bytes, sys.guest.video.sprites[n].count)
+    }
+    digest(bytes.view_of())
+}
+
+fn describe_lines(mut w: std.json.Writer, lines: str) {
+    if lines != "" { w.field_str("sprite_lines", lines) }
 }

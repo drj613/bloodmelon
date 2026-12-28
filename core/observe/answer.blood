@@ -23,6 +23,8 @@ pub struct Identity {
     pub state: str,
     /// The recording the run was held against, or nothing.
     pub stream: str,
+    /// Digest of sprite lines carried across a restore, empty for an ordinary load.
+    pub sprite_lines: str = "",
 }
 
 /// How a kept file begins.
@@ -387,6 +389,7 @@ pub fn write_answer(mut w: std.json.Writer, id: Identity, q: Request, r: Results
     w.field_str("save", id.save)
     w.field_str("state", id.state)
     if id.stream != "" { w.field_str("stream", id.stream) }
+    if id.sprite_lines != "" { w.field_str("sprite_lines", id.sprite_lines) }
     w.end_object()
     w.field_u64("frames", r.frames.to_u64())
     w.field_u64("from", q.from.to_u64())

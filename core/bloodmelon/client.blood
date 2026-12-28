@@ -22,7 +22,7 @@ fn connect_to(path: str) -> i32 needs { std.os.Libc } {
 fn request_line(op: str, args: std.json.Value) -> str needs { std.sys.Fs } {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
-    w.field_u64("protocol", PROTOCOL.to_u64())
+    w.field_u64("protocol", request_protocol(op, args).to_u64())
     w.field_str("cwd", working_directory())
     w.field_str("op", op)
     w.end_object()

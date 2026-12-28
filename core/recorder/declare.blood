@@ -194,6 +194,7 @@ fn options_of(id: observe.Identity, to: observe.Record) -> str {
     w.field_str("bios", id.bios)
     if id.save != "" { w.field_str("save", id.save) }
     if id.stream != "" { w.field_bool("stream", true) }
+    if id.sprite_lines != "" { w.field_str("sprite_lines", id.sprite_lines) }
     if to.request is .Object { keys, values } {
         for i in 0u64..keys.len() {
             let key: str = keys.get(i).clone()

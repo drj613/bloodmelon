@@ -54,6 +54,26 @@ bloodmelon close  '{"session":"a"}'
   names it, or `sessions`, removes them and says why it ended: `open` and `branch` in
   `replaced`.
 - A point is a copy of the whole console in memory, about 8 MiB. `points_mb` bounds them.
+- For a recording made just after reloading a state, the first scanline can
+  still contain sprites prepared in a preceding frame. To reproduce that case,
+  open a state without a stream, take a point before advancing, run the known
+  preceding inputs, then restore with `keep_sprite_lines`. For example, after
+  opening session `a` with pictures enabled, run
+
+      bloodmelon point '{"session":"a","name":"loaded"}'
+      bloodmelon run '{"session":"a","frames":12,"inputs":[{"at":0,"keys":["A"]}]}'
+      bloodmelon back '{"session":"a","point":"loaded","keep_sprite_lines":true}'
+      bloodmelon run '{"session":"a","frames":1,"media":{"png":"first.png"}}'
+
+  Only the two prepared sprite lines survive the restore. The palette, 3D picture
+  and the rest of the console come from the point. A normal `back` restores the
+  point in full. The special restore reports `sprite_lines_from` (the preceding
+  session frame) and `sprite_lines` (a digest of the pixels, object windows and
+  sprite counts). Later runs carry that digest in `id` and in capture options,
+  including runs from branches and points taken after this restore. A carry at
+  frame zero marks the run even if the lines have no visible pixels. Save the
+  preceding inputs separately. The digest identifies their effect and cannot
+  replay them. A point with carried lines cannot be used as a fresh load point.
 - `sessions` and `points` list up to 256 entries at once. Set `limit` to request fewer.
   If `cut` is true, pass the whole `next` object to the same command. `sessions` resumes
   in name order after the last name and leaves crash reports on later pages intact.
@@ -216,6 +236,8 @@ A request is checked whole before anything runs. An unknown argument is an error
 is `{"ok":false,"error":{"code","message","next"}}` with exit status 1. A run that fails after
 its console has loaded also answers with what it observed until then. A run's answer carries
 hashes of the program, the BIOS, the ROM, the save and the savestate.
+When a restore kept the two prepared sprite lines, `id.sprite_lines` also holds
+their XXH64 digest. Query and comparison answers preserve it.
 
 A reply holds at most 48000 bytes. Long lists are cut and say how many entries are left out.
 When that is not enough the reply has `"cut":true`, the start of the answer, its error and

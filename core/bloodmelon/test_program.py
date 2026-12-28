@@ -1011,6 +1011,28 @@ class Sessions(Case):
             self.assertEqual(json.loads(s.makefile().readline())["error"]["code"], "bad_json")
         self.assertEqual(self.frame("a"), 0)
 
+    def test_old_sessions_must_notice_a_request_to_keep_sprite_lines(self):
+        # An older server treats back as a plain restore and ignores new
+        # arguments. It rejects a new protocol before changing the console.
+        os.mkdir(self.sessions, 0o700)
+        with socket.socket(socket.AF_UNIX) as listener, \
+                open(os.path.join(self.sessions, "a.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            listener.bind(os.path.join(self.sessions, "a.sock"))
+            listener.listen(2)
+            listener.settimeout(20)
+            for extra, protocol in (({}, 1), ({"keep_sprite_lines": True}, 2)):
+                client = self.start("back", dict(session="a", point="initial", **extra))
+                with listener.accept()[0] as channel:
+                    channel.settimeout(20)
+                    with channel.makefile() as f:
+                        request = json.loads(f.readline())
+                    self.assertEqual(request["op"], "back")
+                    self.assertEqual(request["protocol"], protocol)
+                    channel.sendall(b'{"ok":true}\n')
+                code, _ = self.finish(client)
+                self.assertEqual(code, 0)
+
     def test_another_build_is_told_to_reopen(self):
         self.open("a")
         with socket.socket(socket.AF_UNIX) as s:
@@ -2110,6 +2132,95 @@ class Recording(Case):
             error = self.refused("bad_request", "run", dict(self.CONSOLE, **dict({
                 "record": self.RECORD, "frames": 2}, **more)))
             self.assertEqual(error["message"][:len(says)], says)
+
+    def test_carry_follows_the_point_across_branches_batches_and_recordings(self):
+        a = {"session": "a"}
+        loaded = dict(a, point="loaded")
+        self.open("a")
+        self.call("point", dict(a, name="loaded"))
+        fresh = self.call("run", dict(a, frames=2))["id"]
+        self.assertNotIn("sprite_lines", fresh)
+        answer = self.call("back", dict(loaded, keep_sprite_lines=True))
+        stamp = answer["sprite_lines"]
+        self.assertRegex(stamp, "^[0-9a-f]{16}$")
+        self.assertEqual(answer["frame"], 0)
+        changed = dict(fresh, sprite_lines=stamp)
+        self.call("point", dict(a, name="carried"))
+        result = self.call("run", dict(a, frames=1, record=self.RECORD))
+        self.assertEqual(result["id"], changed)
+        self.assertEqual(json.loads(self.inspect("info", "run.cap")["capture"]["options"])["sprite_lines"], stamp)
+        choices = self.call("batch", dict(loaded, frames=1, variants=[{}]))
+        self.assertEqual(choices["variants"][0]["result"]["id"], fresh)
+        self.assertNotIn("sprite_lines", self.call("back", loaded))
+        self.assertEqual(self.call("run", dict(a, frames=0))["id"], fresh)
+        self.call("branch", dict(a, point="carried", **{"as": "b"}))
+        self.assertEqual(self.call("run", {"session": "b", "frames": 1})["id"], changed)
+        self.call("back", dict(a, point="carried"))
+        traces = {"first": "0x02000500@hex:4", "second": "0x02000600@hex:4"}
+        self.call("run", dict(a, frames=3, trace=traces, keep="id.json"))
+        self.assertEqual(json.loads(pathlib.Path(self.dir, "id.json").read_bytes())["id"], changed)
+        self.assertEqual(self.call("batch", dict(a, frames=1, variants=[{}]))["variants"][0]["result"]["id"], changed)
+        self.assertEqual(self.call("query", {"run": "id.json"})["id"], changed)
+        self.assertEqual(self.call("compare_arrays", dict(Arrays.COMPARE, run="id.json"))["id"], changed)
+        self.call("back", loaded)
+        self.call("run", dict(a, frames=3, trace=traces, keep="fresh.json"))
+        both = self.call("compare", {"a": "fresh.json", "b": "id.json"})
+        self.assertEqual(both["a"]["id"], fresh)
+        self.assertEqual(both["b"]["id"], changed)
+        self.refused("bad_request", "back", dict(a, point="carried", keep_sprite_lines=True))
+
+    def test_sprite_carry_only_changes_the_prepared_scanline(self):
+        # Eight red pixels at the top left. The rest of tile one and all
+        # of tile zero (used by the other objects) stay transparent.
+        arm9 = []
+        for address, value, store in [
+                (0x04000304, 0x8203, 0xE1C010B0),  # power, A on top
+                (0x04000240, 0x82, 0xE5C01000),    # VRAM A to objects
+                (0x04000000, 0x11000, 0xE5801000),
+                (0x05000202, 31, 0xE1C010B0),
+                (0x06400020, 0x11111111, 0xE5801000),
+                (0x07000004, 1, 0xE1C010B0)]:
+            arm9 += [0xE59F0008, 0xE59F1008, store, 0xEA000001, address, value]
+        arm9.append(0xEAFFFFFE)
+        pathlib.Path(self.dir, "sprite.nds").write_bytes(build_rom(arm9))
+        rom = {"rom": "sprite.nds", "bios": "bios"}
+        self.call("open", dict(rom, session="prep"))
+        self.call("run", {"session": "prep", "frames": 3})
+        self.call("save", {"session": "prep", "file": "sprite.mln"})
+        self.call("close", {"session": "prep"})
+        stamps = []
+        for session, draw in (("draw", True), ("defer", False)):
+            a = {"session": session}
+            self.call("open", dict(rom, **a, state="sprite.mln", pictures=draw))
+            self.call("point", dict(a, name="start"))
+            back = dict(a, point="start", keep_sprite_lines=True)
+            empty = self.call("back", back)["sprite_lines"]
+            self.call("run", dict(a, frames=2))
+            stamp = self.call("back", back)["sprite_lines"]
+            self.assertNotEqual(stamp, empty)
+            stamps.append(stamp)
+        self.assertEqual(stamps[0], stamps[1])
+        for kind, carry in (("kept", True), ("plain", False)):
+            if not carry:
+                self.call("back", {"session": "draw", "point": "start"})
+            name = kind + ".png"
+            self.call("run", {"session": "draw", "frames": 1, "media": {"png": name}})
+            top, _ = self.screens(name)
+            red = bytes([251, 0, 0]) * 8 if carry else bytes(24)
+            self.assertEqual(top[:24], red)
+            self.assertEqual(top[24:], bytes(len(top) - 24))
+
+    def test_carry_requires_a_loaded_point_and_a_boolean(self):
+        self.open("a")
+        self.call("run", {"session": "a", "frames": 2})
+        self.call("open", {"session": "b", "rom": "game.nds", "bios": "bios"})
+        for name in ("a", "b"):
+            self.call("point", {"session": name, "name": "p"})
+            self.call("run", {"session": name, "frames": 1})
+            for flag in (True, "true"):
+                self.refused("bad_request", "back", {"session": name, "point": "p", "keep_sprite_lines": flag})
+            self.assertEqual(self.frame(name), 3 if name == "a" else 1)
+            self.call("back", {"session": name, "point": "p", "keep_sprite_lines": False})
 
     def test_capture_from_a_running_session(self):
         self.open("a")

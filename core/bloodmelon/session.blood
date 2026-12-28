@@ -5,7 +5,7 @@ namespace bloodmelon;
 const DEFAULT_IDLE_S: u32 = 1800
 const DEFAULT_POINTS_MB: u32 = 256
 
-const SAVE_NOTE: str = "a savestate holds less than a point: not the divider's and square root's operands, the audio resampler, the renderers' views or the picture, and not the firmware image"
+const SAVE_NOTE: str = "a savestate holds less than a point: not the divider's and square root's operands, the audio resampler, the prepared sprite lines, the renderers' views or the picture, and not the firmware image"
 
 struct Session {
     name: str,
@@ -65,6 +65,7 @@ fn write_status(mut w: std.json.Writer, s: Session, busy: bool) needs { Posix } 
     w.field_u64("idle_limit_s", s.idle_s.to_u64())
     w.field_str("rom", s.rom)
     w.field_str("state", s.state)
+    describe_lines(mut w, s.identity.sprite_lines)
     if s.broken != "" { w.field_str("broken", s.broken) }
     w.end_object()
 }
@@ -161,7 +162,7 @@ fn session_point(args: std.json.Value, mut s: Session, c9: nds.Cpu, c7: nds.Cpu,
     if old != s.points.len() && !replace {
         fail observe.failure("point_exists", "the session has a point $name at frame ${s.points[old].frame}", "give \"replace\": true, or another name")
     }
-    let point: Point = take_point(name, s.frame, c9, c7, sys, ar, feed)
+    let point: Point = take_point(name, s, c9, c7, sys, ar, feed)
     let bytes: u64 = point_bytes(point)
     let freed: u64 = if old != s.points.len() { point_bytes(s.points[old]) } else { 0u64 }
     let total: u64 = s.points_bytes - freed + bytes
@@ -174,6 +175,7 @@ fn session_point(args: std.json.Value, mut s: Session, c9: nds.Cpu, c7: nds.Cpu,
     let w: std.json.Writer = begin_reply()
     w.field_str("point", name)
     w.field_u64("frame", s.frame)
+    describe_lines(mut w, s.identity.sprite_lines)
     w.field_u64("bytes", bytes)
     w.field_u64("total_bytes", total)
     w.field_u64("limit_bytes", s.limit_bytes)
@@ -183,11 +185,25 @@ fn session_point(args: std.json.Value, mut s: Session, c9: nds.Cpu, c7: nds.Cpu,
 fn session_back(args: std.json.Value, mut s: Session, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut feed: nds.Feed) -> Reply fails { observe.Fail } {
     let name: str = text_of(args, "point")?
     let i: u64 = find_point(s, name)?
-    restore_point(s.points[i], s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+    let carry: bool = flag_of(args, "keep_sprite_lines")?
+    let previous: u64 = s.frame
+    if carry {
+        check_whole(s)?
+        if s.state == "" || s.identity.stream != "" || s.points[i].frame != 0u64 || s.points[i].sprite_lines != "" {
+            fail observe.bad("keep_sprite_lines", "requires an original load point", "open a state without a stream and take a point before running any frames")
+        }
+        nds.restore_with_sprites(s.points[i].snap[0u64], mut c9, mut c7, mut sys, mut ar)
+        s.identity.sprite_lines = sprite_lines_digest(sys)
+    } else {
+        s.identity.sprite_lines = s.points[i].sprite_lines.clone()
+        restore_point(s.points[i], s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+    }
     s.frame = s.points[i].frame
     s.broken = ""
     let w: std.json.Writer = begin_reply()
     w.field_str("point", name)
+    if carry { w.field_u64("sprite_lines_from", previous) }
+    describe_lines(mut w, s.identity.sprite_lines)
     w.field_u64("frame", s.frame)
     end_reply(move w)
 }
@@ -203,6 +219,7 @@ fn session_points(s: Session, args: std.json.Value) -> Reply fails { observe.Fai
         w.begin_object()
         w.field_str("name", s.points[i].name)
         w.field_u64("frame", s.points[i].frame)
+        describe_lines(mut w, s.points[i].sprite_lines)
         w.field_u64("bytes", point_bytes(s.points[i]))
         w.end_object()
     }
@@ -334,6 +351,7 @@ fn become_branch(name: str, at: u64, mut s: Session, mut server: Server, mut fee
     s.replaced = take_files(s.dir, name)?
     if s.points.try_remove(at) is .Some(point) {
         restore_point(point, s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+        s.identity.sprite_lines = point.sprite_lines.clone()
         s.frame = point.frame
         s.broken = ""
     }
@@ -369,6 +387,7 @@ fn session_branch(args: std.json.Value, mut s: Session, mut server: Server, mut 
             s.idle_s = idle
             let w: std.json.Writer = begin_reply()
             w.field_str("session", name)
+            describe_lines(mut w, s.identity.sprite_lines)
             w.field_u64("frame", s.frame)
             w.field_u64("pid", std.os.current_pid().to_u64())
             reply = end_reply(move w)

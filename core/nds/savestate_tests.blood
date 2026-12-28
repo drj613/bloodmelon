@@ -9,6 +9,7 @@ extern service SavestateTest {
     @c_symbol("core_load_derives") fn load_derives() -> std.ffi.CFn<u64>;
     @c_symbol("core_snapshot") fn snapshot() -> std.ffi.CFn<u64>;
     @c_symbol("core_second_load") fn second_load() -> std.ffi.CFn<u64>;
+    @c_symbol("core_sprite_restore") fn sprite_restore() -> std.ffi.CFn<u64>;
     @c_symbol("core_picture_snapshot") fn picture_snapshot() -> std.ffi.CFn<u64>;
 }
 
@@ -724,6 +725,48 @@ fn snapshot_entry(mut ar: Arena) -> u32 {
     1u32
 }
 
+@c_fn("core_sprite_restore")
+fn sprite_restore_entry(mut ar: Arena) -> u32 {
+    let sys: Sys = Sys.new()
+    let c9: Cpu = Cpu {}
+    let c7: Cpu = Cpu { num: ARM7 }
+    let kept: Vec<Snapshot> = one_snapshot()
+    ar.b[OAM + 9u64] = 42u8
+    sys.guest.vram.oam_copied = 0u8
+    owe_sprites(mut sys.guest.video, mut sys.guest.vram, ar, 0u64, 0u32, true)
+    sys.guest.video.owed[1u64].mosaic = 3u8
+    take_snapshot(mut kept[0u64], c9, c7, sys, ar)
+
+    // A deferred mosaic on engine A. Engine B last drew an object window.
+    ar.b[OAM + 9u64] = 7u8
+    sys.guest.video.owed = [SpriteDebt {}; 2]
+    sys.guest.video.sprites[0u64].pixels[0u64] = 0x10_0003u32
+    sys.guest.video.sprites[0u64].pixels[1u64] = 0x10_0004u32
+    sys.guest.video.owed[0u64].mosaic = 1u8
+    // Give B one object-window sprite at x=100. Only the saved draw
+    // can see it. The current OAM, the point and its VRAM all differ.
+    let half: u64 = OAM + 1024u64
+    for i in 0u64..128u64 { ar.b[half + i * 8u64 + 1u64] = 2u8 }
+    ar.b[half + 1u64] = 8u8
+    ar.b[half + 2u64] = 100u8
+    ar.vram_b.obj[0u64] = 1u8
+    sys.guest.video.engine[1u64].obj_enable = 1u8
+    owe_sprites(mut sys.guest.video, mut sys.guest.vram, ar, 1u64, 0u32, true)
+    ar.b[half + 1u64] = 2u8
+    sys.guest.video.engine[1u64].enabled = false
+    restore_with_sprites(kept[0u64], mut c9, mut c7, mut sys, mut ar)
+    pay_sprites(mut sys, ar, 0u64)
+    assert sys.guest.video.sprites[0u64].pixels[1u64] == 0x10_0003u32
+    assert sys.guest.video.sprites[1u64].window[100u64] == 1u8
+    assert sys.guest.video.sprites[1u64].count == 1u32
+    assert sys.guest.video.owed[1u64].mosaic == 0u8
+    assert sys.guest.vram.oam_copied == 1u8 && sys.guest.video.owed[0u64].oam[9u64] == 42u8
+    restore_snapshot(kept[0u64], mut c9, mut c7, mut sys, mut ar)
+    assert sys.guest.video.owed[0u64].draw && sys.guest.video.owed[1u64].mosaic == 3u8
+    assert sys.guest.video.sprites[1u64].window[100u64] == 0u8
+    1u32
+}
+
 /// Marks at the ends of the views, `v` and up, so that no two views have the same.
 fn set_views(mut ar: Arena, v: u8) {
     ar.vram_a.bg[0u64] = v + 0u8
@@ -1001,5 +1044,11 @@ test "a snapshot holds the 3D picture and the screens unless they are stale" {
         provide { std.sys.Host, Os, SavestateTest, Call } {
             with_arena(SavestateTest.picture_snapshot())
         }
+    }
+}
+
+test "a sprite-line restore keeps the prepared rows but uses the point's OAM" {
+    provide { std.os.Libc, std.Unsafe } {
+        provide { std.sys.Host, Os, SavestateTest, Call } { with_arena(SavestateTest.sprite_restore()) }
     }
 }

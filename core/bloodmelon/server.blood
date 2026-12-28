@@ -4,7 +4,11 @@
 namespace bloodmelon;
 
 /// Changes when the messages between a client and a session change.
-const PROTOCOL: u32 = 1
+/// Older sessions accept back but silently ignore its new option.
+/// Ordinary requests still work with those sessions.
+fn request_protocol(op: str, args: std.json.Value) -> u32 {
+    if op == "back" && observe.member(args, "keep_sprite_lines").is_some() { 2u32 } else { 1u32 }
+}
 /// Most bytes of a request with its newline.
 const REQUEST_LIMIT: u64 = 0x100_0000
 /// Connections read at once; more wait in the socket's queue.
@@ -93,10 +97,10 @@ fn read_request(fd: i32, line: [u8]) -> Incoming fails { observe.Fail } {
     let v: std.json.Value = parse_json("the request", text)?
     let version: u32 = number_of(v, "protocol", 0u32, 0xFFFF_FFFFu32, 0u32)?
     let op: str = text_of(v, "op")?
-    if version != PROTOCOL && op != "close" {
+    let args: std.json.Value = observe.required("", v, "args")?
+    if version != request_protocol(op, args) && op != "close" {
         fail observe.failure("version", "this session was opened by another build of bloodmelon", "close it, then open it again")
     }
-    let args: std.json.Value = observe.required("", v, "args")?
     Incoming { fd, cwd: text_of(v, "cwd")?, op, args }
 }
 

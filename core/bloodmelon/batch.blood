@@ -241,7 +241,7 @@ fn failed_entry(error: str, fields: Vec<str>) -> Entry {
 
 /// The child's part: its run, as `session_run` and `run_alone` make one, then its cells and
 /// its answer, one line each.
-fn run_variant(v: Variant, point: u64, budget: u64, fields: Vec<str>, s: Session, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> str needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
+fn run_variant(v: Variant, point: u64, budget: u64, fields: Vec<str>, mut s: Session, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> str needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } fails { observe.Fail, std.sys.IoError } {
     let session: bool = s.name != ""
     let q: observe.Request = read_request_of(v.args, session && !v.own)?
     check_keep(q.keep)?
@@ -261,6 +261,7 @@ fn run_variant(v: Variant, point: u64, budget: u64, fields: Vec<str>, s: Session
     }
     if point != s.points.len() {
         restore_point(s.points[point], s.header, mut c9, mut c7, mut sys, mut ar, mut feed)
+        s.identity.sprite_lines = s.points[point].sprite_lines.clone()
     } else if q.frames != 0u32 && session {
         check_whole(s)?
     }
@@ -298,7 +299,7 @@ fn entry_of(report: str, ended: Option<Ended>, fields: Vec<str>) -> Entry {
     failed_entry(error_text(observe.failure("crashed", "the variant's process ended with $how", "run it alone to see where")), fields)
 }
 
-fn start_variant(i: u64, v: Variant, point: u64, budget: u64, fields: Vec<str>, running: Vec<Running>, s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> Option<Running> needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } {
+fn start_variant(i: u64, v: Variant, point: u64, budget: u64, fields: Vec<str>, running: Vec<Running>, mut s: Session, mut server: Server, mut feed: nds.Feed, mut c9: nds.Cpu, mut c7: nds.Cpu, mut sys: nds.Sys, mut ar: nds.Arena, mut spare: nds.Arena) -> Option<Running> needs { std.sys.Fs, std.sys.Stdio, Posix, std.os.Libc } {
     let Option.Some(pipe) = make_pipe() else { return Option.None }
     let parent: u32 = std.os.current_pid()
     let child: i32 = Posix.fork()
@@ -308,7 +309,7 @@ fn start_variant(i: u64, v: Variant, point: u64, budget: u64, fields: Vec<str>, 
         for k in 0..running.len() { close_raw(running[k].fd) }
         leave_session(s, mut server)
         let report: str = ""
-        try { report = run_variant(v, point, budget, fields, s, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare)? } catch {
+        try { report = run_variant(v, point, budget, fields, mut s, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare)? } catch {
             observe.Fail { code, message, next } => { report = "${error_text(observe.Fail { code, message, next })}\n" },
             std.sys.IoError { path, kind } => { report = "${error_text(io_failure(path, kind))}\n" },
         }
@@ -362,7 +363,7 @@ fn batch(args: std.json.Value, session: Option<str>, mut s: Session, mut server:
             if variants[next].error != "" {
                 entries[next] = failed_entry(variants[next].error, fields)
             } else {
-                match start_variant(next, variants[next], point, budget, fields, running, s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare) {
+                match start_variant(next, variants[next], point, budget, fields, running, mut s, mut server, mut feed, mut c9, mut c7, mut sys, mut ar, mut spare) {
                     Option.Some(r) => running.push(move r),
                     Option.None => entries[next] = failed_entry(error_text(observe.failure("no_process", "cannot start a process", "ask for fewer processes")), fields),
                 }

@@ -74,7 +74,7 @@ it removes the folder and returns `{}`. A later export error leaves the complete
 | Part | Content |
 |---|---|
 | `build`, `rom`, `state` | The hashes in `observe.Identity` |
-| `options` | The request as JSON, with hashes for `bios` and `save` and without `state`, `rom` and the name of the file |
+| `options` | The request as JSON, with hashes for `bios` and `save` and without `state`, `rom` and the name of the file. `sprite_lines` identifies the prepared lines when a restore kept them |
 | Inputs | The schedule in `options`, with the input used in each stored frame. The separate expanded script is empty. |
 | Frame number | The console's own counter after the frame: `console_frame` in the answer, plus the frame of the run, plus 1 |
 | Frame clocks | The system clock before and after the frame |

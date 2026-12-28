@@ -741,8 +741,8 @@ fn write_id(mut w: std.json.Writer, run: std.json.Value) {
     w.key("id")
     w.begin_object()
     if member(run, "id") is .Some(id) {
-        let parts: [str; 6] = ["build", "bios", "rom", "save", "state", "stream"]
-        for i in 0u64..6u64 {
+        let parts: [str; 7] = ["build", "bios", "rom", "save", "state", "stream", "sprite_lines"]
+        for i in 0u64..parts.len {
             if member(id, parts[i]) is .Some(.Str { value }) { w.field_str(parts[i], value) }
         }
     }

@@ -118,3 +118,18 @@ fn restore_renderer(s: Snapshot, mut sys: Sys) {
     need_renderer(mut sys)
     copy_renderer(mut sys.host.renderer[0u64], s.renderer[0u64])
 }
+
+/// The engines prepare their next sprite rows in the previous frame. A state
+/// file omits them. Keep only these rows from the previous console.
+pub fn restore_with_sprites(s: Snapshot, mut c9: Cpu, mut c7: Cpu, mut sys: Sys, mut ar: Arena) {
+    pay_sprites(mut sys, ar, 0u64)
+    pay_sprites(mut sys, ar, 1u64)
+    let rows = sys.guest.video.sprites
+    restore_snapshot(s, mut c9, mut c7, mut sys, mut ar)
+    sys.guest.video.sprites = rows
+    // Leave the snapshot's OAM copy paired with its oam_copied bits.
+    for n in 0u64..2u64 {
+        sys.guest.video.owed[n].draw = false
+        sys.guest.video.owed[n].mosaic = 0u8
+    }
+}
