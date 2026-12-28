@@ -87,4 +87,6 @@ let read: gpu_media.Recording = gpu_media.Recording.new(gpu_media.read_folder(fo
 Lines have to come in order and every frame needs all 192. A recording holds at most 128 MiB of
 distinct content, which stays in memory to compare new content with. The reader accepts a row
 only if the writer would write it for the same content, so a wrong number, checksum or line is
-an error that names the file and the row.
+an error that names the file and the row. So is a blob or a VRAM set that comes twice, and so are
+lines split over two rows that read the same. A blob or a set that no row names is not an error:
+the sprites of line 0 after the last frame are read, but have no row.

@@ -54,3 +54,124 @@ test "an error in any file is found" {
     let first_rows: Vec<str> = spans.split("\n")
     assert refusal(made, SPAN_TABLE, std.bytes.of_str("${first_rows[0u64]}\n${first_rows[1u64]}\n").view_of()) == "gpu-spans.tsv ends after row 1, before the last frame does"
 }
+
+/// `made` with one more blob, whose row is right.
+fn with_blob(made: Vec<Vec<u8>>, kind: u64, content: [u8]) -> Vec<Vec<u8>> {
+    let files: Vec<Vec<u8>> = made.clone()
+    let row: str = blob_row(rows_of(made, BLOB_TABLE), kind, made[BLOBS].len(), content)
+    files[BLOBS].push_bytes(content)
+    files[BLOB_TABLE].push_bytes(std.bytes.of_str("$row\n").view_of())
+    files
+}
+
+fn rows_of(made: Vec<Vec<u8>>, file: u64) -> u64 { std.text.from_utf8_lossy(made[file].view_of()).split("\n").len() - 2u64 }
+
+fn read_message(files: Vec<Vec<u8>>) -> str { message_of(try { let _ = Recording.new(files)? }) }
+
+test "a blob that comes twice is found" {
+    let made: Vec<Vec<u8>> = made_recording(2u32)?
+    let read: Recording = Recording.new(made)?
+    let rows: u64 = rows_of(made, BLOB_TABLE)
+    for kind in 0u64..KINDS.len() {
+        let first: u32 = 0u32
+        while read.blobs[first.to_u64()].0 != kind { first += 1u32 }
+        assert read_message(with_blob(made, kind, read.blob(first))) == "gpu-blobs.tsv, row $rows: blob $first has the same content"
+    }
+}
+
+test "blobs alike in all but kind or content are read" {
+    let made: Vec<Vec<u8>> = made_recording(1u32)?
+    let bytes: Vec<u8> = std.Vec.filled(PAGE_BYTES, 0x5Au8)
+    // the same bytes as OAM and as a page
+    let files: Vec<Vec<u8>> = with_blob(with_blob(made, OAM, bytes.view_of()), PAGE, bytes.view_of())
+    // and two more pages with the CRC-32 of the first
+    for at in [100u64, 200u64] {
+        let other: Vec<u8> = bytes.clone()
+        for (i, bits) in [(0u64, 0x41u8), (1u64, 0x06u8), (2u64, 0x71u8), (3u64, 0xDBu8), (4u64, 0x01u8)] { other[at + i] ^= bits }
+        assert std.hash.crc32(other.view_of()) == std.hash.crc32(bytes.view_of())
+        files = with_blob(files, PAGE, other.view_of())
+    }
+    assert read_message(files) == "no fault"
+    // the last of the three again
+    let rows: u64 = rows_of(files, BLOB_TABLE)
+    let last: Vec<u8> = std.slice.to_vec(files[BLOBS].view_of()[files[BLOBS].len() - PAGE_BYTES..files[BLOBS].len()])
+    assert read_message(with_blob(files, PAGE, last.view_of())) == "gpu-blobs.tsv, row $rows: blob ${rows - 1u64} has the same content"
+}
+
+/// The first page of a set with other content than page 1, or 0 for none after it.
+fn changed_page(s: VramSet) -> u64 {
+    for n in 2u64..s.pages.len() { if s.pages[n] != s.pages[1u64] { return n } }
+    0u64
+}
+
+test "a VRAM set that comes twice is found" {
+    let made: Vec<Vec<u8>> = made_recording(2u32)?
+    let read: Recording = Recording.new(made)?
+    let rows: u64 = rows_of(made, VRAM_SET_TABLE)
+    for engine in 0u64..2u64 {
+        let first: u64 = 0u64
+        while read.sets[first].engine != engine { first += 1u64 }
+        let files: Vec<Vec<u8>> = made.clone()
+        files[VRAM_SET_TABLE].push_bytes(std.bytes.of_str("$rows\t${pages_text(engine, read.sets[first].pages.view_of())}\n").view_of())
+        assert read_message(files) == "gpu-vram-sets.tsv, row $rows: set $first has the same pages"
+        // the same pages in another order are another set. The made-up GPU never writes page 1
+        let set: u64 = 0u64
+        while read.sets[set].engine != engine || changed_page(read.sets[set]) == 0u64 { set += 1u64 }
+        let pages: Vec<u32> = read.sets[set].pages.clone()
+        let n: u64 = changed_page(read.sets[set])
+        let page: u32 = pages[1u64]
+        pages[1u64] = pages[n]
+        pages[n] = page
+        let others: Vec<Vec<u8>> = made.clone()
+        others[VRAM_SET_TABLE].push_bytes(std.bytes.of_str("$rows\t${pages_text(engine, pages.view_of())}\n").view_of())
+        assert read_message(others) == "no fault"
+    }
+}
+
+test "lines that read the same in two rows are found" {
+    let made: Vec<Vec<u8>> = made_recording(2u32)?
+    let rows: Vec<str> = std.text.from_utf8_lossy(made[SPAN_TABLE].view_of()).split("\n")
+    // the first row of more than one line in every list of both frames
+    let lists: u64 = 0u64
+    let list: str = ""
+    for i in 1u64..rows.len() - 1u64 {
+        let words: Vec<str> = rows[i].split("\t")
+        if "${words[0u64]} ${words[2u64]} ${words[3u64]}" == list || words[4u64] == words[5u64] { continue }
+        list = "${words[0u64]} ${words[2u64]} ${words[3u64]}"
+        lists += 1u64
+        let start: str = "${words[0u64]}\t${words[1u64]}\t${words[2u64]}\t${words[3u64]}\t"
+        let content: str = "${words[6u64]}\t${words[7u64]}\t${words[8u64]}\t${words[9u64]}\t${words[10u64]}\t${words[11u64]}"
+        let first: u32 = std.num.parse_u32(words[4u64])?
+        let text: str = std.text.from_utf8_lossy(made[SPAN_TABLE].view_of())
+        let cut: str = std.text.replace(text, "${rows[i]}\n", "$start$first\t$first\t$content\n$start${first + 1u32}\t${words[5u64]}\t$content\n")
+        assert cut != text
+        // rows count from 0 after the column names, and the second half is at fault
+        assert refusal(made, SPAN_TABLE, std.bytes.of_str(cut).view_of()) == "gpu-spans.tsv, row $i: reads the same as the row before it"
+    }
+    assert lists == 8u64
+}
+
+test "content that comes back later and stays from frame to frame is read" {
+    let g: MadeGpu = made_gpu()
+    let r: Recorder = Recorder.new()
+    for frame in 0u32..3u32 {
+        for vcount in 0u32..264u32 {
+            // the sprites of line 10 alone, and the palettes of line 100 alone
+            if vcount == 9u32 || vcount == 10u32 { g.parts[0u64][0u64] ^= 1u8 }
+            if vcount == 100u32 || vcount == 101u32 { g.parts[5u64][0u64] ^= 1u8 }
+            g.line(frame, vcount, mut r)?
+        }
+    }
+    let files: Vec<Vec<u8>> = [[], [], [], [], [], [], []]
+    append(mut files, r.taken())
+    files[DESCRIPTION] = std.bytes.of_str(r.description())
+    let read: Recording = Recording.new(files)?
+    for frame in 0u64..3u64 {
+        assert read.spans[frame * 4u64].len() == 3u64
+        assert read.spans[frame * 4u64 + 1u64].len() == 1u64
+        assert read.spans[frame * 4u64 + 2u64].len() == 1u64
+        assert read.spans[frame * 4u64 + 3u64].len() == 3u64
+        assert read.line(frame, 0u64, SPRITES, 9u32).content == read.line(frame, 0u64, SPRITES, 11u32).content
+        assert read.line(frame, 0u64, SPRITES, 9u32).content != read.line(frame, 0u64, SPRITES, 10u32).content
+    }
+}
