@@ -2207,9 +2207,11 @@ class Mcp(Case):
         self.id = 0
 
     def tearDown(self):
-        if self.server.poll() is None:
-            self.server.kill()
-        self.server.communicate()
+        # Several tests close a pipe themselves. Python 3.12 communicate()
+        # tries to flush stdin even when the client has already closed it.
+        with self.server:
+            if self.server.poll() is None:
+                self.server.kill()
         super().tearDown()
 
     def send(self, message):
