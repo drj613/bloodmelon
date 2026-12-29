@@ -7,7 +7,7 @@ core=$(dirname "$(dirname "$(realpath "$0")")")
 out=$(realpath -m "$1")
 copy=$(mktemp -d)
 trap 'rm -r "$copy"' EXIT
-cp "$core/workspace.blood" "$copy"
+cp "$core/workspace.blood" "$core/package.blood" "$copy"
 for manifest in "$core"/*/package.blood; do
     package=$(dirname "$manifest")
     dest="$copy/$(basename "$package")"
