@@ -19,7 +19,7 @@ The checker drives the Blood unit with the calls into it and compares:
 
 The reference is upstream melonDS commit `94f9bf534cdd1e8f89232607241aef6ca9f23882`. Its source
 tree is only read. The build reuses [refcore](../refcore/README.md) with its hooks. Needs Linux,
-GCC, CMake, make, zlib, git, gcov and Python 3; the Blood side needs Blood 0.0.23.
+GCC, CMake, make, zlib, git, gcov and Python 3; the Blood side needs Blood 0.0.26.
 
 ```sh
 cmake -S tools/wifi-vectors -B .work/wifivec -DMELONDS_SRC=$PWD/melonDS

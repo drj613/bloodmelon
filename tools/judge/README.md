@@ -2,7 +2,7 @@
 
 A lockstep comparer. It runs two emulator programs from the same savestate and input, finds the
 first frame where they differ, and narrows that frame down to an instruction, event, pixel,
-sample or memory range. It is test tooling written in Blood (tested with 0.0.23).
+sample or memory range. It is test tooling written in Blood (tested with 0.0.26).
 
 Either side can be any program that implements [PROTOCOL.md](PROTOCOL.md).
 [`refcore`](../refcore/README.md), built with its hooks, is the reference side.

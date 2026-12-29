@@ -337,7 +337,7 @@ the devices, and each call the core makes must be the next record of it.
 
 ### Build
 
-Needs Blood 0.0.23 on Linux x86-64.
+Needs Blood 0.0.26 on Linux x86-64.
 
 ```sh
 cd core/nds

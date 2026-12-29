@@ -21,7 +21,7 @@ slot 2, a homebrew cartridge, and ROMs that insertion refuses.
 
 The reference is upstream melonDS commit `94f9bf534cdd1e8f89232607241aef6ca9f23882`. Its source
 tree is only read. Needs Linux, GCC, CMake, make, zlib and Python 3; the Blood side needs
-Blood 0.0.23.
+Blood 0.0.26.
 
 ## Use
 

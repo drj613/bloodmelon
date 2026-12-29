@@ -38,7 +38,7 @@ Each tool's README says how to build and run it.
 
 ## Check a clean checkout
 
-On Linux x86-64, use Blood 0.0.23, Python 3, bash, Git, CMake, GNU make, GCC with C++17
+On Linux x86-64, use Blood 0.0.26, Python 3, bash, Git, CMake, GNU make, GCC with C++17
 and zlib development headers. Give [refcore](tools/refcore/README.md) a separate clean Git checkout
 of upstream melonDS at `94f9bf534cdd1e8f89232607241aef6ca9f23882`. The build applies its
 instrumentation to a copy.

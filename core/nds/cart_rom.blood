@@ -201,7 +201,7 @@ fn decrypt_block(sys: Sys, mut data: [u8], at: u64) {
 /// The id the cartridge answers with, which direct boot also stores in main RAM.
 pub fn cart_chip_id(sys: Sys) -> u32 { sys.host.cart.chip_id }
 
-/// Blood 0.0.23 cannot lower `len` on a view bound out of an `Option`.
+/// Blood 0.0.26 cannot lower `len` on a view bound out of an `Option`.
 fn view_len(data: [u8]) -> u64 { data.len() }
 
 /// A byte of the image as the cartridge returns it. Past the file it is zero.
