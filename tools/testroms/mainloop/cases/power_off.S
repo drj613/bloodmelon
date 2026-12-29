@@ -3,6 +3,7 @@
 @ writes is not the last one: the slice that runs finishes first. The ARM7 then starts a
 @ DMA, which ends its turn, so the slice has another turn for it to run in. Both CPUs store
 @ to the report port for as long as the slice lasts.
+@ frames: 1
 
 #include "mainloop.h"
 
