@@ -61,7 +61,7 @@ error.
 | `capture-read` | `DISPCAPCNT` reads as 0 | `lcd_fifo`, `lcd_registers` |
 | `capture-stays` | the capture bit stays set after VBlank | `lcd_fifo`, `lcd_registers` |
 | `fifo-dead` | the display FIFO moves nothing | `lcd_fifo`, `lcd_registers`, `dma_unaligned` |
-| `fifo-dispcnt-unseen` | a `DISPCNT` write does not reach the FIFO | `lcd_fifo` |
+| `fifo-dispcnt-unseen` | the display mode in `DISPCNT` does not start the FIFO | `lcd_fifo`, `dma_unaligned` |
 | `fifo-capture-unseen` | a capture from the FIFO does not feed it | `lcd_fifo`, `lcd_registers` |
 | `capture-enable-stays` | each later VBlank clears the capture bit too | `lcd_fifo` |
 | `fifo-any-source` | a capture that reads VRAM feeds the display FIFO | `lcd_fifo` |
