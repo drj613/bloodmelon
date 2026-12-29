@@ -1,6 +1,6 @@
 # Blood cheat sheet for emulator code
 
-Blood 0.0.23, Linux x86-64. Claims come from the programs in [blood-examples/](blood-examples/).
+Blood 0.0.26, Linux x86-64. Claims come from the programs in [blood-examples/](blood-examples/).
 "Read only" marks claims from `blood guide` or the standard library source that have not been run.
 
 ## Traps that give a wrong result
@@ -9,8 +9,9 @@ The compiler accepts all of these without a message.
 
 | Trap | What happens | Do this |
 |---|---|---|
-| `let x = if c { v[i] } else { v[j] }`, `let x = o?` or `let x = o ?? a` with a parameter `a`, then write `x` | `x` is a deep copy. Joining two locals moves them instead. #2791 | Write in each branch |
+| `let x = if c { v[i] } else { v[j] }`, or `let x = o ?? a` with a parameter `a`, then write `x` | `x` is a deep copy. Joining two locals moves them instead. #2791 | Write in each branch |
 | `let p = v[i]` or `let p = s.field`, then write `p` | `p` is a deep copy. #649 | `v[i].n = 1`, or pass `mut v[i]` |
+| `match s { S { LIMIT, .. } => ... }` where `LIMIT` is a `const` | From 0.0.26 it binds a new local and matches every value (#7118). Refused only when a later arm can no longer be reached | `S { LIMIT: LIMIT, .. }` |
 | `x += f(mut x)` | What `f` wrote to `x` is lost. #1215 | Call first, then add |
 | `f(v, g(mut v))` | `f` sees `v` after `g` changed it. #917 | Bind `g`'s result first |
 | A local `Vec` or `Bytes` whose pointer C or generated code keeps | It is freed after its last Blood use, not at scope end. #717 | Keep it in a longer-lived struct, or use `mmap` |
@@ -45,7 +46,8 @@ Package {
 
 Several packages go under a `workspace.blood` with `Workspace { members: ["app", "lib"] }`. A
 dependency is `deps: [Dep { name: "lib", source: .Path { path: "../lib" } }]`. Tests go in
-`*_tests.blood` files.
+`*_tests.blood` files. From 0.0.26 a member that others depend on is a program only if a
+`package.blood` beside `workspace.blood` names it as its `entry` (#8271).
 
 ## Integers
 
@@ -150,7 +152,10 @@ run(mut heap.ram.view_of_mut(), n)
 
 There is no unchecked indexing. To see which checks remain, use
 `blood profile ENTRY --static` or `--fn NAME --asm` (read only), or
-`blood build --release --symbols` then `objdump -d`.
+`blood build --release --symbols` then `objdump -d`. On 0.0.26 `--symbols` can crash Clang 22 when
+a program uses `fn` values (#10545, fixed upstream after the release). `core/nds` does. Until
+then point `BLOOD_CC` at a script named like `my-clang` that changes `language: 45312` to
+`language: DW_LANG_Rust` in the `.ll` files it is given and calls Clang.
 
 ## Dispatch
 
@@ -161,8 +166,8 @@ a 16-operation interpreter (`interp/`):
 |---|---:|---:|
 | `match` with the bodies inline, or calling small functions | 22.9 | 19.0 |
 | `match` calling `@inline(never)` functions | 25.7 | 21.7 |
-| table of `fn` values | 57.7 | 27.7 |
-| table of `CFn` addresses called with `@indirect` | 63.7 | 42.7 |
+| table of `fn` values | 29.7 | 27.7 |
+| table of `CFn` addresses called with `@indirect` | 26.7 | 24.7 |
 
 A handler that ends in `next(...)` compiles to a jump in `--release`, but nothing guarantees it
 and the `--dev` build overflows its stack.
@@ -242,8 +247,8 @@ Limits:
   of their own.
 - A signal-safe callback cannot open a `provide`, so it has no `std.Unsafe`. Use `memcpy`
   through FFI there.
-- A call into a `@c_fn` through `@indirect` costs 38 instructions more than a direct call, 21
-  with `--lto thin` (`interp/`, `cfn` against `call`).
+- A call into a `@c_fn` through `@indirect` costs 1 instruction more than a direct call, 3 with
+  `--lto thin` (`interp/`, `cfn` against `call`).
 
 ## OS access
 
@@ -272,6 +277,9 @@ std.json.encode(r)                     std.json.decode<Rec>(text)?
 @derive(cli.Command) pub struct Run { ... }
 cli.parse<Run>(std.os.args())?         // cli.report(err) prints usage errors
 ```
+
+`wyhash` digests can differ between releases: 0.0.26 gives others than 0.0.23. Do not store them.
+`xxh64`, `crc32` and `fnv1a` did not change.
 
 PNG is not in `std`. It is in the `image` package that ships with the toolchain source
 (`pkg/image`). The example's header shows the workspace it needs; a path outside the workspace
@@ -307,8 +315,8 @@ peak and rebuilds after a one-line change in 2 s (i7-8565U, `BLOOD_JOBS=2`). One
 is where it goes wrong:
 
 - A `match` whose arms each have a `let` and an array access uses memory in proportion to the
-  square of the arm count: 1,024 arms 240 MB, 2,048 arms 620 MB, 4,096 arms over 1.5 GB. With one
-  function per arm, 4,096 arms take 300 MB and 3.5 s.
+  square of the arm count: 1,024 arms 205 MB, 2,048 arms 600 MB, and on 0.0.23 4,096 arms over
+  1.5 GB. With one function per arm, 4,096 arms take 300 MB and 3.5 s.
 - About 254 `let` statements in one block are refused with "nesting exceeds maximum resolve
   depth" (#2438).
 - A very long flat function can overflow the compiler's stack (#2668, read only).
