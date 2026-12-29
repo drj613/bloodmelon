@@ -1,0 +1,5 @@
+// The other packages use `nds`, so it is a program of its own only when named here.
+Package {
+    name: "core"
+    entry: "nds.main"
+}

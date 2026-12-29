@@ -182,7 +182,7 @@ fn read_index(map: std.ReadMap) -> Index fails { Error } {
 /// Gives the mapped pages read so far back to the system, so that reading a long capture
 /// does not keep the whole file resident.
 fn release(map: std.ReadMap) {
-    try { map.advise(std.MmapAdvice.DontNeed)? } catch { _ => {} }
+    try { map.advise(std.sys.AccessAdvice.DontNeed)? } catch { _ => {} }
 }
 
 /// An open capture. `close` it when done.
