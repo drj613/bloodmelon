@@ -1,4 +1,4 @@
-/// Every line marked LOST compiles on blood 0.0.23 and changes a copy: the program prints only
+/// Every line marked LOST compiles on blood 0.0.26 and changes a copy: the program prints only
 /// zeros. `blood-check` must report one finding per marked line.
 struct S { n: u64, v: Vec<u64> }
 struct H { s: S }
@@ -20,13 +20,6 @@ fn through_coalesce(a: Vec<u64>) -> u64 {
     let e = lists.get(5) ?? a                           // LOST join-copy
     e.push(1)
     a.len()
-}
-
-fn through_question() -> Option<u64> {
-    let some: Option<Vec<u64>> = .Some([])
-    let c = some?                                       // LOST join-copy
-    c.push(1)
-    .Some(some?.len())
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -70,6 +63,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 
     let a: Vec<u64> = []
     let len: u64 = through_coalesce(a)
-    let asked: u64 = through_question() ?? 9u64
-    std.sys.Stdio.write_out("$len ${a.len()} $asked ${s.n} ${rows[0].n} ${rows[0].v.len()} ${rows[1].n} ${h.s.n}\n")?
+    std.sys.Stdio.write_out("$len ${a.len()} ${s.n} ${rows[0].n} ${rows[0].v.len()} ${rows[1].n} ${h.s.n}\n")?
 }

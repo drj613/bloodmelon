@@ -5,7 +5,7 @@ Finds writes that Blood accepts and then silently drops because they go to a cop
 
 ```sh
 cd tools/blood-check
-blood --version                # 0.0.23
+blood --version                # 0.0.26
 blood test
 blood build --release -o blood-check
 ./blood-check ../..            # every .blood file, the samples included
@@ -23,12 +23,14 @@ silences it.
 | `let-copy` | `let p = v[i]` or `let p = a.b`, then a write to `p` | #649, open |
 | `mut-temp` | `f(mut a.clone())`, `f(mut make())` (`--strict` only) | by design |
 
-On 0.0.23 a `join-copy` write is lost when:
+On 0.0.26 a `join-copy` write is lost when:
 
 - a branch of `if`, `match`, `loop`, `try` or a block is an element, such as `v[i]`;
-- the value comes from `o?`;
 - `??` falls back to a parameter, or one branch is a parameter and another a new value;
 - the write goes through the second name `y`.
+
+`let x = o?` made such a copy up to 0.0.23. 0.0.26 refuses it (`view_escapes`) unless `o` is a
+local that is not used again, and then nothing is lost. The rule still reports it.
 
 A write is an assignment through the name, passing it as `mut`, or calling a method that changes
 its receiver: the `Vec` ones, and any `fn T.name(mut ...)` in the files checked.
@@ -40,7 +42,6 @@ The rules work on tokens and know no types, so treat a finding as a place to loo
 Writes it misses:
 
 - A destructuring such as `let (a, b) = (v[0], n)` is not followed.
-- `let d = a; let c = d`, then a write to `c`, copies and is not reported.
 - `let x = v.get(i) ?? []` copies an element that exists, and a write to `x` is not reported.
 - A user method counts only when every declaration of its name in the files checked takes a
   `mut` receiver, and only when the call is a statement of its own. `let n = c.pop_front()` on a
@@ -53,7 +54,7 @@ Writes it misses:
 
 Findings that may be fine:
 
-- A join of local names that own their values, written through `x`: 0.0.23 moves them, so
+- A join of local names that own their values, written through `x`: 0.0.26 moves them, so
   nothing is lost, and reading one afterwards does not compile.
 - A copy of a plain `Copy` struct is reported like a copy of an owning one. A write to it is still
   lost, though you may have meant that (a cursor you advance, a state you consume).
@@ -62,6 +63,6 @@ Findings that may be fine:
 
 ## Samples
 
-- `samples/positive.blood` compiles on 0.0.23 and prints only zeros: every marked write is
+- `samples/positive.blood` compiles on 0.0.26 and prints only zeros: every marked write is
   lost. The checker reports one finding per marked line.
 - `samples/negative.blood` holds near misses, which must produce no finding.
